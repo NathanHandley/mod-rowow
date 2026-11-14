@@ -372,9 +372,9 @@ public:
 
     void OnPlayerUpdate(Player* player, uint32 p_time) override
     {
-        // The carried sets changed (UpdateCarriedSet): saved now with the inventory, not at the next autosave
+        // The carried sets changed (UpdateCarriedSet, the core's CarriedSets): saved now with the inventory, not at the next autosave
         ROWOWIdentity* stowingIdentity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-        if (stowingIdentity != nullptr && stowingIdentity->Exists == true && stowingIdentity->AreStowedItemsChanged == true && player->IsBeingTeleported() == false)
+        if (stowingIdentity != nullptr && stowingIdentity->Exists == true && CarriedSets::IsChanged(player, ROWOW_CARRIED_SET_WORLD) == true && player->IsBeingTeleported() == false)
             player->SaveToDB(false, false);
 
         ROWOW->UpdateNaturalRegen(player, p_time);
@@ -3412,7 +3412,7 @@ public:
         // form's values for the character's own), so the character's own values and carried set are back on it and the identity's set is put away
         ROWOW->GetIdentity(player)->IsLeavingForReset = true;
         ROWOW->LeaveROForm(player);
-        if (ROWOW->GetIdentity(player)->CarriedSet == ROWOW_CARRIED_SET_RO) // The put away set is the character's own: deleting it would lose it
+        if (CarriedSets::IsWorn(player, ROWOW_CARRIED_SET_WORLD) == true) // The put away set is the character's own: deleting it would lose it
         {
             ROWOW->GetIdentity(player)->IsLeavingForReset = false;
             handler->SendSysMessage("The character's own bags didn't come back, so the identity was kept.");
@@ -3443,8 +3443,10 @@ public:
         bool isAutolootEnabled = oldIdentity->IsAutolootEnabled;
         slots[slot - 1].Exists = false;
         slots[slot - 1].HasRiding = false;
+        CarriedSets::UnloadWorld(player, ROWOW_CARRIED_SET_WORLD); // Its put away set's items, whose rows went above (its set isn't on: checked above)
         player->CustomData.Erase("ROWOWIdentity");
         ROWOWIdentity* identity = player->CustomData.GetDefault<ROWOWIdentity>("ROWOWIdentity");
+        CarriedSets::StartWorld(player, ROWOW_CARRIED_SET_WORLD); // The new identity's: nothing put away yet
         identity->IsLoaded = true;
         identity->CharacterGUID = player->GetGUID().GetCounter();
         identity->Slots = slots;

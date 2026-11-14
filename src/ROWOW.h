@@ -23,6 +23,7 @@
 #include "ObjectGuid.h"
 #include "SharedDefines.h"
 
+#include "CarriedSets.h"
 #include "DataMap.h"
 #include "ROWOW_Npc.h"
 #include "ROWOW_Skill.h"
@@ -374,10 +375,10 @@ struct ROWOWDataTable
 // The general bags a new identity is given (Nathan 2026-11-02): four of the converter's 24 slot bag, close to RO's 100 inventory entries
 #define ROWOW_START_BAG_COUNT                       4
 
-// Which carried set (the backpack, bag slots and bags) a character with an identity has on it (mod_rowow_identity.carried_set; see UpdateCarriedSet)
-#define ROWOW_CARRIED_SET_NONE                      0       // None set apart yet: an identity from before the sets were, its RO items mixed in
-#define ROWOW_CARRIED_SET_WOW                       1       // The character's own, the form's put away
-#define ROWOW_CARRIED_SET_RO                        2       // The RO form's, the character's own put away
+// The RO form's carried set (the backpack, bag slots and bags) is the core's carried set world 1 (MergedWorlds CarriedSets.h; E:\MW\SHARED.md's world
+// ids).  Which set is on is its side (CARRIED_SET_SIDE_*), kept in mod_rowow_identity.carried_set: 0 none set apart yet (an identity from before the
+// sets were, its RO items mixed in), 1 the character's own on and the form's put away, 2 the form's on and the character's own put away
+#define ROWOW_CARRIED_SET_WORLD                     1
 
 // The items the skills make or use by ID (rAthena's ITEMID_*)
 #define ROWOW_ITEMID_HOLY_WATER                     523
@@ -2016,14 +2017,6 @@ struct ROWOWStartItem
     uint32 EquipPosition = 0; // ROWOW_EQUIP_POSITION_*, 0 for none
 };
 
-// An item of the carried set that's put away (mod_rowow_identity_stowed_item), out of the player's slots until the set comes back
-struct ROWOWStowedItem
-{
-    Item* StowedItem = nullptr; // The identity's to delete while it's put away (it isn't in the player's slots or in the world)
-    uint8 Bag = 255; // Where it goes back: INVENTORY_SLOT_BAG_0 (255) for the backpack and bag slots, or the bag slot of its bag
-    uint8 Slot = 0;
-};
-
 // A character's RO identity save slots (Nathan 2026-11-09): three RO characters per WoW character, one of them in use (mod_rowow_identity_slot,
 // and mod_rowow_identity_character for the one picked and the zeny they share).  Each identity's rows in the identity tables are keyed by its own ID
 // (rAthena's char_id): the character's GUID for the first slot, so the identities from before the slots are its first, and from
@@ -2127,8 +2120,6 @@ struct ROWOWContentState : public DataMap::Base
 // thread (its session's and map's updates) touches it
 struct ROWOWIdentity : public DataMap::Base
 {
-    ~ROWOWIdentity() override; // Deletes the put away carried set's items
-
     ObjectGuid::LowType CharacterGUID = 0; // The WoW character's GUID (fame's lists and forged items name the character)
     ObjectGuid::LowType IdentityID = 0; // status.char_id: the key of the identity's rows, the slot's (see ROWOWIdentitySlot)
     uint8 Slot = 1; // The save slot in use, 1 to ROWOW_IDENTITY_SLOT_COUNT
@@ -2268,10 +2259,8 @@ struct ROWOWIdentity : public DataMap::Base
 
     bool WasInFormAtLoad = false; // Saved in the form: logged out in the RO world, or the server stopped with the character in it
 
-    uint8 CarriedSet = ROWOW_CARRIED_SET_NONE; // The carried set on the character (ROWOW_CARRIED_SET_*); the other is StowedItems
-    uint8 SavedCarriedSet = ROWOW_CARRIED_SET_NONE; // ... as last saved, which is with the inventory's rows (a save of the money alone keeps it)
-    std::vector<ROWOWStowedItem> StowedItems; // The other carried set, put away
-    bool AreStowedItemsChanged = false; // The sets changed since the last save with the inventory: the next update saves (see OnPlayerUpdate)
+    // The carried sets (which one is on, the other put away, as last saved) are the core's (CarriedSets, world ROWOW_CARRIED_SET_WORLD), loaded with
+    // these rows (LoadIdentityRows) and saved with them (SaveIdentity).  A change saves at the next update (see OnPlayerUpdate)
 
     ROWOWStatus BaseStatus; // base_status: from the job, stats, gear and skills (status_calc_pc_sub)
     ROWOWStatus Status; // battle_status: the base status with the statuses' changes (status_calc_bl_main); what the RO rules read
@@ -2618,9 +2607,9 @@ public:
 
     // The carried sets (the backpack, the bag slots and the bags' items): the character's own and the form's.  The side the character is on has its set
     // on it and the other is put away, each item kept as it is (its row and GUID) with its place to go back to (see UpdateCarriedSet)
-    void UpdateCarriedSet(Player* player, ROWOWIdentity& identity); // The set of the side the character is on now onto it, the other put away
-    void LoadIdentityStowedItems(Player* player, ROWOWIdentity& identity) const;
-    void SaveIdentityStowedItems(Player* player, ROWOWIdentity& identity, CharacterDatabaseTransaction trans) const; // Only with the inventory's rows
+    // The swap itself is the core's (CarriedSets): this module only says which set should be on, and when
+    CarriedSetResult UpdateCarriedSet(Player* player, ROWOWIdentity& identity); // The set of the side the character is on now onto it, the other put away
+    void RegisterCarriedSetWorld(); // The form's set as the core's world ROWOW_CARRIED_SET_WORLD (startup, before any session)
     bool IsROSetCarried(Player* player) const; // The form's carried set is on the character: in the form, or out of it on the Ragnarok page
     bool IsStartBagMoveRefused(Player* player, uint8 sourceBag, uint8 sourceSlot, uint8 destinationBag, uint8 destinationSlot) const; // The Adventurer's Bags stay in the bag slots
 
