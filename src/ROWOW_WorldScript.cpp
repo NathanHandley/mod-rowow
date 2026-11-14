@@ -38,6 +38,9 @@ public:
         }
         ROWOW->LoadConfigurationFile();
 
+        // The form's carried set, known to the core's carried sets before any session exists (enabled or not: see RegisterCarriedSetWorld)
+        ROWOW->RegisterCarriedSetWorld();
+
         // The Ragnarok bank tab, known to the core before any session exists
         if (ROWOW->IsEnabled == true)
             Player::SetWorldBankEnabled(WORLD_BANK_RAGNAROK, true);

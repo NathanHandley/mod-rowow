@@ -191,142 +191,39 @@ namespace
         return bag == INVENTORY_SLOT_BAG_0 && slot >= INVENTORY_SLOT_BAG_START && slot < INVENTORY_SLOT_BAG_END;
     }
 
-    // Takes the carried set off the character: the bags' items first (so each bag comes off empty), then the bags, then the backpack, each with
-    // the place it had.  The items stay as they are, their rows and GUIDs too (the RO equipment is kept by GUID); only their places change, which the
-    // next save with the inventory writes (SaveIdentityStowedItems)
-    std::vector<ROWOWStowedItem> TakeCarriedSet(Player* player)
+    // The RO form's carried set as the core's carried sets know it (MergedWorlds CarriedSets.h): its table, its items (the converter's RO item range,
+    // for setting apart an identity's set from before the sets were apart) and when its set must stay on.  The swap itself is the core's
+    class ROWOWCarriedSetWorld : public CarriedSetWorld
     {
-        std::vector<ROWOWStowedItem> takenItems;
-        auto takeItem = [player, &takenItems](uint8 bag, uint8 slot)
+    public:
+        ROWOWCarriedSetWorld()
         {
-            Item* item = player->GetItemByPos(bag, slot);
-            if (item == nullptr)
-                return;
-            player->MoveItemFromInventory(bag, slot, true);
-            if (item->GetState() == ITEM_UNCHANGED)
-                item->FSetState(ITEM_CHANGED); // Its item_instance row is written with the set, as it is now (the refund the move took off)
-            ROWOWStowedItem takenItem;
-            takenItem.StowedItem = item;
-            takenItem.Bag = bag;
-            takenItem.Slot = slot;
-            takenItems.push_back(takenItem);
-        };
-        for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; bagSlot++)
-            if (Bag* bag = player->GetBagByPos(bagSlot))
-                for (uint32 slot = 0; slot < bag->GetBagSize(); slot++)
-                    takeItem(bagSlot, uint8(slot));
-        for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END; slot++)
-            takeItem(INVENTORY_SLOT_BAG_0, slot);
-        for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; slot++)
-            takeItem(INVENTORY_SLOT_BAG_0, slot);
-        return takenItems;
-    }
+            WorldID = ROWOW_CARRIED_SET_WORLD;
+            Name = "Ragnarok Online";
+            StowedTable = "mod_rowow_identity_stowed_item";
+            KeyColumn = "guid";
+            MailSubject = "Ragnarok Online";
+            MailBody = "Your bags had no room for this when they changed for Ragnarok Online, so it was sent to you here.";
+        }
 
-    // Puts an item of a carried set in a free place of the carried slots.  Only the place is checked (a bag slot takes a bag, a bag takes what its kind
-    // takes), not what a new item is: the item was there before, and a unique item's twin got while it was put away mustn't keep it out
-    bool PutCarriedItem(Player* player, Item* item, uint8 bag, uint8 slot)
-    {
-        if (player->GetItemByPos(bag, slot) != nullptr)
-            return false;
-        if (bag == INVENTORY_SLOT_BAG_0)
+        void LoadForPlayer(Player* player) override
         {
-            if (IsCarriedBagSlot(bag, slot) == true ? item->ToBag() == nullptr : (slot < INVENTORY_SLOT_ITEM_START || slot >= INVENTORY_SLOT_ITEM_END))
-                return false;
+            ROWOW->GetIdentity(player); // Loads the identity's rows, its carried set with them
         }
-        else
-        {
-            Bag* container = (bag >= INVENTORY_SLOT_BAG_START && bag < INVENTORY_SLOT_BAG_END) ? player->GetBagByPos(bag) : nullptr;
-            if (container == nullptr || slot >= container->GetBagSize() || item->IsNotEmptyBag() == true ||
-                ItemCanGoIntoBag(item->GetTemplate(), container->GetTemplate()) == false)
-                return false;
-        }
-        // Player::MoveItemToInventory's, without the epic item achievement: the item comes back to the bags, it isn't new
-        player->ItemAddedQuestCheck(item->GetEntry(), item->GetCount());
-        ItemPosCountVec destination;
-        destination.push_back(ItemPosCount((uint16(bag) << 8) | slot, item->GetCount()));
-        Item* storedItem = player->StoreItem(destination, item, true);
-        storedItem->SetState(ITEM_CHANGED, player);
-        if (storedItem->IsBOPTradable() == true)
-            player->AddTradeableItem(storedItem);
-        return true;
-    }
 
-    // Each in the first free carried slot that takes it, the bags first into the free bag slots when they're to be worn
-    void PutCarriedItemsAnywhere(Player* player, std::vector<Item*> const& items, bool areBagsWorn, std::vector<Item*>& unplacedItemsOut)
-    {
-        std::vector<Item*> remainingItems;
-        for (Item* item : items)
+        bool IsSetNeeded(Player* player) const override
         {
-            bool isPlaced = false;
-            if (areBagsWorn == true && item->ToBag() != nullptr)
-                for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END && isPlaced == false; slot++)
-                    isPlaced = PutCarriedItem(player, item, INVENTORY_SLOT_BAG_0, slot);
-            if (isPlaced == false)
-                remainingItems.push_back(item);
+            ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+            return identity != nullptr && (identity->IsInForm == true || identity->IsViewingROSet == true);
         }
-        for (Item* item : remainingItems)
-        {
-            bool isPlaced = false;
-            for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END && isPlaced == false; slot++)
-                isPlaced = PutCarriedItem(player, item, INVENTORY_SLOT_BAG_0, slot);
-            for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END && isPlaced == false; bagSlot++)
-                if (Bag* bag = player->GetBagByPos(bagSlot))
-                    for (uint32 slot = 0; slot < bag->GetBagSize() && isPlaced == false; slot++)
-                        isPlaced = PutCarriedItem(player, item, bagSlot, uint8(slot));
-            if (isPlaced == false)
-                unplacedItemsOut.push_back(item);
-        }
-    }
 
-    // Puts a carried set on the character, each item back in its place: the bags first (they hold the rest), then the backpack, then the bags' items.
-    // One whose place is gone goes in any free slot; what has no room at all is returned
-    std::vector<Item*> PutCarriedSet(Player* player, std::vector<ROWOWStowedItem> const& items, bool areBagsWorn)
-    {
-        std::vector<Item*> homelessItems;
-        for (uint8 pass = 0; pass < 3; pass++)
+        bool IsWorldItem(ItemTemplate const* itemTemplate) const override
         {
-            for (ROWOWStowedItem const& stowedItem : items)
-            {
-                uint8 itemPass = IsCarriedBagSlot(stowedItem.Bag, stowedItem.Slot) == true ? 0 : (stowedItem.Bag == INVENTORY_SLOT_BAG_0 ? 1 : 2);
-                if (itemPass != pass)
-                    continue;
-                if (PutCarriedItem(player, stowedItem.StowedItem, stowedItem.Bag, stowedItem.Slot) == false)
-                    homelessItems.push_back(stowedItem.StowedItem);
-            }
+            return itemTemplate->ItemId >= ROWOW_ITEM_TEMPLATE_ENTRY_START && itemTemplate->ItemId <= ROWOW_ITEM_TEMPLATE_ENTRY_END;
         }
-        std::vector<Item*> unplacedItems;
-        PutCarriedItemsAnywhere(player, homelessItems, areBagsWorn, unplacedItems);
-        return unplacedItems;
-    }
+    };
 
-    // What no carried slot has room for goes by mail.  Each mail's transaction also takes its items out of the bags' rows and the put away set's, so
-    // whenever the server stops, each item is in one place: in the mail, or where it was before
-    void MailCarriedItems(Player* player, std::vector<Item*> const& items)
-    {
-        for (size_t firstIndex = 0; firstIndex < items.size(); firstIndex += MAX_MAIL_ITEMS)
-        {
-            CharacterDatabaseTransaction mailTrans = CharacterDatabase.BeginTransaction();
-            MailDraft draft("Ragnarok Online", "Your bags had no room for this when they changed for Ragnarok Online, so it was sent to you here.");
-            for (size_t itemIndex = firstIndex; itemIndex < items.size() && itemIndex < firstIndex + MAX_MAIL_ITEMS; itemIndex++)
-            {
-                Item* item = items[itemIndex];
-                LOG_INFO("module.ROWOW", "Carried set of {}: item {} (entry {}) had no room, sent by mail", player->GetName(), item->GetGUID().GetCounter(), item->GetEntry());
-                Item::DeleteFromInventoryDB(mailTrans, item->GetGUID().GetCounter());
-                mailTrans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `item_guid` = {}", item->GetGUID().GetCounter());
-                item->SaveToDB(mailTrans);
-                draft.AddItem(item);
-            }
-            draft.SendMailTo(mailTrans, MailReceiver(player), MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM));
-            CharacterDatabase.CommitTransaction(mailTrans);
-        }
-    }
-}
-
-ROWOWIdentity::~ROWOWIdentity()
-{
-    // The put away carried set's items go with the identity (a logout, a reset): the player's slots don't have them
-    for (ROWOWStowedItem const& stowedItem : StowedItems)
-        delete stowedItem.StowedItem;
+    ROWOWCarriedSetWorld CarriedSetWorldRO; // Registered at startup (RegisterCarriedSetWorld), for the server's life
 }
 
 void ROWOWMod::LoadIdentityData()
@@ -1727,6 +1624,7 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
     {
         // A new identity shares its account's variables: a # variable set before its first save must not rewrite them from an empty set
         LoadIdentityScriptVariables(player, *identity);
+        CarriedSets::StartWorld(player, ROWOW_CARRIED_SET_WORLD); // Nothing put away yet
         return;
     }
     Field* fields = result->Fetch();
@@ -1758,8 +1656,7 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
     identity->WasInFormAtLoad = fields[33].Get<uint8>() != 0;
     identity->Option = fields[34].Get<uint32>();
     identity->Fame = fields[35].Get<int32>();
-    identity->CarriedSet = fields[36].Get<uint8>();
-    identity->SavedCarriedSet = identity->CarriedSet;
+    uint8 carriedSetSide = fields[36].Get<uint8>(); // The core's CARRIED_SET_SIDE_*, loaded with the put away set below
 
     if (QueryResult actionResult = CharacterDatabase.Query("SELECT `button`, `action` FROM `mod_rowow_identity_action` WHERE `guid` = {}", guid))
     {
@@ -1804,7 +1701,7 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
         } while (statusResult->NextRow());
     }
     LoadIdentityCart(player, *identity);
-    LoadIdentityStowedItems(player, *identity);
+    CarriedSets::LoadWorld(player, ROWOW_CARRIED_SET_WORLD, guid, carriedSetSide); // The put away carried set's items, kept out of the player's slots
     LoadIdentityMemo(player, *identity);
     LoadIdentityReturnTether(*identity);
     LoadIdentityQuests(player, *identity);
@@ -1874,8 +1771,7 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
     }
 
     // Which carried set is on the character goes with the bags' rows: a save of the money alone keeps the one last saved with them
-    if (isInventorySaved == true)
-        identity->SavedCarriedSet = identity->CarriedSet;
+    uint8 carriedSetSide = isInventorySaved == true ? CarriedSets::GetSide(player, ROWOW_CARRIED_SET_WORLD) : CarriedSets::GetSavedSide(player, ROWOW_CARRIED_SET_WORLD);
 
     // The identity's rows are its slot's; the slot picked and the zeny go to the character's row, which the other slots share
     uint32 guid = identity->IdentityID;
@@ -1896,7 +1792,7 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
         identity->Stats[0], identity->Stats[1], identity->Stats[2], identity->Stats[3], identity->Stats[4], identity->Stats[5], identity->HP, identity->SP, identity->Zeny,
         GetPositionMapValue(savePoint), savePoint.X, savePoint.Y, savePoint.Z, savePoint.O, GetPositionMapValue(lastPosition), lastPosition.X, lastPosition.Y,
         lastPosition.Z, lastPosition.O, GetPositionMapValue(returnPosition), returnPosition.X, returnPosition.Y, returnPosition.Z, returnPosition.O,
-        identity->HairStyle, identity->HairColor, identity->IsInForm == true ? 1 : 0, identity->Option, identity->Fame, identity->SavedCarriedSet,
+        identity->HairStyle, identity->HairColor, identity->IsInForm == true ? 1 : 0, identity->Option, identity->Fame, carriedSetSide,
         uint32(GameTime::GetGameTime().count()));
 
     if (identity->AreActionsChanged == true)
@@ -1926,7 +1822,7 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
     if (isInventorySaved == true) // The cart and the put away carried set hold what left the bags: their rows go with theirs
     {
         SaveIdentityCart(player, *identity, trans);
-        SaveIdentityStowedItems(player, *identity, trans);
+        CarriedSets::SaveWorld(player, ROWOW_CARRIED_SET_WORLD, guid, trans);
     }
     SaveIdentityMemo(player, *identity, trans);
     SaveIdentityReturnTether(*identity, trans);
@@ -2359,6 +2255,13 @@ void ROWOWMod::GiveStartItemOrMail(Player* player, uint32 itemTemplateID, uint32
     CharacterDatabase.CommitTransaction(mailTrans);
 }
 
+void ROWOWMod::RegisterCarriedSetWorld()
+{
+    // The core's carried sets know the form's set from now: before any session, whether or not the module is enabled (a character may have the
+    // form's set on from a save, with its own put away in this module's table)
+    CarriedSets::RegisterWorld(&CarriedSetWorldRO);
+}
+
 void ROWOWMod::GiveStartBags(Player* player)
 {
     // RO has 100 inventory entries of up to 30,000, a new Warcraft character a 16 slot backpack, so a new identity is given a few general bags
@@ -2380,71 +2283,32 @@ void ROWOWMod::GiveStartBags(Player* player)
     }
 }
 
-void ROWOWMod::UpdateCarriedSet(Player* player, ROWOWIdentity& identity)
+CarriedSetResult ROWOWMod::UpdateCarriedSet(Player* player, ROWOWIdentity& identity)
 {
     // The character and its RO identity each have their own carried set: the backpack, the bag slots and the bags' items (the worn equipment, keyring,
-    // currencies, bank and buyback stay the character's).  The side the character is on has its set on it, and the other is put away (StowedItems),
-    // each item as it is with its place, and comes back to it (Nathan 2026-11-02).  A new identity's set starts empty, and the arrival gives the start
-    // bags and items.  The changed rows (the bags', the items', the put away set's and carried_set) are written only by a save of the inventory, in its
-    // transaction (SaveIdentityStowedItems), so whenever the server stops the database has each item in exactly one place.  Runs where the form
-    // changes: the world thread (a login, a map change, a command), with the maps idle
-    // The form's set is also on the character while the Ragnarok page shows it (IsViewingROSet)
-    uint8 carriedSet = (identity.IsInForm == true || identity.IsViewingROSet == true) ? ROWOW_CARRIED_SET_RO : ROWOW_CARRIED_SET_WOW;
-    if (identity.CarriedSet == carriedSet || (identity.CarriedSet == ROWOW_CARRIED_SET_NONE && carriedSet == ROWOW_CARRIED_SET_WOW))
-        return;
-
-    // Nothing in the bags may be in use as they change (the form change already stopped casts): a trade offering them, the loot of one being opened
-    if (player->GetTradeData() != nullptr)
-        player->TradeCancel(true);
-    if (ObjectGuid lootGUID = player->GetLootGUID())
-        player->GetSession()->DoLootRelease(lootGUID);
-
-    std::vector<ROWOWStowedItem> takenItems = TakeCarriedSet(player);
-    std::vector<Item*> unplacedItems;
-    if (identity.CarriedSet == ROWOW_CARRIED_SET_NONE && identity.IsNewIdentityPending == false)
+    // currencies, bank and buyback stay the character's).  The side the character is on has its set on it, and the other is put away, each item as it
+    // is with its place, and comes back to it (Nathan 2026-11-02).  A new identity's set starts empty, and the arrival gives the start bags and items.
+    // The swap, the put away set and its save are the core's (MergedWorlds CarriedSets, 2026-11-13), shared by every game's module so only one of
+    // them moves the bags at a time: this says which set is on.  The changed rows (the bags', the items', the put away set's and carried_set) are
+    // written only by a save of the inventory, in its transaction (SaveIdentity), so whenever the server stops the database has each item in exactly
+    // one place.  Runs where the form changes: the world thread (a login, a map change, a command), with the maps idle
+    // The form's set is also on the character while the Ragnarok page shows it (IsViewingROSet).  An identity from before the sets were apart (none
+    // set apart yet) is set apart the first time its set goes on, its RO items (the converter's RO item range) becoming the form's set
+    if (identity.IsInForm == true || identity.IsViewingROSet == true)
     {
-        // An identity from before the sets were apart, its RO items (the converter's RO item range, its bags with them) mixed in with the character's.
-        // The character's things become its set, each in its place (one that was in an RO bag where there's room), and are put away; the RO things
-        // become the form's set, each in its place, the RO bags in the bag slots.  None is put away yet, but any that were go in too, so none is lost
-        takenItems.insert(takenItems.end(), identity.StowedItems.begin(), identity.StowedItems.end());
-        identity.StowedItems.clear();
-        std::vector<ROWOWStowedItem> characterItems;
-        std::vector<ROWOWStowedItem> identityItems;
-        for (ROWOWStowedItem takenItem : takenItems)
-        {
-            uint32 itemTemplateID = takenItem.StowedItem->GetEntry();
-            if (itemTemplateID < ROWOW_ITEM_TEMPLATE_ENTRY_START || itemTemplateID > ROWOW_ITEM_TEMPLATE_ENTRY_END)
-            {
-                characterItems.push_back(takenItem);
-                continue;
-            }
-            if (takenItem.StowedItem->ToBag() != nullptr && IsCarriedBagSlot(takenItem.Bag, takenItem.Slot) == false)
-                takenItem.Slot = NULL_SLOT; // An RO bag given while the bag slots were full goes in one now
-            identityItems.push_back(takenItem);
-        }
-        std::vector<Item*> unplacedCharacterItems = PutCarriedSet(player, characterItems, false);
-        identity.StowedItems = TakeCarriedSet(player);
-        unplacedItems = PutCarriedSet(player, identityItems, true);
-        // The character's things its own set has no room for stay with the form's rather than leave the bags
-        PutCarriedItemsAnywhere(player, unplacedCharacterItems, false, unplacedItems);
-        LOG_INFO("module.ROWOW", "Carried set of {}: set apart, {} of the character's things put away and {} of the identity's in the bags ({} of the character's stay with them)",
-            player->GetName(), identity.StowedItems.size(), identityItems.size(), unplacedCharacterItems.size());
+        CarriedSetResult result = CarriedSets::PutOn(player, ROWOW_CARRIED_SET_WORLD, identity.IsNewIdentityPending);
+        if (result != CARRIED_SET_OK && identity.IsInForm == true)
+            LOG_ERROR("module.ROWOW", "Carried set of {}: the RO form's set couldn't be put on ({}; world {}'s set is on)", player->GetName(), uint32(result),
+                CarriedSets::GetWornWorld(player));
+        return result;
     }
-    else
-    {
-        unplacedItems = PutCarriedSet(player, identity.StowedItems, false);
-        identity.StowedItems = takenItems;
-    }
-    // Only a set saved wrong (or a mixed one too full) leaves anything with no room
-    MailCarriedItems(player, unplacedItems);
-    identity.CarriedSet = carriedSet;
-    identity.AreStowedItemsChanged = true;
+    return CarriedSets::TakeOff(player, ROWOW_CARRIED_SET_WORLD);
 }
 
 bool ROWOWMod::IsROSetCarried(Player* player) const
 {
     ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-    return identity != nullptr && (identity->IsInForm == true || identity->IsViewingROSet == true) && identity->CarriedSet == ROWOW_CARRIED_SET_RO;
+    return identity != nullptr && (identity->IsInForm == true || identity->IsViewingROSet == true) && CarriedSets::IsWorn(player, ROWOW_CARRIED_SET_WORLD) == true;
 }
 
 bool ROWOWMod::IsStartBagMoveRefused(Player* player, uint8 sourceBag, uint8 sourceSlot, uint8 destinationBag, uint8 destinationSlot) const
@@ -2491,7 +2355,13 @@ void ROWOWMod::StartViewingROSet(Player* player)
     if (identity->IsViewingROSet == false)
     {
         identity->IsViewingROSet = true;
-        UpdateCarriedSet(player, *identity);
+        if (UpdateCarriedSet(player, *identity) != CARRIED_SET_OK)
+        {
+            // Another world's carried set is on the character and still needed (its form or its page): the core keeps it on
+            identity->IsViewingROSet = false;
+            SendRagnarokPageToClient(player, "You can't open your Ragnarok Online character's bags right now.");
+            return;
+        }
     }
     UpdatePageAreaName(*identity);
     SendRagnarokPageToClient(player);
@@ -2570,6 +2440,8 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
         return false;
     if (player->IsInCombat() == true || player->IsAlive() == false || player->IsBeingTeleported() == true)
         return false;
+    if (CarriedSets::CanPutOn(player, ROWOW_CARRIED_SET_WORLD) == false) // Another world's carried set is on and still needed: its start items would go there
+        return false;
     InitNewIdentity(*identity);
     identity->IsNewIdentityPending = true;
     if (isHairPicked == true)
@@ -2625,7 +2497,7 @@ char const* ROWOWMod::GetIdentitySlotBlockedText(Player* player, ROWOWIdentity c
     if (player->IsAlive() == false)
         return "You can't change your Ragnarok Online character while dead.";
     if (player->IsBeingTeleported() == true || player->GetTradeData() != nullptr || player->GetLootGUID() || player->IsNonMeleeSpellCast(false) == true ||
-        IsWorldTravelRequested(player) == true || identity.IsLeavingForReset == true)
+        IsWorldTravelRequested(player) == true || identity.IsLeavingForReset == true || CarriedSets::CanPutOn(player, ROWOW_CARRIED_SET_WORLD) == false)
         return "You can't change your Ragnarok Online character right now.";
     return nullptr;
 }
@@ -2653,7 +2525,7 @@ bool ROWOWMod::SelectIdentitySlot(Player* player, uint8 slot)
     // The form's carried set put away and the character's own back on it.  One from before the sets were apart is set apart first (as the page's bags
     // do), so the next identity's set never meets this one's things
     bool wasPageShown = identity->IsPageShown;
-    if (identity->Exists == true && identity->CarriedSet == ROWOW_CARRIED_SET_NONE)
+    if (identity->Exists == true && CarriedSets::GetSide(player, ROWOW_CARRIED_SET_WORLD) == CARRIED_SET_SIDE_NONE)
     {
         identity->IsViewingROSet = true;
         UpdateCarriedSet(player, *identity);
@@ -2713,6 +2585,12 @@ bool ROWOWMod::SelectIdentitySlot(Player* player, uint8 slot)
     int32 spriteJobID = identity->SpriteJobID;
     bool isPecoMountLookEnabled = identity->IsPecoMountLookEnabled;
     bool isAutolootEnabled = identity->IsAutolootEnabled;
+    if (CarriedSets::UnloadWorld(player, ROWOW_CARRIED_SET_WORLD) == false) // The put away set (this identity's, saved above) goes with it
+    {
+        ChatHandler(player->GetSession()).SendNotification("You can't change your Ragnarok Online character right now.");
+        SendRagnarokPageToClient(player);
+        return false;
+    }
     player->CustomData.Erase("ROWOWIdentity");
     identity = player->CustomData.GetDefault<ROWOWIdentity>("ROWOWIdentity");
     identity->IsLoaded = true;
@@ -2846,64 +2724,6 @@ void ROWOWMod::SendWorldTravelSpellsToClient(Player* player) const
     for (uint32 spellID : { uint32(ROWOW_SPELL_WORLD_RETURN), uint32(ROWOW_SPELL_FOLLOWER_ORDER) })
         if (player->HasSpell(spellID) == true)
             SendQuietSpellChange(player, spellID, isInForm);
-}
-
-void ROWOWMod::LoadIdentityStowedItems(Player* player, ROWOWIdentity& identity) const
-{
-    // The put away carried set's items, loaded as Player::_LoadInventory loads the bags' (its columns, for Item::LoadFromDB), but kept out of the
-    // player's slots.  One that can't be loaded (no such item template now) or that is in the player's slots already is left out, its item_instance
-    // row as it was; the next save of the set drops its row from the set
-    QueryResult result = CharacterDatabase.Query("SELECT `instance`.`creatorGuid`, `instance`.`giftCreatorGuid`, `instance`.`count`, `instance`.`duration`, `instance`.`charges`, "
-        "`instance`.`flags`, `instance`.`enchantments`, `instance`.`randomPropertyId`, `instance`.`durability`, `instance`.`playedTime`, `instance`.`text`, `stowed`.`bag`, "
-        "`stowed`.`slot`, `stowed`.`item_guid`, `instance`.`itemEntry` FROM `mod_rowow_identity_stowed_item` `stowed` JOIN `item_instance` `instance` ON `instance`.`guid` = "
-        "`stowed`.`item_guid` WHERE `stowed`.`guid` = {}", identity.IdentityID);
-    if (!result)
-        return;
-    do
-    {
-        Field* fields = result->Fetch();
-        ObjectGuid::LowType itemGUID = fields[13].Get<uint32>();
-        uint32 itemTemplateID = fields[14].Get<uint32>();
-        ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(itemTemplateID);
-        if (itemTemplate == nullptr || player->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGUID)) != nullptr)
-        {
-            LOG_ERROR("module.ROWOW", "ROWOWMod::LoadIdentityStowedItems: {}'s put away item {} (entry {}) {}, left out", player->GetName(), itemGUID, itemTemplateID,
-                itemTemplate == nullptr ? "has no item template" : "is in the bags too");
-            continue;
-        }
-        Item* item = NewItemOrBag(itemTemplate);
-        if (item->LoadFromDB(itemGUID, player->GetGUID(), fields, itemTemplateID) == false)
-        {
-            LOG_ERROR("module.ROWOW", "ROWOWMod::LoadIdentityStowedItems: {}'s put away item {} (entry {}) didn't load, left out", player->GetName(), itemGUID, itemTemplateID);
-            delete item;
-            continue;
-        }
-        item->FSetState(ITEM_UNCHANGED);
-        ROWOWStowedItem stowedItem;
-        stowedItem.StowedItem = item;
-        stowedItem.Bag = fields[11].Get<uint8>();
-        stowedItem.Slot = fields[12].Get<uint8>();
-        identity.StowedItems.push_back(stowedItem);
-    } while (result->NextRow());
-}
-
-void ROWOWMod::SaveIdentityStowedItems(Player* /*player*/, ROWOWIdentity& identity, CharacterDatabaseTransaction trans) const
-{
-    // In the inventory save's transaction: the put away items leave the bags' rows (and the account bank's) as they come into the set's, with their
-    // item_instance rows as they are now, and the items that came back have their bags' rows from the same save (Player::_SaveInventory)
-    if (identity.AreStowedItemsChanged == false)
-        return;
-    uint32 guid = identity.IdentityID;
-    trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", guid);
-    for (ROWOWStowedItem const& stowedItem : identity.StowedItems)
-    {
-        Item* item = stowedItem.StowedItem;
-        Item::DeleteFromInventoryDB(trans, item->GetGUID().GetCounter());
-        item->SaveToDB(trans);
-        trans->Append("INSERT INTO `mod_rowow_identity_stowed_item` (`guid`, `item_guid`, `bag`, `slot`) VALUES ({}, {}, {}, {})", guid, item->GetGUID().GetCounter(),
-            stowedItem.Bag, stowedItem.Slot);
-    }
-    identity.AreStowedItemsChanged = false;
 }
 
 void ROWOWMod::RestoreWoWShapeshift(Player* player, ROWOWIdentity& identity)

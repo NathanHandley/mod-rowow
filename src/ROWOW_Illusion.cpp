@@ -376,9 +376,8 @@ void ROWOWMod::RefreshIllusionHeadgear(Player* player, ROWOWIllusion const* illu
                 if ((itemGUIDByEquipPosition.first & headgearPositions) == 0)
                     continue;
                 Item* item = player->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGUIDByEquipPosition.second));
-                for (ROWOWStowedItem const& stowedItem : identity->StowedItems)
-                    if (item == nullptr && stowedItem.StowedItem != nullptr && stowedItem.StowedItem->GetGUID().GetCounter() == itemGUIDByEquipPosition.second)
-                        item = stowedItem.StowedItem;
+                if (item == nullptr)
+                    item = CarriedSets::FindStowedItem(player, ROWOW_CARRIED_SET_WORLD, itemGUIDByEquipPosition.second);
                 if (item == nullptr)
                     continue;
                 auto itemVisualIter = ItemVisualsByItemID.find(item->GetEntry());
