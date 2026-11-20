@@ -435,6 +435,8 @@ public:
             player->SaveToDB(false, false);
 
         ROWOW->UpdateNaturalRegen(player, p_time);
+        ROWOW->UpdateRestingRestoration(player, p_time);
+        ROWOW->UpdateSkillSPCosts(player, p_time);
         ROWOW->UpdateStatusChanges(player);
         ROWOW->UpdateWorldIdentity(player, p_time); // In every world: the look of the character's identity for it
         ROWOW->UpdateJobField(player); // In every world: the RO job other clients' tooltips name (0 out of the form)
@@ -926,12 +928,19 @@ public:
                 uint32 standState = 0;
                 packetCopy >> standState;
                 ROWOWStatusChangeEntry const* gravitation = ROWOW->GetSCE(player, ROWOW_SC_GRAVITATION);
-                if (standState == UNIT_STAND_STATE_SIT && (ROWOW->GetSCE(player, ROWOW_SC_DANCING) != nullptr || (gravitation != nullptr && gravitation->Val3 == ROWOW_BCT_SELF)))
+                // A refused sit sends the stand state back: the client has already sat the character down (its model and RO sprite) and
+                // otherwise shows it seated while the server has it standing
+                auto refuseSit = [player]()
+                {
+                    player->SetStandState(player->getStandState());
                     return false;
+                };
+                if (standState == UNIT_STAND_STATE_SIT && (ROWOW->GetSCE(player, ROWOW_SC_DANCING) != nullptr || (gravitation != nullptr && gravitation->Val3 == ROWOW_BCT_SELF)))
+                    return refuseSit();
                 if (standState != UNIT_STAND_STATE_SIT || ROWOW->BattleConfig.BasicSkillCheck == 0 || ROWOW->PCCheckSkill(player, ROWOW_SKILL_NV_BASIC) >= 3)
                     return true;
                 ChatHandler(session).SendNotification("You need Basic Skill level 3 to sit.");
-                return false;
+                return refuseSit();
             }
             case CMSG_OPEN_ITEM:
             {
@@ -1240,6 +1249,9 @@ public:
             { "spritejob", HandleROSpriteJobCommand, SEC_PLAYER, Console::No },
             { "pecomount", HandleROPecoMountCommand, SEC_PLAYER, Console::No },
             { "autoloot", HandleROAutolootCommand, SEC_PLAYER, Console::No },
+            { "hpregen",  HandleROHPRegenCommand, SEC_PLAYER,    Console::No },
+            { "spregen",  HandleROSPRegenCommand, SEC_PLAYER,    Console::No },
+            { "hidelook", HandleROHideLookCommand, SEC_PLAYER,   Console::No },
             { "enter",    HandleROEnterCommand,  SEC_PLAYER,     Console::No },
             { "content",  HandleROContentCommand, SEC_GAMEMASTER, Console::Yes },
             { "slot",     HandleROSlotCommand,   SEC_PLAYER,     Console::No },
@@ -1382,6 +1394,8 @@ public:
         ROWOW->SendReturnTetherToClient(player, true); // ... and the return tether's place, on its aura's tooltip
         ROWOW->SendFamilyToClient(player); // The Ragnarok page's family (ROWOW_Family.cpp)
         ROWOW->SendJobNamesToClient(player); // The jobs' names, for the unit tooltip (ROWOW_WorldIdentity.cpp)
+        if (ROWOWIdentity* spCostIdentity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"))
+            spCostIdentity->IsSkillSPCostsSent = false; // The skills' SP costs again, at the next update (UpdateSkillSPCosts)
         if (ROWOW->IsInROForm(player) == true)
         {
             ROWOW->SendEquipmentToClient(player, *ROWOW->GetIdentity(player), true);
@@ -3372,6 +3386,57 @@ public:
         return true; // Answered above (false would add the command's usage lines)
     }
 
+    // Options > Interface > Ragnarok's "HP Regen Type" (Nathan 2026-11-17): ".ro hpregen 0" (the default) Warcraft's, 1% of the max HP every 2 seconds
+    // out of combat (2% sitting), ".ro hpregen 1" RO's natural regen.  The answer is the ROWOWSPRITE message, which carries the choice
+    static bool HandleROHPRegenCommand(ChatHandler* handler, Optional<uint32> regenType)
+    {
+        return HandleRORegenOption(handler, regenType.has_value() == true ? Optional<bool>(*regenType == 0) : Optional<bool>(), Optional<bool>());
+    }
+
+    // ... "Enable WoW-like 5-second rule SP regen": ".ro spregen 1" (the default) on, ".ro spregen 0" off
+    static bool HandleROSPRegenCommand(ChatHandler* handler, Optional<uint32> isEnabled)
+    {
+        return HandleRORegenOption(handler, Optional<bool>(), isEnabled.has_value() == true ? Optional<bool>(*isEnabled != 0) : Optional<bool>());
+    }
+
+    // The equipment window's hide buttons (Nathan 2026-11-18): ".ro hidelook <mask>" hides the visual slots of its ROWOW_HIDDEN_LOOK_* bits (0, the
+    // default, shows them all).  The answer is the ROWOWLOOKHIDE message
+    static bool HandleROHideLookCommand(ChatHandler* handler, Optional<uint32> hiddenLookMask)
+    {
+        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
+        if (player == nullptr)
+            return false;
+        if (hiddenLookMask.has_value() == false)
+        {
+            ROWOW->SendHiddenLooksToClient(player);
+            return true;
+        }
+        if (ROWOW->SetHiddenLooks(player, uint8(*hiddenLookMask & 0xFF)) == false)
+        {
+            handler->SendSysMessage("You have no Ragnarok Online character yet.");
+            ROWOW->SendHiddenLooksToClient(player); // The window shows what's kept again
+        }
+        return true; // Answered above (false would add the command's usage lines)
+    }
+
+    static bool HandleRORegenOption(ChatHandler* handler, Optional<bool> isWarcraftHPRegen, Optional<bool> isFiveSecondRuleSPRegen)
+    {
+        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
+        if (player == nullptr)
+            return false;
+        if (isWarcraftHPRegen.has_value() == false && isFiveSecondRuleSPRegen.has_value() == false)
+        {
+            ROWOW->SendSpriteJobsToClient(player);
+            return true;
+        }
+        if (ROWOW->SetRegenOptions(player, isWarcraftHPRegen, isFiveSecondRuleSPRegen) == false)
+        {
+            handler->SendSysMessage("You have no Ragnarok Online character yet.");
+            ROWOW->SendSpriteJobsToClient(player); // The page shows what's kept again
+        }
+        return true; // Answered above (false would add the command's usage lines)
+    }
+
     static bool HandleROEnterCommand(ChatHandler* handler)
     {
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
@@ -3575,6 +3640,9 @@ public:
         int32 spriteJobID = oldIdentity->SpriteJobID;
         bool isPecoMountLookEnabled = oldIdentity->IsPecoMountLookEnabled;
         bool isAutolootEnabled = oldIdentity->IsAutolootEnabled;
+        bool isWarcraftHPRegen = oldIdentity->IsWarcraftHPRegen;
+        bool isFiveSecondRuleSPRegen = oldIdentity->IsFiveSecondRuleSPRegen;
+        uint8 hiddenLookMask = oldIdentity->HiddenLookMask;
         slots[slot - 1].Exists = false;
         slots[slot - 1].HasRiding = false;
         player->CustomData.Erase("ROWOWIdentity");
@@ -3593,6 +3661,9 @@ public:
         identity->SpriteJobID = spriteJobID;
         identity->IsPecoMountLookEnabled = isPecoMountLookEnabled;
         identity->IsAutolootEnabled = isAutolootEnabled;
+        identity->IsWarcraftHPRegen = isWarcraftHPRegen;
+        identity->IsFiveSecondRuleSPRegen = isFiveSecondRuleSPRegen;
+        identity->HiddenLookMask = hiddenLookMask;
         identity->AccountVariables = accountVariables;
         if (wasInForm == true)
             ROWOW->EnterROForm(player);
