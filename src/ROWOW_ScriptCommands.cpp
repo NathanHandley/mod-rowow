@@ -729,7 +729,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
             case 2: jobClass |= ROWOW_JOBL_BABY; break;
             default: break;
         }
-        int32 newJobID = PCMapIDToJobID(uint64(jobClass), player->getGender() == GENDER_MALE);
+        int32 newJobID = PCMapIDToJobID(uint64(jobClass), ROWOWGetOwnGender(player) == GENDER_MALE);
         if (newJobID >= 0)
             PCJobChange(player, uint16(newJobID));
         return ROWOWScriptValue::FromNumber(0);
@@ -1834,6 +1834,14 @@ void ROWOWMod::RegisterNpcScriptCommands()
             PCSetFalcon(player, GetArgument(arguments, 0, 1) != 0);
         return ROWOWScriptValue::FromNumber(0);
     });
+    engine->RegisterCommand("rebirthprep", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const&)
+    {
+        // rebirthprep(): MergedWorlds' own, for the Valkyrie (valkyrie.txt), which asks only for the levels: the worn equipment and the cart's items
+        // go to the mailbox and the falcon, Peco and cart are let go of.  Returns how many items were mailed
+        if (Player* player = GetAttachedPlayer(context, "rebirthprep"))
+            return ROWOWScriptValue::FromNumber(int64(MailRebirthBelongings(player)));
+        return ROWOWScriptValue::FromNumber(0);
+    });
     for (char const* noMountCommandName : { "ismounting", "checkwug", "checkdragon", "checkmadogear" })
     {
         // The renewal and third job mounts (and the cash mount) don't exist in pre-renewal
@@ -2140,7 +2148,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
         if (arguments.size() > 1)
             isMale = arguments[1].GetNumber() == 1;
         else if (context.AttachedPlayer != nullptr)
-            isMale = context.AttachedPlayer->getGender() == GENDER_MALE;
+            isMale = ROWOWGetOwnGender(context.AttachedPlayer) == GENDER_MALE;
         return ROWOWScriptValue::FromNumber(PCMapIDToJobID(uint64(GetArgument(arguments, 0, 0)), isMale));
     });
     engine->RegisterCommand("resetskill", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const&)
@@ -2247,6 +2255,27 @@ void ROWOWMod::RegisterNpcScriptCommands()
                 setListValue("tradable", 1);
                 count++;
             }
+        }
+        // rAthena's inventory holds what's worn too: after the bags, from world equipment's slots
+        for (uint8 wornSlot = 0; wornSlot < ROWOW_WORN_SLOT_COUNT; wornSlot++)
+        {
+            Item* item = player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, wornSlot);
+            ROWOWItem const* roItem = GetROItem(item);
+            if (roItem == nullptr)
+                continue;
+            setListValue("id", roItem->ItemID);
+            setListValue("idx", count);
+            setListValue("amount", item->GetCount());
+            setListValue("equip", int64(GetIdentityEquipPosition(*identity, item->GetGUID().GetCounter())));
+            setListValue("refine", GetItemRefine(item));
+            setListValue("identify", IsItemIdentified(item) == true ? 1 : 0);
+            setListValue("attribute", IsItemBroken(item) == true ? 1 : 0);
+            for (uint8 cardSlot = 0; cardSlot < 4; cardSlot++)
+                setListValue(fmt::format("card{}", cardSlot + 1), GetItemCard(item, cardSlot));
+            setListValue("expire", 0);
+            setListValue("bound", 0);
+            setListValue("tradable", 1);
+            count++;
         }
         ROWOWSCRIPT->SetVariable(context, "@inventorylist_count", 0, ROWOWScriptValue::FromNumber(count));
         return ROWOWScriptValue::FromNumber(0);

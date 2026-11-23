@@ -233,7 +233,7 @@ bool ROWOWMod::IsWearingWeddingRing(Player* player)
     ROWOWIdentity* identity = GetIdentity(player);
     for (auto const& itemGUIDByEquipPosition : identity->ItemGUIDsByEquipPosition)
     {
-        ROWOWItem const* roItem = GetROItem(player->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGUIDByEquipPosition.second)));
+        ROWOWItem const* roItem = GetROItem(GetWornItem(player, itemGUIDByEquipPosition.second));
         if (roItem != nullptr && (roItem->ItemID == ROWOW_ITEM_WEDDING_RING_M || roItem->ItemID == ROWOW_ITEM_WEDDING_RING_F))
             return true;
     }
@@ -247,12 +247,21 @@ void ROWOWMod::RemoveWeddingRings(Player* player)
     std::vector<uint32> wornPositions;
     for (auto const& itemGUIDByEquipPosition : identity->ItemGUIDsByEquipPosition)
     {
-        ROWOWItem const* roItem = GetROItem(player->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGUIDByEquipPosition.second)));
+        ROWOWItem const* roItem = GetROItem(GetWornItem(player, itemGUIDByEquipPosition.second));
         if (roItem != nullptr && (roItem->ItemID == ROWOW_ITEM_WEDDING_RING_M || roItem->ItemID == ROWOW_ITEM_WEDDING_RING_F))
             wornPositions.push_back(itemGUIDByEquipPosition.first);
     }
+    // A worn ring is taken off where it's worn and destroyed there (the RO bags needn't be on the character: the partner can cause this)
     for (uint32 position : wornPositions)
-        PCUnequipItem(player, position, 1);
+    {
+        Item* ring = player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, GetWornSlot(position));
+        PCUnequipItem(player, position, 1 | ROWOW_UNEQUIP_IN_PLACE);
+        if (ring != nullptr)
+        {
+            uint32 count = ring->GetCount();
+            player->DestroyItemCount(ring, count, true);
+        }
+    }
     for (uint32 ringItemID : { ROWOW_ITEM_WEDDING_RING_M, ROWOW_ITEM_WEDDING_RING_F })
     {
         auto itemTemplateIDIter = ItemTemplateIDsByItemID.find(ringItemID);
@@ -277,7 +286,7 @@ bool ROWOWMod::PCMarriage(Player* sd, Player* dstsd)
     ROWOWJob const* job = GetJob(identity->JobID);
     ROWOWJob const* dstJob = GetJob(dstIdentity->JobID);
     if (identity->Exists == false || dstIdentity->Exists == false || (job != nullptr && job->IsBaby == true) || (dstJob != nullptr && dstJob->IsBaby == true) ||
-        sd->getGender() == dstsd->getGender())
+        ROWOWGetOwnGender(sd) == ROWOWGetOwnGender(dstsd))
         return false;
     {
         std::lock_guard<std::mutex> lock(FamilyMutex);
@@ -498,7 +507,7 @@ bool ROWOWMod::PCAdoption(Player* p1, Player* p2, Player* baby)
     }
     ROWOWIdentity* babyIdentity = GetIdentity(baby);
     int64 jobClass = PCJobIDToMapID(int32(babyIdentity->JobID));
-    int32 babyJobID = jobClass >= 0 ? PCMapIDToJobID(uint64(jobClass) | ROWOW_JOBL_BABY, baby->getGender() == GENDER_MALE) : -1;
+    int32 babyJobID = jobClass >= 0 ? PCMapIDToJobID(uint64(jobClass) | ROWOW_JOBL_BABY, ROWOWGetOwnGender(baby) == GENDER_MALE) : -1;
     if (babyJobID < 0 || GetJob(uint16(babyJobID)) == nullptr)
     {
         SendText(p1, "The adoption failed: " + baby->GetName() + "'s job has no Baby job.");
@@ -518,7 +527,7 @@ bool ROWOWMod::PCAdoption(Player* p1, Player* p2, Player* baby)
     babyIdentity->JobLevel = jobLevel;
     babyIdentity->JobExp = jobExp;
 
-    Player* father = p1->getGender() == GENDER_MALE ? p1 : p2;
+    Player* father = ROWOWGetOwnGender(p1) == GENDER_MALE ? p1 : p2;
     Player* mother = father == p1 ? p2 : p1;
     ROWOWIdentity* fatherIdentity = GetIdentity(father);
     ROWOWIdentity* motherIdentity = GetIdentity(mother);
