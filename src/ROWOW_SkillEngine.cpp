@@ -3208,10 +3208,10 @@ int32 ROWOWMod::SkillBlown(Unit* src, Unit* target, int32 count, int8 dir, int32
         y = nextY;
         z = nextZ;
     }
-    if (moved == 0)
-        return 0;
     if (Creature* md = target->ToCreature(); md != nullptr && md->CustomData.Get<ROWOWMobData>("ROWOWMobData") != nullptr)
         UnitStopWalking(md); // unit_blown's unit_stop_walking: its path is over, or its stopping later would cut the slide or walk the rest of it
+    if (moved == 0)
+        return 0;
     target->StopMoving();
     UnitSlideTo(target, x, y, z, KnockbackSpeed);
     ROWOWSkillUnitData* targetUD = GetSkillUnitData(target);
@@ -3625,6 +3625,31 @@ int32 ROWOWMod::PCSkillHeal2Bonus(Unit const* unit, uint16 skillID) const
 {
     // pc_skillheal2_bonus: bHealPower2 and the skill's bSkillHeal2
     return GetDeferredBonus(unit, "bHealPower2") + GetDeferredBonus2(unit, "bSkillHeal2", skillID);
+}
+
+Unit* ROWOWMod::SkillHealTarget(Unit* src, Unit* bl, int32& heal)
+{
+    // SkillHeal's and SkillHealingTouch's checks of the target: who the heal goes to (the healer, off Kaite), and whether it heals anything
+    ROWOWStatus const* sstatus = GetROStatus(src);
+    ROWOWStatus const* tstatus = GetROStatus(bl);
+    if (StatusIsImmune(bl) != 0 || (tstatus != nullptr && tstatus->Class == ROWOW_CLASS_BATTLEFIELD))
+        heal = 0;
+    ROWOWStatusChange* tsc = GetStatusChange(bl);
+    if (tsc == nullptr)
+        return bl;
+    ROWOWStatusChangeEntry* kaite = tsc->GetSCE(ROWOW_SC_KAITE);
+    if (kaite != nullptr && sstatus != nullptr && (sstatus->Mode & ROWOW_MODE_STATUS_IMMUNE) == 0)
+    {
+        // Bounce back heal
+        if (--kaite->Val2 <= 0)
+            StatusChangeEnd(bl, ROWOW_SC_KAITE);
+        if (src != bl)
+            return src;
+        heal = 0; // When you try to heal yourself under Kaite, the heal is voided.
+    }
+    else if (tsc->HasSCE(ROWOW_SC_BERSERK) == true)
+        heal = 0; // Needed so that it actually displays 0 when healing.
+    return bl;
 }
 
 int64 ROWOWMod::StatusHeal(Unit* bl, int64 hp, int64 sp, int32 flag, Unit* src, uint32 spellID)

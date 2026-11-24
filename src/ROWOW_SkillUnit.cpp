@@ -2255,6 +2255,10 @@ void ROWOWMod::SkillUnitTimer(Map* map, uint32 /*diff*/)
                     ROWOWStatus const* status = GetROStatus(bl);
                     if (unitGroup.Units[index].IsAlive == false || status == nullptr || (unitGroup.BLFlag & GetBattleObjectType(*status)) == 0)
                         return 0;
+                    // What a jump goes over doesn't touch it
+                    if (ROWOWSkillUnitData const* blUD = bl->CustomData.Get<ROWOWSkillUnitData>("ROWOWSkillUnitData"); blUD != nullptr && blUD->IsJumping == true &&
+                        bl->movespline->Finalized() == false)
+                        return 0;
                     // AoE skills are ineffective on Land Protector (all but songs, traps and the skills that ignore it). [Skotlex]
                     ROWOWSkill const* skill = GetSkill(unitGroup.SkillID);
                     if (skill != nullptr && skill->UnitFlags[ROWOW_UF_PATHCHECK] == true)

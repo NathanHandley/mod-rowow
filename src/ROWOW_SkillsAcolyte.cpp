@@ -45,24 +45,7 @@ namespace
             // (Saturday Night Fever's block, Bite Scar's end and Akaitsuki's reversal are third jobs'; heal_exp is 0, so healing others gives no
             // job exp)
             int32 heal = ROWOW->SkillCalcHeal(src, bl, SkillID, skillLevel, true);
-            ROWOWStatus const* tstatus = ROWOW->GetROStatus(bl);
-            if (tstatus != nullptr && tstatus->Class == ROWOW_CLASS_BATTLEFIELD)
-                heal = 0;
-            ROWOWStatus const* sstatus = ROWOW->GetROStatus(src);
-            ROWOWStatusChange* tsc = ROWOW->GetStatusChange(bl);
-            ROWOWStatusChangeEntry* kaite = tsc != nullptr ? tsc->GetSCE(ROWOW_SC_KAITE) : nullptr;
-            if (kaite != nullptr && sstatus != nullptr && (sstatus->Mode & ROWOW_MODE_STATUS_IMMUNE) == 0)
-            {
-                // Bounce back heal
-                if (--kaite->Val2 <= 0)
-                    ROWOW->StatusChangeEnd(bl, ROWOW_SC_KAITE);
-                if (src == bl)
-                    heal = 0; // When you try to heal yourself under Kaite, the heal is voided.
-                else
-                    bl = src;
-            }
-            else if (tsc != nullptr && tsc->HasSCE(ROWOW_SC_BERSERK) == true)
-                heal = 0;
+            bl = ROWOW->SkillHealTarget(src, bl, heal);
             ROWOW->StatusHeal(bl, heal, 0, 0, src, ROWOW->GetSkillSpellID(SkillID, skillLevel));
         }
 

@@ -613,12 +613,18 @@ uint8 ROWOWMod::BattleWeaponAttack(Unit* src, Unit* target, ROWOWDamage& wdOut)
         if (ROWOWStatusChangeEntry const* sce = sc->GetSCE(ROWOW_SC_CLOAKING); sce != nullptr && (sce->Val4 & 2) == 0)
             StatusChangeEnd(src, ROWOW_SC_CLOAKING);
     }
+    // RO's "range + 1" of a close attack: with the 50% longer melee reach when the attack is a melee one (a longer range's reach is RO's)
+    bool isMeleeAttack = sstatus->Range <= 3;
+    auto getNextReach = [this, isMeleeAttack](int32 range)
+    {
+        return isMeleeAttack == true ? std::max(GetAttackReachCells(range), GetAttackReachCells(range + 1)) : range + 1;
+    };
     if (tsc != nullptr && tsc->HasSCE(ROWOW_SC_AUTOCOUNTER) == true && StatusCheckSkillUse(target, src, ROWOW_SKILL_KN_AUTOCOUNTER, 1) == true)
     {
         // Auto Counter: an attack from the front (map_check_dir: within one of the eight directions of where the target faces, 135 degrees)
-        // within the target's reach (MergedWorlds ro-melee-range: 50% longer, as the attacks are) is countered
+        // within the target's reach (one cell past its range; MergedWorlds ro-melee-range: 50% longer for a melee attacker) is countered
         int32 dist = DistanceBL(src, target);
-        if (dist <= 0 || (target->HasInArc(float(M_PI) * 3.0f / 4.0f, src) == true && dist <= GetAttackReachCells(tstatus->Range + 1)))
+        if (dist <= 0 || (target->HasInArc(float(M_PI) * 3.0f / 4.0f, src) == true && dist <= getNextReach(tstatus->Range)))
         {
             uint16 skillLevel = uint16(tsc->GetSCE(ROWOW_SC_AUTOCOUNTER)->Val1);
             wdOut.DmgLv = ROWOW_ATK_MISS; // Display MISS.
@@ -646,7 +652,7 @@ uint8 ROWOWMod::BattleWeaponAttack(Unit* src, Unit* target, ROWOWDamage& wdOut)
 
     // Blade Stop's catch: both are held for its time (check_distance_bl 2 for a monster's attack, with MergedWorlds' 50% longer melee reach)
     if (tsc != nullptr && tsc->HasSCE(ROWOW_SC_BLADESTOP_WAIT) == true && sstatus->Class != ROWOW_CLASS_BOSS &&
-        (src->IsPlayer() == true || DistanceBL(src, target) <= GetAttackReachCells(2)))
+        (src->IsPlayer() == true || DistanceBL(src, target) <= getNextReach(1)))
     {
         uint16 skillLevel = uint16(tsc->GetSCE(ROWOW_SC_BLADESTOP_WAIT)->Val1);
         int64 duration = SkillGetTime2(ROWOW_SKILL_MO_BLADESTOP, skillLevel);
@@ -760,7 +766,7 @@ uint8 ROWOWMod::BattleWeaponAttack(Unit* src, Unit* target, ROWOWDamage& wdOut)
     {
         ROWOWMobData const* tmob = GetMobData(target->ToCreature());
         bool isNormAttacked = tmob->SkillState == ROWOW_MSS_BERSERK && tmob->TargetID != src->GetGUID() &&
-            ((BattleConfig.MobAI & 0x4) != 0 || CheckDistanceBL(src, target, GetAttackReachCells(tstatus->Range + 1)) == true);
+            ((BattleConfig.MobAI & 0x4) != 0 || CheckDistanceBL(src, target, getNextReach(tstatus->Range)) == true);
         MobBattleAttacked(src, target, wdOut.Damage + wdOut.Damage2, wdOut.Div, tick, wdOut.AMotion, isNormAttacked, wdOut.Flag, 0);
     }
 
