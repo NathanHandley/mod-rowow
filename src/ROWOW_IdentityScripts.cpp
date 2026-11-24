@@ -463,6 +463,7 @@ public:
         // The character's pet stays put away in the form, whatever summoned it again (the core on arrival or at login)
         if (player->GetPet() != nullptr || player->GetTemporaryUnsummonedPetNumber() != 0)
             ROWOW->StowCharacterPet(player, *ROWOW->GetIdentity(player));
+        ROWOW->UpdateFreeCastAttack(player);
         ROWOW->CheckNoSaveArrival(player);
         ROWOW->UpdateMapKey(player);
         ROWOW->CheckArrivalFloor(player);

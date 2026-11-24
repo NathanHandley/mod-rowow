@@ -1255,8 +1255,8 @@ bool ROWOWMod::StatusChangeStartValues(Unit* src, Unit* bl, int32 type, int32& v
         case ROWOW_SC_ENDURE:
             val2 = 7; // Hit-count [Celest]
             // A Crusader passes it on to the players it devotes itself to (there's no War of Emperium or battleground here)
-            if ((flag & ROWOW_SCSTART_NOAVOID) == 0 && sd != nullptr && val4 == 0)
-                StatusChangeStartDevoted(src, sd, type, val1, val2, val3, val4, tick, ROWOW_SCSTART_NOAVOID | ROWOW_SCSTART_NOICON);
+            if ((flag & ROWOW_SCSTART_NOAVOID) == 0 && val4 == 0)
+                StatusChangeStartDevoted(src, bl, type, val1, val2, val3, val4, tick, ROWOW_SCSTART_NOAVOID | ROWOW_SCSTART_NOICON);
             if (val4 != 0)
                 tick = ROWOW_INFINITE_TICK;
             break;
@@ -1334,8 +1334,8 @@ bool ROWOWMod::StatusChangeStartValues(Unit* src, Unit* bl, int32 type, int32& v
         case ROWOW_SC_REFLECTSHIELD:
             val2 = 10 + val1 * 3; // %Dmg reflected
             // val4 used to mark if reflect shield is an inheritance bonus from Devotion
-            if ((flag & ROWOW_SCSTART_NOAVOID) == 0 && sd != nullptr)
-                StatusChangeStartDevoted(src, sd, type, val1, val2, 0, 1, tick, ROWOW_SCSTART_NOAVOID | ROWOW_SCSTART_NOICON);
+            if ((flag & ROWOW_SCSTART_NOAVOID) == 0)
+                StatusChangeStartDevoted(src, bl, type, val1, val2, 0, 1, tick, ROWOW_SCSTART_NOAVOID | ROWOW_SCSTART_NOICON);
             break;
         case ROWOW_SC_STRIPWEAPON:
             if (sd == nullptr) // Watk reduction
@@ -1555,8 +1555,7 @@ bool ROWOWMod::StatusChangeStartValues(Unit* src, Unit* bl, int32 type, int32& v
                     int32 t = 5 - (i / 2);
                     val2 += (t < 0) ? 1 : t;
                 }
-                if (sd != nullptr)
-                    StatusChangeStartDevoted(src, sd, type, val1, val2, 0, 0, tick, ROWOW_SCSTART_NOAVOID | ROWOW_SCSTART_NOICON);
+                StatusChangeStartDevoted(src, bl, type, val1, val2, 0, 0, tick, ROWOW_SCSTART_NOAVOID | ROWOW_SCSTART_NOICON);
             }
             break;
         case ROWOW_SC_DEFENDER:
@@ -1572,9 +1571,11 @@ bool ROWOWMod::StatusChangeStartValues(Unit* src, Unit* bl, int32 type, int32& v
             break;
         case ROWOW_SC_DEVOTION:
         {
-            // val1 the Crusader (its GUID), val2 its slot, val3 the link's reach.  Inherits status from source: Auto Guard, Defender, Reflect
-            // Shield and Endure, each for its skill's full time (and not its values: they start as the devoted's own with NOAVOID)
-            Player* d_bl = ObjectAccessor::GetPlayer(bl->GetMap(), ObjectGuid::Create<HighGuid::Player>(uint32(val1)));
+            // val1 the Crusader (its GUID), val2 its slot, val3 the link's reach; or val1 the mercenary devoting itself to its master.  Inherits
+            // status from source: Auto Guard, Defender, Reflect Shield and Endure, each for its skill's full time (and not its values: they
+            // start as the devoted's own with NOAVOID)
+            Unit* d_bl = GetFollowerType(src) == ROWOW_BL_MER ? src :
+                static_cast<Unit*>(ObjectAccessor::GetPlayer(bl->GetMap(), ObjectGuid::Create<HighGuid::Player>(uint32(val1))));
             if (d_bl == nullptr)
                 break;
             ROWOWStatusChange const* d_sc = GetStatusChange(static_cast<Unit const*>(d_bl));
@@ -2260,13 +2261,15 @@ bool ROWOWMod::StatusChangeEnd(Unit* bl, int32 type, bool isTimer)
         case ROWOW_SC_DEFENDER:
         case ROWOW_SC_REFLECTSHIELD:
         case ROWOW_SC_AUTOGUARD:
-            // Clear Status from others: the players a Crusader devotes itself to lose what it passed on
+            // Clear Status from others: the players a Crusader devotes itself to, or a mercenary's master, lose what it passed on
             if (sd != nullptr)
             {
                 for (int32 i = 0; i < ROWOW_MAX_DEVOTION; i++)
                     if (Player* tsd = GetDevotedPlayer(sd, i); tsd != nullptr && GetSCE(tsd, type) != nullptr)
                         StatusChangeEnd(tsd, type);
             }
+            else if (Player* tsd = GetMercenaryDevotedMaster(bl); tsd != nullptr && GetSCE(tsd, type) != nullptr)
+                StatusChangeEnd(tsd, type);
             break;
         case ROWOW_SC_DEVOTION:
         {

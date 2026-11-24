@@ -121,7 +121,7 @@ namespace
             ROWOWSkillAreaTemp outerAreaTemp = ud->AreaTemp;
             ud->AreaTemp.TargetGUID.Clear();
             int32 areaFlag = flag | ROWOW_BCT_ENEMY | 1;
-            ROWOW->MapForEachInRange(src, ROWOWSkill::GetLevelValue(skill->SplashArea, skillLevel), [this, src, skillLevel, tick, areaFlag](Unit* bl)
+            ROWOW->MapForEachInShootRange(src, ROWOWSkill::GetLevelValue(skill->SplashArea, skillLevel), [this, src, skillLevel, tick, areaFlag](Unit* bl)
             {
                 return ROWOW->SkillAreaSub(bl, src, SkillID, skillLevel, tick, areaFlag, ROWOWSkillAreaFunc::CastendDamageID);
             });
@@ -175,6 +175,9 @@ namespace
                 src->AtTargetAttacked(dstmd, true);
                 ROWOW->MobSetProvoked(dstmd, src);
             }
+            // Provoke can cause Coma even though it's a nodamage skill
+            if (src->IsPlayer() == true && ROWOW->BattleCheckComa(src, bl, ROWOW_BF_MISC) == true)
+                ROWOW->StatusChangeStart(src, bl, ROWOW_SC_COMA, 10000, skillLevel, 0, int32(src->GetGUID().GetCounter()), 0, 0, ROWOW_SCSTART_NONE);
         }
     };
 

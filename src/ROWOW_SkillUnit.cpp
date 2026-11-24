@@ -1490,8 +1490,12 @@ int32 ROWOWMod::SkillUnitOnPlaceTimer(Map* map, ROWOWSkillUnitGroup& group, int3
             int32 splashRange = SkillGetSplash(group.SkillID, group.SkillLevel);
             ROWOWSkillUnitGroup& trapGroup = group;
             MapForEachInCellArea(map, bl->GetPhaseMask(), unit.X - splashRange, unit.Y - splashRange, unit.X + splashRange, unit.Y + splashRange,
-                [this, map, &trapGroup, index, tick](Unit* target)
+                [this, map, &trapGroup, index, tick, centerX = unit.X, centerY = unit.Y](Unit* target)
             {
+                int32 targetX = 0, targetY = 0;
+                GetUnitCell(target, targetX, targetY);
+                if (IsCellShootPath(map->GetId(), centerX, centerY, targetX, targetY) == false)
+                    return 0; // map_foreachinrange with skill_wall_check
                 return SkillTrapSplash(map, target, trapGroup, index, tick);
             });
             ClifChangeTrapLook(map, group, index, bl);
@@ -1730,8 +1734,12 @@ int32 ROWOWMod::SkillUnitOnPlaceTimer(Map* map, ROWOWSkillUnitGroup& group, int3
             {
                 ROWOWSkillUnitGroup& trapGroup = group;
                 MapForEachInCellArea(map, bl->GetPhaseMask(), centerX - splashRange, centerY - splashRange, centerX + splashRange, centerY + splashRange,
-                    [this, map, &trapGroup, index, tick](Unit* target)
+                    [this, map, &trapGroup, index, tick, centerX, centerY](Unit* target)
                 {
+                    int32 targetX = 0, targetY = 0;
+                    GetUnitCell(target, targetX, targetY);
+                    if (IsCellShootPath(map->GetId(), centerX, centerY, targetX, targetY) == false)
+                        return 0; // map_foreachinrange with skill_wall_check
                     return SkillTrapSplash(map, target, trapGroup, index, tick);
                 });
                 if (group.UnitID == ROWOW_UNT_CLAYMORETRAP)

@@ -23,6 +23,7 @@
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "ScriptMgr.h"
 #include "SpellMgr.h"
 #include "Unit.h"
 
@@ -364,6 +365,29 @@ ROWOWStatus const* ROWOWMod::GetROStatus(Unit const* unit) const
         return &statusIter->second;
     }
     return nullptr;
+}
+
+void ROWOWMod::UpdateFreeCastAttack(Player* player)
+{
+    // Free Cast: unit_attack_timer_sub lets a Sage swing while it casts, where the core's auto attack (Player::Update) waits for the cast's end.
+    // The swing has the auto attack's own checks (OnPlayerBeforeAutoAttack)
+    if (player->HasUnitState(UNIT_STATE_CASTING) == false || player->HasUnitState(UNIT_STATE_MELEE_ATTACKING) == false || player->isAttackReady(BASE_ATTACK) == false)
+        return;
+    ROWOWSkillUnitData const* ud = player->CustomData.Get<ROWOWSkillUnitData>("ROWOWSkillUnitData");
+    Unit* victim = player->GetVictim();
+    if (ud == nullptr || ud->IsSkillTimer == false || victim == nullptr || PCCheckSkill(player, ROWOW_SKILL_SA_FREECAST) <= 0)
+        return;
+    float extraRange = 0.0f;
+    bool hasOffhandAttack = false;
+    if (sScriptMgr->OnPlayerBeforeAutoAttack(player, victim, extraRange, hasOffhandAttack) == false)
+        return;
+    if (player->IsWithinMeleeRange(victim, extraRange) == false)
+    {
+        player->setAttackTimer(BASE_ATTACK, 100);
+        return;
+    }
+    player->AttackerStateUpdate(victim, BASE_ATTACK, false, true);
+    player->resetAttackTimer(BASE_ATTACK);
 }
 
 void ROWOWMod::ApplyMobStatus(Creature* creature)
@@ -1314,7 +1338,7 @@ ROWOWDamage ROWOWMod::BattleCalcMagicAttack(Unit* src, Unit* target, uint16 skil
                     int32(200 * int64(target->GetHealth()) / std::max<int64>(1, target->GetMaxHealth()));
                 if (i > 700)
                     i = 700;
-                if (int32(urand(0, 999)) < i && (tstatus->Mode & ROWOW_MODE_MVP) == 0)
+                if (int32(urand(0, 999)) < i && (tstatus->Mode & ROWOW_MODE_STATUS_IMMUNE) == 0)
                     ad.Damage = target->GetHealth();
                 else
                     ad.Damage = int32(sstatus->Level) + sstatus->Stats[ROWOW_STAT_INT] + skillLevel * 10;

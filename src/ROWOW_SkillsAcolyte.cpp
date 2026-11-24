@@ -744,7 +744,7 @@ namespace
             {
                 // Becomes a splash attack when Soul Linked.
                 int32 areaFlag = flag | ROWOW_BCT_ENEMY | 1;
-                ROWOW->MapForEachInRange(target, ROWOWSkill::GetLevelValue(ROWOW->GetSkill(SkillID)->SplashArea, skillLevel), [this, src, skillLevel, tick, areaFlag](Unit* bl)
+                ROWOW->MapForEachInShootRange(target, ROWOWSkill::GetLevelValue(ROWOW->GetSkill(SkillID)->SplashArea, skillLevel), [this, src, skillLevel, tick, areaFlag](Unit* bl)
                 {
                     return ROWOW->SkillAreaSub(bl, src, SkillID, skillLevel, tick, areaFlag, ROWOWSkillAreaFunc::CastendDamageID);
                 });
