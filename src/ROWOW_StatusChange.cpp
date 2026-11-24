@@ -1114,7 +1114,11 @@ bool ROWOWMod::StatusChangeStartPostDelay(Unit* src, Unit* bl, int32 type, int32
                 break;
             default:
                 if (bl->IsCreature() == false || (status->Mode & ROWOW_MODE_KNOCKBACK_IMMUNE) == 0)
+                {
+                    if (Creature* md = bl->ToCreature(); md != nullptr && md->CustomData.Get<ROWOWMobData>("ROWOWMobData") != nullptr)
+                        UnitStopWalking(md);
                     bl->StopMoving();
+                }
                 break;
         }
     }

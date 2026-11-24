@@ -3210,6 +3210,8 @@ int32 ROWOWMod::SkillBlown(Unit* src, Unit* target, int32 count, int8 dir, int32
     }
     if (moved == 0)
         return 0;
+    if (Creature* md = target->ToCreature(); md != nullptr && md->CustomData.Get<ROWOWMobData>("ROWOWMobData") != nullptr)
+        UnitStopWalking(md); // unit_blown's unit_stop_walking: its path is over, or its stopping later would cut the slide or walk the rest of it
     target->StopMoving();
     UnitSlideTo(target, x, y, z, KnockbackSpeed);
     ROWOWSkillUnitData* targetUD = GetSkillUnitData(target);
@@ -3256,6 +3258,7 @@ bool ROWOWMod::UnitJumpPos(Unit* bl, int32 x, int32 y)
     if (z <= INVALID_HEIGHT)
         return false;
     bl->StopMoving();
+    GetSkillUnitData(bl)->IsJumping = true; // What it jumps over doesn't touch it (UpdateSkillUnitMove)
     UnitSlideTo(bl, cellX, cellY, z, KnockbackSpeed, 8.0f);
     return true;
 }
@@ -3267,9 +3270,10 @@ void ROWOWMod::UnitSlideTo(Unit* bl, float x, float y, float z, float speedXY, f
     // with it; the attack facing then turned the player back to its victim with the camera held, so the camera stayed swung (Nathan 2026-11-12,
     // with Attacking Turns the Camera off).  A player's move is its own spline with the orientation fixed (the server keeps the orientation too,
     // MoveSpline::ComputePosition); a creature keeps the core's moves, whose movement generator holds off its AI's chase until it lands
-    // A creature that can't move (stunned, frozen, rooted) is knocked back all the same in RO, where the core's moves wait until it can move
-    // again and slide it only then: it has no chase to hold off, so its move is its own spline too
-    if (bl->IsPlayer() == false && bl->HasUnitState(UNIT_STATE_NOT_MOVE) == false)
+    // A creature that can't move (stunned, frozen, rooted, or one that never walks, as a plant) is knocked back all the same in RO, where the
+    // core's moves wait until it can move again (and slide it only then) or don't move it at all: it has no chase to hold off, so its move is
+    // its own spline too
+    if (bl->IsPlayer() == false && bl->HasUnitState(UNIT_STATE_NOT_MOVE) == false && bl->HasUnitFlag(UNIT_FLAG_DISABLE_MOVE) == false)
     {
         if (speedZ > 0.0f)
             bl->GetMotionMaster()->MoveJump(x, y, z, speedXY, speedZ);

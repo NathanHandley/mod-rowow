@@ -2257,6 +2257,14 @@ void ROWOWMod::SkillUnitTimer(Map* map, uint32 /*diff*/)
                         return 0;
                     // AoE skills are ineffective on Land Protector (all but songs, traps and the skills that ignore it). [Skotlex]
                     ROWOWSkill const* skill = GetSkill(unitGroup.SkillID);
+                    if (skill != nullptr && skill->UnitFlags[ROWOW_UF_PATHCHECK] == true)
+                    {
+                        // map_foreachinrange with skill_wall_check
+                        int32 blX = 0, blY = 0;
+                        GetUnitCell(bl, blX, blY);
+                        if (IsCellShootPath(map->GetId(), unitGroup.Units[index].X, unitGroup.Units[index].Y, blX, blY) == false)
+                            return 0;
+                    }
                     if (skill != nullptr && skill->Inf2[ROWOW_INF2_ISSONG] == false && skill->Inf2[ROWOW_INF2_ISTRAP] == false &&
                         skill->Inf2[ROWOW_INF2_IGNORELANDPROTECTOR] == false && IsCellLandProtected(map, unitGroup.Units[index], bl) == true)
                         return 0;
@@ -2405,13 +2413,22 @@ void ROWOWMod::UpdateSkillUnitMove(Unit* unit)
         SkillUnitMove(unit, tick, 1, x, y, skillUnitCell);
         return;
     }
+    // A jump (unit_movepos without its path check) goes straight to its landing cell
+    bool isJumpLanded = false;
+    if (ud->IsJumping == true)
+    {
+        if (unit->movespline->Finalized() == false)
+            return;
+        ud->IsJumping = false;
+        isJumpLanded = true;
+    }
     if (ud->SkillUnitCellX == x && ud->SkillUnitCellY == y)
         return;
     // An Ice Wall cell is a wall (map_setgatcell 5): a char's own walk can't take it into or across one, so it goes back to the last cell
     // before the wall, from where its next update goes on.  The server sees a walk a few cells at a time, so the cells between the last one and
     // this are checked too (a longer jump, a teleport, isn't a walk)
     int32 stepCount = std::max(std::abs(x - ud->SkillUnitCellX), std::abs(y - ud->SkillUnitCellY));
-    if (stepCount <= ROWOW_ICEWALL_WALK_CHECK_CELLS && MapGetCellIceWall(unit->GetMap(), ud->SkillUnitCellX, ud->SkillUnitCellY) == false)
+    if (isJumpLanded == false && stepCount <= ROWOW_ICEWALL_WALK_CHECK_CELLS && MapGetCellIceWall(unit->GetMap(), ud->SkillUnitCellX, ud->SkillUnitCellY) == false)
     {
         int32 lastX = ud->SkillUnitCellX, lastY = ud->SkillUnitCellY;
         for (int32 step = 1; step <= stepCount; step++)
@@ -2428,7 +2445,7 @@ void ROWOWMod::UpdateSkillUnitMove(Unit* unit)
         }
     }
     // ... and a Warp Portal's one cell walked over between two of those positions still takes a player through
-    if (unit->IsPlayer() == true && stepCount > 1 && stepCount <= ROWOW_ICEWALL_WALK_CHECK_CELLS)
+    if (isJumpLanded == false && unit->IsPlayer() == true && stepCount > 1 && stepCount <= ROWOW_ICEWALL_WALK_CHECK_CELLS)
     {
         Map* map = unit->GetMap();
         for (int32 step = 1; step < stepCount && unit->ToPlayer()->IsBeingTeleported() == false; step++)
@@ -2780,7 +2797,8 @@ void ROWOWMod::SkillTrapsInSplash(Unit* src, uint16 skillID, uint16 skillLevel, 
         if (groupSkill == nullptr || groupSkill->Inf2[ROWOW_INF2_ISTRAP] == false || groupByID.second->UnitID == ROWOW_UNT_USED_TRAPS || groupByID.second->Units.empty() == true)
             continue;
         ROWOWSkillUnit const& unit = groupByID.second->Units.front();
-        if (unit.IsAlive == true && std::abs(unit.X - centerX) <= range && std::abs(unit.Y - centerY) <= range)
+        if (unit.IsAlive == true && std::abs(unit.X - centerX) <= range && std::abs(unit.Y - centerY) <= range &&
+            IsCellShootPath(map->GetId(), centerX, centerY, unit.X, unit.Y) == true)
             trapGroups.push_back(groupByID.second);
     }
     for (std::shared_ptr<ROWOWSkillUnitGroup> const& group : trapGroups)
@@ -2816,7 +2834,7 @@ void ROWOWMod::SkillClaymoreSpringTraps(Map* map, ROWOWSkillUnitGroup& group, in
     {
         ROWOWSkillUnitGroup& other = *groupByID.second;
         if (&other == &group || other.Units.empty() == true || other.Units.front().IsAlive == false || std::abs(other.Units.front().X - centerX) > range ||
-            std::abs(other.Units.front().Y - centerY) > range)
+            std::abs(other.Units.front().Y - centerY) > range || IsCellShootPath(map->GetId(), centerX, centerY, other.Units.front().X, other.Units.front().Y) == false)
             continue;
         switch (other.UnitID)
         {

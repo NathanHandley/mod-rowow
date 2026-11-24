@@ -616,9 +616,9 @@ uint8 ROWOWMod::BattleWeaponAttack(Unit* src, Unit* target, ROWOWDamage& wdOut)
     if (tsc != nullptr && tsc->HasSCE(ROWOW_SC_AUTOCOUNTER) == true && StatusCheckSkillUse(target, src, ROWOW_SKILL_KN_AUTOCOUNTER, 1) == true)
     {
         // Auto Counter: an attack from the front (map_check_dir: within one of the eight directions of where the target faces, 135 degrees)
-        // within the target's reach is countered
+        // within the target's reach (MergedWorlds ro-melee-range: 50% longer, as the attacks are) is countered
         int32 dist = DistanceBL(src, target);
-        if (dist <= 0 || (target->HasInArc(float(M_PI) * 3.0f / 4.0f, src) == true && dist <= tstatus->Range + 1))
+        if (dist <= 0 || (target->HasInArc(float(M_PI) * 3.0f / 4.0f, src) == true && dist <= GetAttackReachCells(tstatus->Range + 1)))
         {
             uint16 skillLevel = uint16(tsc->GetSCE(ROWOW_SC_AUTOCOUNTER)->Val1);
             wdOut.DmgLv = ROWOW_ATK_MISS; // Display MISS.
@@ -644,9 +644,9 @@ uint8 ROWOWMod::BattleWeaponAttack(Unit* src, Unit* target, ROWOWDamage& wdOut)
         }
     }
 
-    // Blade Stop's catch: both are held for its time (check_distance_bl 2 for a monster's attack)
+    // Blade Stop's catch: both are held for its time (check_distance_bl 2 for a monster's attack, with MergedWorlds' 50% longer melee reach)
     if (tsc != nullptr && tsc->HasSCE(ROWOW_SC_BLADESTOP_WAIT) == true && sstatus->Class != ROWOW_CLASS_BOSS &&
-        (src->IsPlayer() == true || DistanceBL(src, target) <= 2))
+        (src->IsPlayer() == true || DistanceBL(src, target) <= GetAttackReachCells(2)))
     {
         uint16 skillLevel = uint16(tsc->GetSCE(ROWOW_SC_BLADESTOP_WAIT)->Val1);
         int64 duration = SkillGetTime2(ROWOW_SKILL_MO_BLADESTOP, skillLevel);
@@ -760,7 +760,7 @@ uint8 ROWOWMod::BattleWeaponAttack(Unit* src, Unit* target, ROWOWDamage& wdOut)
     {
         ROWOWMobData const* tmob = GetMobData(target->ToCreature());
         bool isNormAttacked = tmob->SkillState == ROWOW_MSS_BERSERK && tmob->TargetID != src->GetGUID() &&
-            ((BattleConfig.MobAI & 0x4) != 0 || CheckDistanceBL(src, target, tstatus->Range + 1) == true);
+            ((BattleConfig.MobAI & 0x4) != 0 || CheckDistanceBL(src, target, GetAttackReachCells(tstatus->Range + 1)) == true);
         MobBattleAttacked(src, target, wdOut.Damage + wdOut.Damage2, wdOut.Div, tick, wdOut.AMotion, isNormAttacked, wdOut.Flag, 0);
     }
 
@@ -960,7 +960,9 @@ int32 ROWOWMod::BattleRangeType(Unit const* src, Unit const* target, uint16 skil
     ROWOWStatus const* sstatus = GetROStatus(src);
     if (BattleConfig.SkillrangeByDistance != 0 && (BattleConfig.SkillrangeByDistance & GetBattleObjectType(*sstatus)) != 0)
     {
-        if (DistanceBL(src, target) <= 3)
+        // (MergedWorlds ro-melee-range: a melee skill's reach is 50% longer, and it's still short there)
+        int32 skillRange = SkillGetRange2(src, skillID, skillLevel, true);
+        if (DistanceBL(src, target) <= (skillRange > 0 && skillRange <= 3 ? std::max(3, GetAttackReachCells(skillRange)) : 3))
             return ROWOW_BF_SHORT;
         return ROWOW_BF_LONG;
     }
