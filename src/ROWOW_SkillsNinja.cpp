@@ -111,7 +111,7 @@ namespace
         {
             ROWOWMapGrid const* mapGrid = ROWOW->GetMapGrid(src->GetMapId());
             if (mapGrid != nullptr && ROWOW->IsCellNoPass(src, *mapGrid, x, y) == false) // You don't move on GVG grounds.
-                ROWOW->UnitMovePos(src, x, y);
+                ROWOW->UnitJumpPos(src, x, y); // Whatever lies between (skill_check_unit_movepos without its path check)
             ROWOW->StatusChangeEnd(src, ROWOW_SC_HIDING);
         }
     };
@@ -132,7 +132,7 @@ namespace
             // You don't move on GVG grounds.  (map_search_freecell: a random free cell of the 3x3 around the target)
             int32 x = 0, y = 0;
             if (ROWOW->MapSearchFreeCell(target, 1, x, y) == true)
-                ROWOW->UnitMovePos(src, x, y);
+                ROWOW->UnitJumpPos(src, x, y); // unit_movepos without its path check
             ROWOW->StatusChangeEnd(src, ROWOW_SC_HIDING);
             ROWOWWeaponSkillImpl::CastendDamageID(src, target, skillLevel, tick, flag);
         }

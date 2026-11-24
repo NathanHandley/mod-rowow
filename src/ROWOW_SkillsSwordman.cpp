@@ -121,7 +121,7 @@ namespace
             ROWOWSkillAreaTemp outerAreaTemp = ud->AreaTemp;
             ud->AreaTemp.TargetGUID.Clear();
             int32 areaFlag = flag | ROWOW_BCT_ENEMY | 1;
-            ROWOW->MapForEachInRange(src, ROWOWSkill::GetLevelValue(skill->SplashArea, skillLevel), [this, src, skillLevel, tick, areaFlag](Unit* bl)
+            ROWOW->MapForEachInShootRange(src, ROWOWSkill::GetLevelValue(skill->SplashArea, skillLevel), [this, src, skillLevel, tick, areaFlag](Unit* bl)
             {
                 return ROWOW->SkillAreaSub(bl, src, SkillID, skillLevel, tick, areaFlag, ROWOWSkillAreaFunc::CastendDamageID);
             });
@@ -175,6 +175,9 @@ namespace
                 src->AtTargetAttacked(dstmd, true);
                 ROWOW->MobSetProvoked(dstmd, src);
             }
+            // Provoke can cause Coma even though it's a nodamage skill
+            if (src->IsPlayer() == true && ROWOW->BattleCheckComa(src, bl, ROWOW_BF_MISC) == true)
+                ROWOW->StatusChangeStart(src, bl, ROWOW_SC_COMA, 10000, skillLevel, 0, int32(src->GetGUID().GetCounter()), 0, 0, ROWOW_SCSTART_NONE);
         }
     };
 
@@ -253,7 +256,10 @@ namespace
     };
 
     // SkillBrandishSpear: on a Peco, the enemies on a path five cells long and five wide toward the target, hit harder the nearer they stand
-    // (the farther rows join at levels 4, 7 and 10: the damage calculation reads which row, skill_attack's flag)
+    // (the farther rows join at levels 4, 7 and 10: the damage calculation reads which row, skill_attack's flag).  MergedWorlds (Nathan
+    // 2026-11-24): the nearest row is as many cells longer as the 50% longer melee reach (ro-melee-range) lets the skill be used further off
+    // (2 for its 2 cell range), so a target at the end of the reach takes what it does in RO at the end of RO's range, not a far row's less,
+    // or nothing at the levels without those rows
     class ROWOWSkillBrandishSpear : public ROWOWSkillImpl
     {
     public:
@@ -271,6 +277,8 @@ namespace
             int32 x0 = 0, y0 = 0, x1 = 0, y1 = 0;
             ROWOW->GetUnitCell(src, x0, y0);
             ROWOW->GetUnitCell(target, x1, y1);
+            int32 range = ROWOW->SkillGetRange2(src, SkillID, skillLevel, true);
+            maxCount += ROWOW->GetAttackReachCells(range) - range;
             auto forEachInDir = [this, src, skillLevel, tick, x0, y0, x1, y1, splash](int32 length, int32 offset, int32 areaFlag)
             {
                 ROWOW->MapForEachInDir(src, x0, y0, x1, y1, splash, length, offset, [this, src, skillLevel, tick, areaFlag](Unit* bl)
