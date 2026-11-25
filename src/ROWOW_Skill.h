@@ -238,6 +238,8 @@ enum ROWOWRequireState : uint8
 #define ROWOW_USESKILL_FAIL_NEED_MORE_BULLET        84
 #define ROWOW_USESKILL_FAIL_NO_AMMO                 1000    // clif_arrow_fail(ARROWFAIL_NO_AMMO), sent the same way here
 #define ROWOW_USESKILL_FAIL_MAX                     1001    // No message
+#define ROWOW_USESKILL_FAIL_PECO                    1002    // MergedWorlds: rAthena sends USESKILL_FAIL_LEVEL for these two
+#define ROWOW_USESKILL_FAIL_FALCON                  1003
 
 // e_skill_blown: skill_blown's flags
 #define ROWOW_BLOWN_NONE                            0x00

@@ -113,6 +113,8 @@ namespace
             case ROWOW_USESKILL_FAIL_COINS: return "Coins required.";
             case ROWOW_USESKILL_FAIL_NEED_MORE_BULLET: return "More ammunition is required.";
             case ROWOW_USESKILL_FAIL_NO_AMMO: return "Please equip the proper ammunition first.";
+            case ROWOW_USESKILL_FAIL_PECO: return "You must be riding a Peco Peco.";
+            case ROWOW_USESKILL_FAIL_FALCON: return "A Falcon is required.";
             default: return "Skill has failed.";
         }
     }
@@ -2128,17 +2130,18 @@ bool ROWOWMod::SkillCheckConditionCastBegin(Player* sd, uint16 skillID, uint16 s
         }
         case ROWOW_ST_RIDING:
         case ROWOW_ST_PECO:
-            // A Peco (pc_isriding; ST_RIDING's dragon is a third job's)
+            // A Peco (pc_isriding; ST_RIDING's dragon is a third job's).  MergedWorlds (Nathan 2026-11-25): the message says what's missing, as the
+            // cart's does, where rAthena's "Skill has failed." doesn't (a skill reset takes the Peco and the falcon away)
             if (PCIsRiding(sd) == false)
             {
-                ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_LEVEL);
+                ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_PECO);
                 return false;
             }
             break;
         case ROWOW_ST_FALCON:
             if (PCIsFalcon(sd) == false)
             {
-                ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_LEVEL);
+                ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_FALCON);
                 return false;
             }
             break;
