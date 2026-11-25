@@ -2809,6 +2809,7 @@ public:
 
     // RO natural HP and SP regen (status_natural_heal), in place of WoW's while in the form
     void UpdateNaturalRegen(Player* player, uint32 diff);
+    void UpdateFreeCastAttack(Player* player); // Free Cast's swings while casting
     void UpdateRestingRestoration(Player* player, uint32 diff); // MergedWorlds' Basic Skill 8 sitting regen, in place of RO's doubled sitting regen
     void ClearClientManaRegen(Player* player); // The form's mana bar shows the server's SP only: no regen rate for the client to fill it by
     void UpdateSkillSPCosts(Player* player, uint32 diff); // ROWOWSPCOST: the skills' SP costs now, for the client to grey out what the SP can't pay
@@ -3083,6 +3084,8 @@ public:
     bool StatusCheckSkillUse(Unit const* src, Unit const* target, uint16 skillID, int32 flag) const; // status_check_skilluse
     int32 MapForEachInArea(Unit* origin, int32 x0, int32 y0, int32 x1, int32 y1, std::function<int32(Unit*)> const& func) const; // map_foreachinarea (BL_CHAR)
     int32 MapForEachInRange(Unit* center, int32 range, std::function<int32(Unit*)> const& func) const; // map_foreachinallrange (BL_CHAR)
+    int32 MapForEachInShootRange(Unit* center, int32 range, std::function<int32(Unit*)> const& func) const; // map_foreachinshootrange: not behind a wall
+    bool IsCellShootPath(uint32 mapID, int32 x0, int32 y0, int32 x1, int32 y1) const; // skill_wall_check: no wall between two cells
     int32 MapForEachInDir(Unit* origin, int32 x0, int32 y0, int32 x1, int32 y1, int32 range, int32 length, int32 offset,
         std::function<int32(Unit*)> const& func) const; // map_foreachindir (BL_CHAR): a path of cells from x0,y0 toward x1,y1
     int32 SkillAreaSub(Unit* bl, Unit* src, uint16 skillID, uint16 skillLevel, uint64 tick, int32 flag, ROWOWSkillAreaFunc func); // skill_area_sub
@@ -3219,6 +3222,7 @@ public:
     int32 SkillAdditionalEffect(Unit* src, Unit* bl, uint16 skillID, uint16 skillLevel, int32 attackType, uint8 dmgLv, uint64 tick); // skill_additional_effect
     int32 SkillCounterAdditionalEffect(Unit* src, Unit* bl, uint16 skillID, uint16 skillLevel, int32 attackType, uint64 tick); // skill_counter_additional_effect
     int32 SkillCalcHeal(Unit* src, Unit* target, uint16 skillID, uint16 skillLevel, bool heal) const; // skill_calc_heal
+    Unit* SkillHealTarget(Unit* src, Unit* bl, int32& heal); // SkillHeal's and SkillHealingTouch's immunity, Kaite bounce (to the healer) and Berserk
     int64 StatusHeal(Unit* bl, int64 hp, int64 sp, int32 flag, Unit* src, uint32 spellID); // status_heal, shown as the spell's heal
     void BattleDelayDamage(uint64 tick, int32 amotion, Unit* src, Unit* target, int32 attackType, uint16 skillID, uint16 skillLevel, int64 damage, uint8 dmgLv,
         int16 div, bool additionalEffects, bool isCritical); // battle_delay_damage
@@ -3470,7 +3474,7 @@ public:
     // the plants of Summon Flora and Plant Cultivation, the Marine Sphere), whose master is their side in battle_check_target, and Ore
     // Discovery's ore.  All of it runs in the map thread of the units involved
     static uint32 const FloraSummonMobIDs[5]; // Summon Flora's plants by level (Mandragora, Hydra, Flora, Parasite, Geographer)
-    Creature* MobOnceSpawnSub(Unit* src, int32 x, int32 y, uint32 mobID, uint8 ai, int64 duration); // mob_once_spawn_sub + mob_spawn, deleted after duration
+    Creature* MobOnceSpawnSub(Unit* src, int32 x, int32 y, uint32 mobID, uint8 ai, int64 duration, uint16 skillID = 0, uint16 skillLevel = 0); // mob_once_spawn_sub + mob_spawn, deleted after duration
     Unit const* BattleGetMaster(Unit const* bl) const; // battle_get_master: the player a summoned monster answers to (on its map), or itself
     int32 SkillCheckConditionMobMaster(Player* sd, uint16 skillID, uint32 mobClass, int32& countOut); // skill_check_condition_mob_master_sub's count
     uint32 ItemGroupRandomDropItem(std::string const& groupName) const; // itemdb_group.get_random_entry(group, 1, GROUP_ALGORITHM_DROP): a random item that passed its rate, 0 for none
@@ -3964,7 +3968,8 @@ private:
     bool StatusChangeStartPostDelay(Unit* src, Unit* bl, int32 type, int32 val1, int32 val2, int32 val3, int32 val4, int32 tick, uint8 flag); // status_change_start_post_delay
     bool StatusChangeStartValues(Unit* src, Unit* bl, int32 type, int32& val1, int32& val2, int32& val3, int32& val4, int32& tick, int32& tickTime,
         uint8 flag); // status_change_start_post_delay's switch of each status's values
-    void StatusChangeStartDevoted(Unit* src, Player* sd, int32 type, int32 val1, int32 val2, int32 val3, int32 val4, int64 tick, uint8 flag); // A Crusader's status passed on to its devoted
+    Player* GetMercenaryDevotedMaster(Unit const* bl) const; // The master a mercenary is devoted to, or null
+    void StatusChangeStartDevoted(Unit* src, Unit* bl, int32 type, int32 val1, int32 val2, int32 val3, int32 val4, int64 tick, uint8 flag); // A Crusader's status passed on to its devoted
     void StatusChangeTimer(Unit* bl, int32 type, uint64 tick); // status_change_timer
     void StatusCalcState(Unit* bl, ROWOWStatusChange& sc, ROWOWStatusChangeDB const& scdb, bool start); // status_calc_state
     void UpdateStatusChangeOptions(Unit* bl, ROWOWStatusChange& sc); // The states and options of the statuses on the unit, through WoW

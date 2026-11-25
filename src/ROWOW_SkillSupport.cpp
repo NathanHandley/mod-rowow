@@ -467,9 +467,26 @@ void ROWOWMod::PCDelDevotions(Player* sd)
     }
 }
 
-void ROWOWMod::StatusChangeStartDevoted(Unit* src, Player* sd, int32 type, int32 val1, int32 val2, int32 val3, int32 val4, int64 tick, uint8 flag)
+Player* ROWOWMod::GetMercenaryDevotedMaster(Unit const* bl) const
 {
-    // status_change_start's devotion loops: a Crusader's Auto Guard, Defender, Reflect Shield and Endure go to each player it devotes itself to
+    // A mercenary's master while the mercenary is devoted to it (devotion_flag), else null
+    if (GetFollowerType(bl) != ROWOW_BL_MER)
+        return nullptr;
+    ROWOWFollower const* fd = GetFollower(bl);
+    return fd != nullptr && static_cast<ROWOWMercData const*>(fd)->IsDevotion == true ? GetFollowerMaster(bl) : nullptr;
+}
+
+void ROWOWMod::StatusChangeStartDevoted(Unit* src, Unit* bl, int32 type, int32 val1, int32 val2, int32 val3, int32 val4, int64 tick, uint8 flag)
+{
+    // status_change_start's devotion loops: a Crusader's Auto Guard, Defender, Reflect Shield and Endure go to each player it devotes itself to,
+    // and a mercenary's (but Defender) to its master
+    Player* sd = bl->ToPlayer();
+    if (sd == nullptr)
+    {
+        if (Player* master = GetMercenaryDevotedMaster(bl))
+            StatusChangeStart(src, master, type, 10000, val1, val2, val3, val4, tick, flag);
+        return;
+    }
     for (int32 i = 0; i < ROWOW_MAX_DEVOTION; i++)
         if (Player* tsd = GetDevotedPlayer(sd, i))
             StatusChangeStart(src, tsd, type, 10000, val1, val2, val3, val4, tick, flag);
@@ -481,7 +498,7 @@ Unit* ROWOWMod::BattleCheckDevotion(Unit* bl) const
     if (BattleConfig.DevotionRDamage != 0 && BattleConfig.DevotionRDamage > int32(urand(0, 99)))
     {
         if (ROWOWStatusChangeEntry const* sce = GetSCE(bl, ROWOW_SC_DEVOTION); sce != nullptr && bl->IsInWorld() == true)
-            return ObjectAccessor::GetPlayer(bl->GetMap(), ObjectGuid::Create<HighGuid::Player>(uint32(sce->Val1)));
+            return GetDevotionSource(bl, false); // map_id2bl: the Crusader, or the mercenary
     }
     return nullptr;
 }
@@ -766,20 +783,30 @@ void ROWOWMod::ClifElementalConverterList(Player* sd)
 void ROWOWMod::ClifSkillEstimation(Player* sd, Creature* creature)
 {
     // clif_skill_estimation: Sense's window of the monster (level, size, HP, DEF and MDEF by estimation_type 3, race, element, and how much
-    // each element hurts it, a negative one shown as 0), as system messages to the caster
+    // each element hurts it, a negative one shown as 0), as system messages to the caster and its party on the map (PARTY_SAMEMAP)
     ROWOWStatus const* status = GetROStatus(creature);
     if (status == nullptr)
         return;
-    ChatHandler handler(sd->GetSession());
-    handler.PSendSysMessage("{} (Lv {}): {}, {}, {} {}", creature->GetName(), status->Level, status->Size < ROWOW_SIZE_COUNT ? SizeNames[status->Size] : "?",
+    std::string header = fmt::format("{} (Lv {}): {}, {}, {} {}", creature->GetName(), status->Level, status->Size < ROWOW_SIZE_COUNT ? SizeNames[status->Size] : "?",
         status->Race <= ROWOW_RACE_DRAGON ? RaceNames[status->Race] : "?", status->DefElement < ROWOW_ELEMENT_COUNT ? ElementNames[status->DefElement] : "?",
         status->ElementLevel);
-    handler.PSendSysMessage("HP {} / {}, DEF {}, MDEF {}", creature->GetHealth(), creature->GetMaxHealth(), status->Def + status->Def2, status->MDef + status->MDef2);
+    std::string numbers = fmt::format("HP {} / {}, DEF {}, MDEF {}", creature->GetHealth(), creature->GetMaxHealth(), status->Def + status->Def2, status->MDef + status->MDef2);
     std::string elements;
     for (int32 element = ROWOW_ELEMENT_WATER; element < ROWOW_ELEMENT_COUNT; element++)
         elements += fmt::format("{}{} {}%", elements.empty() == true ? "" : ", ", ElementNames[element],
             std::max<int64>(BattleAttrFix(nullptr, nullptr, 100, element, status->DefElement, status->ElementLevel, 0), 0));
-    handler.PSendSysMessage("{}", elements);
+    auto send = [&header, &numbers, &elements](Unit* unit)
+    {
+        ChatHandler handler(unit->ToPlayer()->GetSession());
+        handler.PSendSysMessage("{}", header);
+        handler.PSendSysMessage("{}", numbers);
+        handler.PSendSysMessage("{}", elements);
+        return 1;
+    };
+    if (sd->GetGroup() != nullptr)
+        PartyForEachSameMap(sd, 0, send);
+    else
+        send(sd);
 }
 
 std::shared_ptr<ROWOWSkillUnitGroup> ROWOWMod::SkillLocateElementField(Unit* bl)
@@ -1362,12 +1389,13 @@ void ROWOWMod::SkillExtremityFistEnd(Unit* src, Unit* target, uint16 skillLevel)
 
 uint32 const ROWOWMod::FloraSummonMobIDs[5] = { ROWOW_MOBID_G_MANDRAGORA, ROWOW_MOBID_G_HYDRA, ROWOW_MOBID_G_FLORA, ROWOW_MOBID_G_PARASITE, ROWOW_MOBID_G_GEOGRAPHER };
 
-Creature* ROWOWMod::MobOnceSpawnSub(Unit* src, int32 x, int32 y, uint32 mobID, uint8 ai, int64 duration)
+Creature* ROWOWMod::MobOnceSpawnSub(Unit* src, int32 x, int32 y, uint32 mobID, uint8 ai, int64 duration, uint16 skillID, uint16 skillLevel)
 {
     // mob_once_spawn_sub and mob_spawn: the monster on the RO cell, gone after the duration (its deletetimer: a timed summon of the caster's).
     // One with an AI (AI_FLORA, AI_SPHERE) answers to the caster (master_id) and is in its summon list.  A plant takes the caster's faction,
     // so it can fight the caster's enemies; a Marine Sphere is neutral instead, as only players hitting it (alchemist_summon_setting) set it
-    // off, and WoW lets no one attack a unit of their own side
+    // off, and WoW lets no one attack a unit of their own side.  A Summon Flora's or Marine Sphere's HP is by the skill's level, and a plant
+    // attacks on its own (status_calc_mob's summon part)
     uint32 entry = GetMobCreatureEntry(mobID);
     if (entry == 0)
     {
@@ -1397,6 +1425,25 @@ Creature* ROWOWMod::MobOnceSpawnSub(Unit* src, int32 x, int32 y, uint32 mobID, u
         summon->AI = ai;
         md->SetFaction(ai == ROWOW_AI_SPHERE ? uint32(FACTION_CREATURE) : src->GetFaction());
         GetSkillUnitData(src)->SummonGUIDs.push_back(md->GetGUID());
+    }
+    ROWOWStatus const* mobStatus = (skillID == ROWOW_SKILL_AM_SPHEREMINE || skillID == ROWOW_SKILL_AM_CANNIBALIZE) ? GetROBaseStatus(md) : nullptr;
+    if (mobStatus != nullptr)
+    {
+        ROWOWStatus summonStatus = *mobStatus;
+        if (skillID == ROWOW_SKILL_AM_SPHEREMINE)
+            summonStatus.MaxHP = 2000 + 400 * skillLevel;
+        else
+        {
+            ROWOWStatus const* masterStatus = GetROStatus(src);
+            summonStatus.MaxHP = 1500 + 200 * skillLevel + 10 * (masterStatus != nullptr ? masterStatus->Level : 1);
+            summonStatus.Mode |= ROWOW_MODE_CANATTACK | ROWOW_MODE_AGGRESSIVE;
+        }
+        md->CustomData.GetDefault<ROWOWMobBaseStatus>("ROWOWMobBaseStatus")->Status = summonStatus;
+        StatusCalcBL(md, std::bitset<ROWOW_SCB_MAX>());
+        md->SetCreateHealth(summonStatus.MaxHP);
+        md->SetStatFlatModifier(UNIT_MOD_HEALTH, BASE_VALUE, float(summonStatus.MaxHP));
+        md->SetMaxHealth(summonStatus.MaxHP);
+        md->SetHealth(summonStatus.MaxHP);
     }
     return md;
 }
@@ -1514,7 +1561,7 @@ void ROWOWMod::PCSkillPlagiarismReset(Player* sd)
 
 bool ROWOWMod::SkillStripEquip(Unit* src, Unit* target, uint16 skillID, uint16 skillLevel)
 {
-    // skill_strip_equip: the chance (in 1000, by the DEX difference), the time (a monster's 15 seconds longer), then the strip status of each
+    // skill_strip_equip: the chance (in 1000, by the DEX difference, or Disarm's in 100), the time (a monster's 15 seconds longer), then the strip status of each
     // place Chemical Protection doesn't cover; true when one landed (the status takes the player's item off, or fails when nothing is worn
     // there).  (Mado Gear, the accessories and the shadow equipment are the third jobs')
     ROWOWStatus const* sstatus = GetROStatus(src);
@@ -1542,6 +1589,10 @@ bool ROWOWMod::SkillStripEquip(Unit* src, Unit* target, uint16 skillID, uint16 s
             mod = 1000;
             break;
         }
+        case ROWOW_SKILL_GS_DISARM:
+            rate = sstatus->Stats[ROWOW_STAT_DEX] / (4 * (7 - skillLevel)) + sstatus->Stats[ROWOW_STAT_LUK] / (4 * (6 - skillLevel));
+            rate = rate + int32(sstatus->Level) - (tstatus->Stats[ROWOW_STAT_AGI] * rate / 100) - tstatus->Stats[ROWOW_STAT_LUK] - int32(tstatus->Level);
+            break;
         default:
             return false;
     }
@@ -1550,11 +1601,10 @@ bool ROWOWMod::SkillStripEquip(Unit* src, Unit* target, uint16 skillID, uint16 s
 
     // Duration
     int64 time = SkillGetTime(skillID, skillLevel);
-    if (target->IsPlayer() == true)
-        time += std::max(1, skillLevel + 500 * dexDifference);
-    else
+    if (skillID != ROWOW_SKILL_GS_DISARM)
     {
-        time += 15000;
+        if (target->IsPlayer() == false)
+            time += 15000;
         time += std::max(1, skillLevel + 500 * dexDifference);
     }
 
@@ -1562,7 +1612,8 @@ bool ROWOWMod::SkillStripEquip(Unit* src, Unit* target, uint16 skillID, uint16 s
     int32 location = 0;
     switch (skillID)
     {
-        case ROWOW_SKILL_RG_STRIPWEAPON: location = 0x1; break;
+        case ROWOW_SKILL_RG_STRIPWEAPON:
+        case ROWOW_SKILL_GS_DISARM: location = 0x1; break;
         case ROWOW_SKILL_RG_STRIPSHIELD: location = 0x2; break;
         case ROWOW_SKILL_RG_STRIPARMOR: location = 0x4; break;
         case ROWOW_SKILL_RG_STRIPHELM: location = 0x8; break;

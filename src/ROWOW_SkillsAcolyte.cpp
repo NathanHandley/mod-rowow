@@ -42,12 +42,10 @@ namespace
 
         void CastendNoDamageID(Unit* src, Unit* bl, uint16 skillLevel, uint64 /*tick*/, int32& /*flag*/) const override
         {
-            // (Kaite's bounce, Berserk's and Saturday Night Fever's block, Bite Scar's end and Akaitsuki's reversal are status; heal_exp is
-            // 0, so healing others gives no job exp)
+            // (Saturday Night Fever's block, Bite Scar's end and Akaitsuki's reversal are third jobs'; heal_exp is 0, so healing others gives no
+            // job exp)
             int32 heal = ROWOW->SkillCalcHeal(src, bl, SkillID, skillLevel, true);
-            ROWOWStatus const* tstatus = ROWOW->GetROStatus(bl);
-            if (tstatus != nullptr && tstatus->Class == ROWOW_CLASS_BATTLEFIELD)
-                heal = 0;
+            bl = ROWOW->SkillHealTarget(src, bl, heal);
             ROWOW->StatusHeal(bl, heal, 0, 0, src, ROWOW->GetSkillSpellID(SkillID, skillLevel));
         }
 
@@ -744,7 +742,7 @@ namespace
             {
                 // Becomes a splash attack when Soul Linked.
                 int32 areaFlag = flag | ROWOW_BCT_ENEMY | 1;
-                ROWOW->MapForEachInRange(target, ROWOWSkill::GetLevelValue(ROWOW->GetSkill(SkillID)->SplashArea, skillLevel), [this, src, skillLevel, tick, areaFlag](Unit* bl)
+                ROWOW->MapForEachInShootRange(target, ROWOWSkill::GetLevelValue(ROWOW->GetSkill(SkillID)->SplashArea, skillLevel), [this, src, skillLevel, tick, areaFlag](Unit* bl)
                 {
                     return ROWOW->SkillAreaSub(bl, src, SkillID, skillLevel, tick, areaFlag, ROWOWSkillAreaFunc::CastendDamageID);
                 });

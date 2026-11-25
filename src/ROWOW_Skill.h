@@ -359,6 +359,7 @@ struct ROWOWSkillUnitData : public DataMap::Base
     bool IsSkillUnitCellSet = false; // The cell skill_unit_move last placed it on (the cell it walks out of next)
     uint32 SkillUnitMapID = 0;
     uint32 SkillUnitInstanceID = 0;
+    bool IsJumping = false; // Between UnitJumpPos and its landing
     int32 SkillUnitCellX = 0;
     int32 SkillUnitCellY = 0;
     uint64 SkillBlownTick = 0; // When skill_blown last moved it (it left its cell then, though WoW moves it over the next moments)
