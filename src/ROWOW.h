@@ -2631,6 +2631,10 @@ public:
 
     // The middle of an RO cell of an RO map, on the ground.  False when the map has no cell grid or no ground there
     bool GetCellPosition(uint32 mapID, int32 cellX, int32 cellY, ROWOWPosition& positionOut) const;
+    // The way a player faces arriving on a cell through a warp (MergedWorlds, Nathan 2026-11-25; the converter's GetWarpArrivalOrientation
+    // does the same for the warps it makes zone lines of): away from a portal beside the cell, else along the longest walk.  fallback when
+    // the map has no cells
+    float GetWarpArrivalOrientation(uint32 mapID, int32 cellX, int32 cellY, float fallback) const;
     void CheckArrivalFloor(Player* player); // After an arrival on an RO map: down on the floor if it's in the air above it
     void UpdateMapKey(Player* player); // In the form, each update: into another part of a stitched map (or off one) is RO's map change, the core seeing none
     void UpdateLoginDeath(Player* player, uint32 diff); // An identity that logged out dead is dead again after its login (pc_authok's 0 HP)
@@ -3895,6 +3899,9 @@ public:
     std::unordered_map<uint32, uint32> MapUserCounts; // Under NpcStateMutex: the players on each RO map as of the last world update (getmapusers)
     void WarpPlayerToCell(Player* player, std::string const& mapName, int32 x, int32 y); // The warp command's destination: a cell, SavePoint or Random
     std::unordered_map<uint32, std::vector<uint32>> TouchNpcIDsByMapID; // The NPCs with an OnTouch area, by WoW map (startup data)
+    // The portals on each WoW map, in its cells (startup data): the scripts' warps (the converter's zone lines) and the OnTouch NPCs drawn as a
+    // portal (WARPNPC, HIDDEN_WARP_NPC), for GetWarpArrivalOrientation.  x, y, span x, span y
+    std::unordered_map<uint32, std::vector<std::array<int32, 4>>> PortalAreasByMapID;
     std::unordered_map<uint32, std::vector<uint32>> NpcIDsByMapID; // Every NPC on a WoW map (startup data), for npc_isnear
     std::vector<ROWOWNpcEvent> PlayerEventLabels[ROWOW_NPC_EVENT_COUNT]; // script_event: each player event's labels (startup data)
     std::unordered_map<std::string, std::vector<ROWOWNpcEvent>> ClockEventsByLabel; // OnClock/OnHour/OnMinute/On<day>/OnDay labels, lowercase
