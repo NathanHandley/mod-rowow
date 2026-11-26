@@ -1281,7 +1281,7 @@ void ROWOWMod::WarpPlayerToCell(Player* player, std::string const& mapName, int3
         int32 mapX = x, mapY = y;
         uint32 mapID = ResolveMapCell(mapName, mapX, mapY);
         if (GetCellPosition(mapID, mapX, mapY, destination) == true)
-            player->TeleportTo(destination.MapID, destination.X, destination.Y, destination.Z, player->GetOrientation());
+            player->TeleportTo(destination.MapID, destination.X, destination.Y, destination.Z, GetWarpArrivalOrientation(mapID, mapX, mapY, player->GetOrientation()));
         else
             LOG_ERROR("module.ROWOW", "ROWOWMod warp: no RO cell {},{} on map '{}'", x, y, mapName);
     }
