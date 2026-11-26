@@ -442,6 +442,18 @@ void ROWOWMod::LoadNpcScriptData()
                     pendingDuplicates.push_back(std::move(pendingDuplicate));
                     break;
                 }
+                case ROWOW_SCRIPT_DEFINITION_WARP:
+                {
+                    // <map>,<x>,<y>,<dir>	warp	<name>	<span x>,<span y>,<target map>,<x>,<y>: its area, for the arrivals' facing
+                    int32 x = definition.X;
+                    int32 y = definition.Y;
+                    uint32 mapID = definition.MapName.empty() == false ? ResolveMapCell(definition.MapName, x, y) : 0;
+                    if (mapID != 0)
+                        PortalAreasByMapID[mapID].push_back({ x, y, std::max(0, int32(strtol(definition.Sprite.c_str(), nullptr, 10))),
+                            std::max(0, int32(strtol(definition.Parameters.c_str(), nullptr, 10))) });
+                    otherDefinitionCount++;
+                    break;
+                }
                 default:
                     otherDefinitionCount++;
                     break;
@@ -512,6 +524,8 @@ void ROWOWMod::LoadNpcScriptData()
         {
             TouchNpcIDsByMapID[npc->MapID].push_back(npc->ID);
             touchNpcCount++;
+            if (npc->Sprite == "45" || npc->Sprite == "WARPNPC" || npc->Sprite == "139" || npc->Sprite == "HIDDEN_WARP_NPC")
+                PortalAreasByMapID[npc->MapID].push_back({ npc->X, npc->Y, npc->TriggerSpanX, npc->TriggerSpanY });
         }
         for (uint8 eventType = 0; eventType < ROWOW_NPC_EVENT_COUNT; eventType++)
         {

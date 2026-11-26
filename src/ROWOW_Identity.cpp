@@ -1203,6 +1203,105 @@ bool ROWOWMod::GetCellPosition(uint32 mapID, int32 cellX, int32 cellY, ROWOWPosi
     return true;
 }
 
+float ROWOWMod::GetWarpArrivalOrientation(uint32 mapID, int32 cellX, int32 cellY, float fallback) const
+{
+    // RO has no facing (its players click where to walk); WoW's arrive facing a way and walk on with forward held.  Kept as it was, a script's
+    // warp often pointed the player at a wall, or back into the portal it came through, beside the arrival on the other side (a door's, a
+    // room's), so holding forward walked straight back out (Nathan 2026-11-25).  Of RO's eight directions:
+    // - With a portal's area within 6 cells, the one closest to straight away from the nearest, of those with a walk of at least two cells
+    // - Else the one with the longest walk, the map's middle breaking a tie
+    // A walk counts walkable cells up to 12 (a diagonal step only past two walkable sides, as RO's paths go) and stops in a portal's area.
+    // Startup data only, so any map's thread may ask
+    ROWOWMapGrid const* mapGrid = GetMapGrid(mapID);
+    if (mapGrid == nullptr || mapGrid->HasCells() == false || mapGrid->IsCellOnMap(cellX, cellY) == false)
+        return fallback;
+    static std::vector<std::array<int32, 4>> const noPortals;
+    auto portalsIter = PortalAreasByMapID.find(mapID);
+    std::vector<std::array<int32, 4>> const& portals = portalsIter != PortalAreasByMapID.end() ? portalsIter->second : noPortals;
+    auto isInPortal = [&portals](int32 x, int32 y)
+    {
+        for (std::array<int32, 4> const& portal : portals)
+            if (std::abs(x - portal[0]) <= portal[2] && std::abs(y - portal[1]) <= portal[3])
+                return true;
+        return false;
+    };
+    auto isWalkable = [mapGrid](int32 x, int32 y) { return mapGrid->IsCellOnMap(x, y) == true && mapGrid->IsCellWalkable(x, y) == true; };
+
+    // The nearest portal's way
+    float awayX = 0.0f;
+    float awayY = 0.0f;
+    int32 nearestDistance = INT32_MAX;
+    for (std::array<int32, 4> const& portal : portals)
+    {
+        int32 distance = std::max(std::max(0, std::abs(cellX - portal[0]) - portal[2]), std::max(0, std::abs(cellY - portal[1]) - portal[3]));
+        if (distance > 6 || distance >= nearestDistance || (cellX == portal[0] && cellY == portal[1]))
+            continue;
+        // Away from the area's nearest cell (its middle when the cell is in it), so a long portal along a map's edge turns the player off the edge
+        nearestDistance = distance;
+        awayX = float(cellX - std::clamp(cellX, portal[0] - portal[2], portal[0] + portal[2]));
+        awayY = float(cellY - std::clamp(cellY, portal[1] - portal[3], portal[1] + portal[3]));
+        if (awayX == 0.0f && awayY == 0.0f)
+        {
+            awayX = float(cellX - portal[0]);
+            awayY = float(cellY - portal[1]);
+        }
+    }
+    float awayLength = std::sqrt(awayX * awayX + awayY * awayY);
+    bool hasNearPortal = awayLength > 0.0f;
+
+    int32 const directionXs[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
+    int32 const directionYs[8] = { 1, 1, 0, -1, -1, -1, 0, 1 };
+    int32 walks[8] = {};
+    int32 longestWalk = 0;
+    for (uint8 direction = 0; direction < 8; direction++)
+    {
+        int32 dx = directionXs[direction];
+        int32 dy = directionYs[direction];
+        for (int32 step = 1; step <= 12; step++)
+        {
+            int32 fromX = cellX + dx * (step - 1);
+            int32 fromY = cellY + dy * (step - 1);
+            int32 x = fromX + dx;
+            int32 y = fromY + dy;
+            if (isWalkable(x, y) == false || (dx != 0 && dy != 0 && (isWalkable(x, fromY) == false || isWalkable(fromX, y) == false)) || isInPortal(x, y) == true)
+                break;
+            walks[direction]++;
+        }
+        longestWalk = std::max(longestWalk, walks[direction]);
+    }
+    if (longestWalk == 0)
+        return fallback;
+    float centerX = float(mapGrid->Width) * 0.5f - float(cellX);
+    float centerY = float(mapGrid->Height) * 0.5f - float(cellY);
+    float centerLength = std::sqrt(centerX * centerX + centerY * centerY);
+    int32 neededWalk = hasNearPortal == true ? std::min(2, longestWalk) : longestWalk;
+    int32 bestDirection = -1;
+    int32 bestWalk = 0;
+    float bestAlignment = -2.0f;
+    for (uint8 direction = 0; direction < 8; direction++)
+    {
+        if (walks[direction] < neededWalk)
+            continue;
+        float directionLength = std::sqrt(float(directionXs[direction] * directionXs[direction] + directionYs[direction] * directionYs[direction]));
+        float alignment = 0.0f;
+        if (hasNearPortal == true)
+            alignment = (float(directionXs[direction]) * awayX + float(directionYs[direction]) * awayY) / (directionLength * awayLength);
+        else if (centerLength > 0.0f)
+            alignment = (float(directionXs[direction]) * centerX + float(directionYs[direction]) * centerY) / (directionLength * centerLength);
+        if (alignment > bestAlignment + 0.001f || (std::abs(alignment - bestAlignment) <= 0.001f && walks[direction] > bestWalk))
+        {
+            bestDirection = direction;
+            bestAlignment = alignment;
+            bestWalk = walks[direction];
+        }
+    }
+    if (bestDirection < 0)
+        return fallback;
+    // RO's x runs against WoW's Y and its y along WoW's X
+    float orientation = std::atan2(-float(directionXs[bestDirection]), float(directionYs[bestDirection]));
+    return orientation < 0.0f ? orientation + 2.0f * float(M_PI) : orientation;
+}
+
 void ROWOWMod::CheckNoSaveArrival(Player* player)
 {
     // pc_makesavestatus: a nosave map keeps no last position, so a login there comes back at the save point.  In the player's update, once it's on the map
