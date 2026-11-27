@@ -67,7 +67,7 @@ public:
     bool OnPlayerCanSellItem(Player* player, Item* item, Creature* /*creature*/) override
     {
         // RO items are sold for zeny in the RO world only, never while worn, and not at all with NoSell (pc_can_sell_item)
-        if (ROWOW->IsEnabled == false || item == nullptr || ROWOW->IsROItemTemplate(item->GetEntry()) == false)
+        if (ROWOW->IsEnabled == false || item == nullptr || ROWOW->IsSoldForZeny(item->GetEntry()) == false)
             return true;
         ROWOWIdentity* identity = ROWOW->GetIdentity(player);
         if (identity->IsInForm == false)

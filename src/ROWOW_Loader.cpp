@@ -32,6 +32,7 @@ void AddROWOWWorldIdentityScripts();
 void AddROWOWReturnTetherScripts();
 void AddROWOWFamilyScripts();
 void AddROWOWContentScripts();
+void AddROWOWDisabledMapScripts();
 
 void Addmod_rowowScripts()
 {
@@ -53,4 +54,5 @@ void Addmod_rowowScripts()
     AddROWOWReturnTetherScripts();
     AddROWOWFamilyScripts();
     AddROWOWContentScripts();
+    AddROWOWDisabledMapScripts();
 }

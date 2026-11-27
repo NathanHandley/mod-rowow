@@ -638,7 +638,7 @@ public:
         // RO itself has none of).  What the form sold is dropped when it ends (LeaveROForm), so another identity's zeny can't buy it back either
         if (ROWOW->IsEnabled == false)
             return true;
-        return ROWOW->IsROItemTemplate(item->GetEntry()) == ROWOW->IsInROForm(player);
+        return ROWOW->IsSoldForZeny(item->GetEntry()) == ROWOW->IsInROForm(player);
     }
 
     bool OnPlayerBeforeTeleport(Player* player, uint32 mapid, float x, float y, float z, float orientation, uint32 /*options*/, Unit* /*target*/) override
@@ -901,13 +901,13 @@ public:
             }
             case CMSG_SELL_ITEM:
             {
-                // RO shops only buy RO items
+                // RO shops only buy RO items (and RO companion carriers)
                 WorldPacket packetCopy(packet);
                 ObjectGuid vendorGUID;
                 ObjectGuid itemGUID;
                 packetCopy >> vendorGUID >> itemGUID;
                 Item* item = player->GetItemByGuid(itemGUID);
-                if (item == nullptr || ROWOW->IsROItemTemplate(item->GetEntry()) == true)
+                if (item == nullptr || ROWOW->IsSoldForZeny(item->GetEntry()) == true)
                     return true;
                 player->SendSellError(SELL_ERR_CANT_SELL_ITEM, nullptr, itemGUID, 0);
                 return false;

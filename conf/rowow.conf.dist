@@ -68,3 +68,34 @@ ROWOW.Creature.CorpseTimeInMS = 3000
 ###################################################################################################
 
 ROWOW.WeightLimit = 0
+
+###################################################################################################
+#
+# 	ROWOW.DisabledMap.Relocate
+#		Takes a player out of a map disabled with `.disable add map` (once `.reload disables` or a
+#		restart puts it in effect), and out of one it logs in to.  Players are kept out of
+#		disabled maps either way.  Works with ROWOW.Enabled off too
+#	Default: True
+#
+# 	ROWOW.DisabledMap.CheckIntervalInMS
+#		How often each player's map is checked (at least 250)
+#	Default: 2000
+#
+# 	ROWOW.DisabledMap.SafeZone.EverQuest
+# 	ROWOW.DisabledMap.SafeZone.WoW
+# 	ROWOW.DisabledMap.SafeZone.Ragnarok
+#		Where a player is taken, as "map x y z orientation": its own world's safe zone, or the next
+#		one (EverQuest, WoW, Ragnarok) when that one's map is missing, disabled or one the player's
+#		client can't go to; its home when none will do.  Players who may enter disabled maps
+#		(RBAC permission 20, skip check disable map) are left where they are
+#	Default: "774 -315.57 247.207 -1.20227 0"                   (East Commonlands)
+#	         "1 943.8553 -2508.1083 211.24648 2.627098"          (The Barrens, area 17)
+#	         "2453 -775.5651 -2092.5898 -0.20981227 0"          (Prontera, zone 10953, area 10000)
+#
+###################################################################################################
+
+ROWOW.DisabledMap.Relocate = True
+ROWOW.DisabledMap.CheckIntervalInMS = 2000
+ROWOW.DisabledMap.SafeZone.EverQuest = "774 -315.57 247.207 -1.20227 0"
+ROWOW.DisabledMap.SafeZone.WoW = "1 943.8553 -2508.1083 211.24648 2.627098"
+ROWOW.DisabledMap.SafeZone.Ragnarok = "2453 -775.5651 -2092.5898 -0.20981227 0"
