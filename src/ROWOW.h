@@ -2771,6 +2771,7 @@ public:
     bool IsCompanionPetSpell(SpellInfo const* spellInfo) const; // Any companion pet's summon (a minipet's), RO's or not
     bool IsROCompanionPetCarrier(ItemTemplate const* itemTemplate) const; // An item teaching an RO companion pet, which the form can use
     bool IsCompanionPetCarrier(ItemTemplate const* itemTemplate) const; // An item teaching any companion pet
+    bool IsSoldForZeny(uint32 itemTemplateID) const; // An RO item or an RO companion pet's carrier: an RO shop's, sold and bought back for zeny in the form only
     bool IsCompanionPetCarrierUsableInROForm(Player const* player, ItemTemplate const* itemTemplate) const; // RO's always, any with Midgard Wayfarer
     void OpenWayfarerCompanions(Player* player); // For a character in the form that just earned Midgard Wayfarer: its hidden companion pets back
 
