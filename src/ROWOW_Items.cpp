@@ -551,7 +551,10 @@ void ROWOWMod::LoadItemScriptData()
             ROWOWSkillUnitData* ud = GetSkillUnitData(context.AttachedPlayer);
             ud->SkillItemID = skillID;
             ud->SkillItemLevel = uint16(skillLevel);
-            if (SkillCastAbraSkill(context.AttachedPlayer, skillID, uint16(skillLevel)) == true)
+            // (Happy Break's SC_EARTHSCROLL may keep an Earth Spike scroll)
+            ROWOWStatusChangeEntry const* earthScroll = skillID == ROWOW_SKILL_WZ_EARTHSPIKE ? GetSCE(context.AttachedPlayer, ROWOW_SC_EARTHSCROLL) : nullptr;
+            bool isKept = earthScroll != nullptr && int32(urand(0, 99)) > earthScroll->Val2;
+            if (SkillCastAbraSkill(context.AttachedPlayer, skillID, uint16(skillLevel)) == true && isKept == false)
                 consumeUsedItem();
         }
         return ROWOWScriptValue::FromNumber(0);
@@ -1278,7 +1281,7 @@ void ROWOWMod::WarpPlayerToCell(Player* player, std::string const& mapName, int3
         int32 mapX = x, mapY = y;
         uint32 mapID = ResolveMapCell(mapName, mapX, mapY);
         if (GetCellPosition(mapID, mapX, mapY, destination) == true)
-            player->TeleportTo(destination.MapID, destination.X, destination.Y, destination.Z, player->GetOrientation());
+            player->TeleportTo(destination.MapID, destination.X, destination.Y, destination.Z, GetWarpArrivalOrientation(mapID, mapX, mapY, player->GetOrientation()));
         else
             LOG_ERROR("module.ROWOW", "ROWOWMod warp: no RO cell {},{} on map '{}'", x, y, mapName);
     }

@@ -40,13 +40,9 @@ namespace
 
         void CastendNoDamageID(Unit* src, Unit* target, uint16 skillLevel, uint64 /*tick*/, int32& /*flag*/) const override
         {
-            // (Heal bouncing off Kaite and Saturday Night Fever's block are a target's status; heal_exp is 0)
+            // (Saturday Night Fever's block is a third job's; heal_exp is 0)
             int32 heal = ROWOW->SkillCalcHeal(src, target, SkillID, skillLevel, true);
-            ROWOWStatus const* tstatus = ROWOW->GetROStatus(target);
-            if (tstatus != nullptr && tstatus->Class == ROWOW_CLASS_BATTLEFIELD)
-                heal = 0;
-            if (ROWOW->GetSCE(target, ROWOW_SC_BERSERK) != nullptr)
-                heal = 0; // Needed so that it actually displays 0 when healing.
+            target = ROWOW->SkillHealTarget(src, target, heal);
             ROWOW->StatusChangeEnd(target, ROWOW_SC_BITESCAR);
             ROWOW->StatusHeal(target, heal, 0, 0, src, ROWOW->GetSkillSpellID(SkillID, skillLevel));
         }
@@ -196,7 +192,7 @@ namespace
             if (fd == nullptr)
                 return;
             int32 areaFlag = flag | ROWOW_BCT_ENEMY;
-            ROWOW->MapForEachInRange(target, ROWOW->SkillGetSplash(SkillID, skillLevel), [this, src, skillLevel, tick, areaFlag](Unit* bl)
+            ROWOW->MapForEachInShootRange(target, ROWOW->SkillGetSplash(SkillID, skillLevel), [this, src, skillLevel, tick, areaFlag](Unit* bl)
             {
                 return ROWOW->SkillAreaSub(bl, src, SkillID, skillLevel, tick, areaFlag, ROWOWSkillAreaFunc::CastendDamageID);
             });

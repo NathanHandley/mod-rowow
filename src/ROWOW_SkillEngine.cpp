@@ -113,6 +113,8 @@ namespace
             case ROWOW_USESKILL_FAIL_COINS: return "Coins required.";
             case ROWOW_USESKILL_FAIL_NEED_MORE_BULLET: return "More ammunition is required.";
             case ROWOW_USESKILL_FAIL_NO_AMMO: return "Please equip the proper ammunition first.";
+            case ROWOW_USESKILL_FAIL_PECO: return "You must be riding a Peco Peco.";
+            case ROWOW_USESKILL_FAIL_FALCON: return "A Falcon is required.";
             default: return "Skill has failed.";
         }
     }
@@ -556,6 +558,28 @@ int32 ROWOWMod::MapForEachInRange(Unit* center, int32 range, std::function<int32
     int32 centerX = 0, centerY = 0;
     GetUnitCell(center, centerX, centerY);
     return MapForEachInArea(center, centerX - range, centerY - range, centerX + range, centerY + range, func);
+}
+
+int32 ROWOWMod::MapForEachInShootRange(Unit* center, int32 range, std::function<int32(Unit*)> const& func) const
+{
+    // map_foreachinshootrange, and map_foreachinrange with skill_wall_check: the RO combatants within range cells of the center's cell that no
+    // wall is between
+    int32 centerX = 0, centerY = 0;
+    GetUnitCell(center, centerX, centerY);
+    uint32 mapID = center->GetMapId();
+    return MapForEachInRange(center, range, [this, mapID, centerX, centerY, &func](Unit* bl)
+    {
+        int32 x = 0, y = 0;
+        GetUnitCell(bl, x, y);
+        return IsCellShootPath(mapID, centerX, centerY, x, y) == true ? func(bl) : 0;
+    });
+}
+
+bool ROWOWMod::IsCellShootPath(uint32 mapID, int32 x0, int32 y0, int32 x1, int32 y1) const
+{
+    // skill_wall_check: whether an area skill reaches the cell from its center, over no wall (path_search_long's CELL_CHKWALL)
+    ROWOWMapGrid const* mapGrid = GetMapGrid(mapID);
+    return BattleConfig.SkillWallCheck == 0 || mapGrid == nullptr || PathSearchLong(*mapGrid, x0, y0, x1, y1) == true;
 }
 
 int32 ROWOWMod::MapForEachInDir(Unit* origin, int32 x0, int32 y0, int32 x1, int32 y1, int32 range, int32 length, int32 offset,
@@ -1563,7 +1587,7 @@ ROWOWSkillCondition ROWOWMod::SkillGetRequirement(Player* sd, uint16 skillID, ui
     // Cultivation list one item a level and need only the level's (at its place in the list)
     size_t itemIndex = 0;
     bool isLevelDependent = std::any_of(skill->RequiredItems.begin(), skill->RequiredItems.end(), [](ROWOWSkillItemRequirement const& item) { return item.Level != 0; });
-    bool isNoGemstone = GetDeferredBonus(sd, "bNoGemStone") != 0;
+    bool isNoGemstone = GetDeferredBonus(sd, "bNoGemStone") != 0 || GetSCE(sd, ROWOW_SC_INTOABYSS) != nullptr;
     for (ROWOWSkillItemRequirement const& item : skill->RequiredItems)
     {
         if (itemIndex >= ROWOW_MAX_SKILL_ITEM_REQUIRE)
@@ -1580,7 +1604,7 @@ ROWOWSkillCondition ROWOWMod::SkillGetRequirement(Player* sd, uint16 skillID, ui
             continue; // Don't delete items when hom is already out.
         uint32 itemID = item.ItemID;
         int32 amount = item.Amount;
-        // Check requirement for gemstone (Blue, Red and Yellow Gemstones): the Mistress card's bonus saves them
+        // Check requirement for gemstone (Blue, Red and Yellow Gemstones): the Mistress card's bonus and Power Chord save them
         bool isGemstone = itemID == 715 || itemID == 716 || itemID == 717;
         if (isGemstone == true && isNoGemstone == true)
         {
@@ -2027,6 +2051,17 @@ bool ROWOWMod::SkillCheckConditionCastBegin(Player* sd, uint16 skillID, uint16 s
             if (GetSCE(sd, ROWOW_SC_SMA) == nullptr)
                 return false;
             break;
+        case ROWOW_SKILL_SG_SUN_WARM:
+        case ROWOW_SKILL_SG_MOON_WARM:
+        case ROWOW_SKILL_SG_STAR_WARM:
+        {
+            // Fails when already active, and only on the place of its sun, moon or star (or anywhere with Miracle)
+            if (GetSCE(sd, ROWOW_SC_WARM) == nullptr && (GetSCE(sd, ROWOW_SC_MIRACLE) != nullptr ||
+                GetUnitMapKey(sd) == PCGetFeelMap(*identity, skillID - ROWOW_SKILL_SG_SUN_WARM)))
+                break;
+            ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_LEVEL);
+            return false;
+        }
         case ROWOW_SKILL_SG_SUN_COMFORT:
         case ROWOW_SKILL_SG_MOON_COMFORT:
         case ROWOW_SKILL_SG_STAR_COMFORT:
@@ -2095,17 +2130,18 @@ bool ROWOWMod::SkillCheckConditionCastBegin(Player* sd, uint16 skillID, uint16 s
         }
         case ROWOW_ST_RIDING:
         case ROWOW_ST_PECO:
-            // A Peco (pc_isriding; ST_RIDING's dragon is a third job's)
+            // A Peco (pc_isriding; ST_RIDING's dragon is a third job's).  MergedWorlds (Nathan 2026-11-25): the message says what's missing, as the
+            // cart's does, where rAthena's "Skill has failed." doesn't (a skill reset takes the Peco and the falcon away)
             if (PCIsRiding(sd) == false)
             {
-                ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_LEVEL);
+                ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_PECO);
                 return false;
             }
             break;
         case ROWOW_ST_FALCON:
             if (PCIsFalcon(sd) == false)
             {
-                ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_LEVEL);
+                ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_FALCON);
                 return false;
             }
             break;
@@ -2329,6 +2365,11 @@ void ROWOWMod::SkillConsumeRequirement(Player* sd, uint16 skillID, uint16 skillL
         for (int32 i = 0; i < ROWOW_MAX_SKILL_ITEM_REQUIRE; ++i)
         {
             if (require.ItemIDs[i] == 0 || require.ItemAmounts[i] <= 0)
+                continue;
+            // Gemstones are checked, but not subtracted from inventory, with the Wizard spirit
+            bool isGemstone = require.ItemIDs[i] == 715 || require.ItemIDs[i] == 716 || require.ItemIDs[i] == 717;
+            ROWOWStatusChangeEntry const* spirit = (isGemstone == true && skillID != ROWOW_SKILL_HW_GANBANTEIN) ? GetSCE(sd, ROWOW_SC_SPIRIT) : nullptr;
+            if (spirit != nullptr && spirit->Val2 == ROWOW_SKILL_SL_WIZARD)
                 continue;
             auto itemTemplateIDIter = ItemTemplateIDsByItemID.find(require.ItemIDs[i]);
             if (itemTemplateIDIter != ItemTemplateIDsByItemID.end())
@@ -3170,6 +3211,8 @@ int32 ROWOWMod::SkillBlown(Unit* src, Unit* target, int32 count, int8 dir, int32
         y = nextY;
         z = nextZ;
     }
+    if (Creature* md = target->ToCreature(); md != nullptr && md->CustomData.Get<ROWOWMobData>("ROWOWMobData") != nullptr)
+        UnitStopWalking(md); // unit_blown's unit_stop_walking: its path is over, or its stopping later would cut the slide or walk the rest of it
     if (moved == 0)
         return 0;
     target->StopMoving();
@@ -3218,6 +3261,7 @@ bool ROWOWMod::UnitJumpPos(Unit* bl, int32 x, int32 y)
     if (z <= INVALID_HEIGHT)
         return false;
     bl->StopMoving();
+    GetSkillUnitData(bl)->IsJumping = true; // What it jumps over doesn't touch it (UpdateSkillUnitMove)
     UnitSlideTo(bl, cellX, cellY, z, KnockbackSpeed, 8.0f);
     return true;
 }
@@ -3229,7 +3273,10 @@ void ROWOWMod::UnitSlideTo(Unit* bl, float x, float y, float z, float speedXY, f
     // with it; the attack facing then turned the player back to its victim with the camera held, so the camera stayed swung (Nathan 2026-11-12,
     // with Attacking Turns the Camera off).  A player's move is its own spline with the orientation fixed (the server keeps the orientation too,
     // MoveSpline::ComputePosition); a creature keeps the core's moves, whose movement generator holds off its AI's chase until it lands
-    if (bl->IsPlayer() == false)
+    // A creature that can't move (stunned, frozen, rooted, or one that never walks, as a plant) is knocked back all the same in RO, where the
+    // core's moves wait until it can move again (and slide it only then) or don't move it at all: it has no chase to hold off, so its move is
+    // its own spline too
+    if (bl->IsPlayer() == false && bl->HasUnitState(UNIT_STATE_NOT_MOVE) == false && bl->HasUnitFlag(UNIT_FLAG_DISABLE_MOVE) == false)
     {
         if (speedZ > 0.0f)
             bl->GetMotionMaster()->MoveJump(x, y, z, speedXY, speedZ);
@@ -3581,6 +3628,31 @@ int32 ROWOWMod::PCSkillHeal2Bonus(Unit const* unit, uint16 skillID) const
 {
     // pc_skillheal2_bonus: bHealPower2 and the skill's bSkillHeal2
     return GetDeferredBonus(unit, "bHealPower2") + GetDeferredBonus2(unit, "bSkillHeal2", skillID);
+}
+
+Unit* ROWOWMod::SkillHealTarget(Unit* src, Unit* bl, int32& heal)
+{
+    // SkillHeal's and SkillHealingTouch's checks of the target: who the heal goes to (the healer, off Kaite), and whether it heals anything
+    ROWOWStatus const* sstatus = GetROStatus(src);
+    ROWOWStatus const* tstatus = GetROStatus(bl);
+    if (StatusIsImmune(bl) != 0 || (tstatus != nullptr && tstatus->Class == ROWOW_CLASS_BATTLEFIELD))
+        heal = 0;
+    ROWOWStatusChange* tsc = GetStatusChange(bl);
+    if (tsc == nullptr)
+        return bl;
+    ROWOWStatusChangeEntry* kaite = tsc->GetSCE(ROWOW_SC_KAITE);
+    if (kaite != nullptr && sstatus != nullptr && (sstatus->Mode & ROWOW_MODE_STATUS_IMMUNE) == 0)
+    {
+        // Bounce back heal
+        if (--kaite->Val2 <= 0)
+            StatusChangeEnd(bl, ROWOW_SC_KAITE);
+        if (src != bl)
+            return src;
+        heal = 0; // When you try to heal yourself under Kaite, the heal is voided.
+    }
+    else if (tsc->HasSCE(ROWOW_SC_BERSERK) == true)
+        heal = 0; // Needed so that it actually displays 0 when healing.
+    return bl;
 }
 
 int64 ROWOWMod::StatusHeal(Unit* bl, int64 hp, int64 sp, int32 flag, Unit* src, uint32 spellID)
@@ -4151,8 +4223,12 @@ void ROWOWRecursiveDamageSplashSkillImpl::CastendPos2(Unit* src, int32 x, int32 
     ud->AreaTemp.Values[5] = y;
     int16 size = GetSplashSearchSize(src, skillLevel);
     int32 splashFlag = flag | ROWOW_BCT_ENEMY | 1;
-    ROWOW->MapForEachInArea(src, x - size, y - size, x + size, y + size, [this, src, skillLevel, tick, splashFlag](Unit* bl)
+    ROWOW->MapForEachInArea(src, x - size, y - size, x + size, y + size, [this, src, skillLevel, tick, splashFlag, x, y](Unit* bl)
     {
+        int32 blX = 0, blY = 0;
+        ROWOW->GetUnitCell(bl, blX, blY);
+        if (ROWOW->IsCellShootPath(src->GetMapId(), x, y, blX, blY) == false)
+            return 0; // map_foreachinarea with skill_wall_check
         return ROWOW->SkillAreaSub(bl, src, SkillID, skillLevel, tick, splashFlag, ROWOWSkillAreaFunc::CastendDamageID);
     });
     ROWOW->SkillTrapsInSplash(src, SkillID, skillLevel, x, y, size);
@@ -4188,7 +4264,7 @@ void ROWOWRecursiveDamageSplashSkillImpl::SplashSearch(Unit* src, Unit* target, 
 
     // recursive invocation of skill_castend_damage_id() with flag|1
     int32 splashFlag = flag | ROWOW_BCT_ENEMY | ROWOW_SD_SPLASH | 1;
-    ROWOW->MapForEachInRange(target, GetSplashSearchSize(src, skillLevel), [this, src, skillLevel, tick, splashFlag](Unit* bl)
+    ROWOW->MapForEachInShootRange(target, GetSplashSearchSize(src, skillLevel), [this, src, skillLevel, tick, splashFlag](Unit* bl)
     {
         return ROWOW->SkillAreaSub(bl, src, SkillID, skillLevel, tick, splashFlag, ROWOWSkillAreaFunc::CastendDamageID);
     });

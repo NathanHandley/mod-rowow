@@ -1753,7 +1753,7 @@ void ROWOWMod::UpdateNaturalRegen(Player* player, uint32 diff)
     // Skill regen (sregen)
     if ((flag & ROWOW_RGN_SHP) != 0 && status.SkillRegenHP != 0)
         skillRegen(identity->SkillRegenHPTimer, diff, 100, status.SkillRegenHP, 0, regenSpellID({ ROWOW_SKILL_SM_RECOVERY }));
-    if ((flag & ROWOW_RGN_SSP) != 0 && status.SkillRegenSP != 0)
+    if ((flag & ROWOW_RGN_SSP) != 0) // Happy Break's sitting regen alone turns it on too (Taekwon), for /doridori
     {
         identity->SkillRegenSPTimer += diff;
         while (identity->SkillRegenSPTimer >= uint32(BattleConfig.NaturalHealSkillInterval))
@@ -1773,7 +1773,7 @@ void ROWOWMod::UpdateNaturalRegen(Player* player, uint32 diff)
                     PCResetFeel(player);
                 }
             }
-            if (StatusHeal(player, 0, val, 3, player, regenSpellID({ ROWOW_SKILL_MG_SRECOVERY, ROWOW_SKILL_NJ_NINPOU })) < val)
+            if (val > 0 && StatusHeal(player, 0, val, 3, player, regenSpellID({ ROWOW_SKILL_MG_SRECOVERY, ROWOW_SKILL_NJ_NINPOU })) < val)
                 break; // Full
         }
     }

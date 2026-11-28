@@ -395,9 +395,10 @@ namespace
         {
             // Correct info, don't change any of this! [celest]
             if (SkillID == ROWOW_SKILL_AM_CANNIBALIZE)
-                ROWOW->MobOnceSpawnSub(src, x, y, ROWOWMod::FloraSummonMobIDs[std::clamp<int32>(skillLevel, 1, 5) - 1], ROWOW_AI_FLORA, ROWOW->SkillGetTime(SkillID, skillLevel));
+                ROWOW->MobOnceSpawnSub(src, x, y, ROWOWMod::FloraSummonMobIDs[std::clamp<int32>(skillLevel, 1, 5) - 1], ROWOW_AI_FLORA, ROWOW->SkillGetTime(SkillID, skillLevel), SkillID,
+                    skillLevel);
             else
-                ROWOW->MobOnceSpawnSub(src, x, y, ROWOW_MOBID_MARINE_SPHERE, ROWOW_AI_SPHERE, ROWOW->SkillGetTime(SkillID, skillLevel));
+                ROWOW->MobOnceSpawnSub(src, x, y, ROWOW_MOBID_MARINE_SPHERE, ROWOW_AI_SPHERE, ROWOW->SkillGetTime(SkillID, skillLevel), SkillID, skillLevel);
         }
     };
 
@@ -800,7 +801,7 @@ namespace
             if (src->IsCreature() == false || (summon != nullptr && summon->AI == ROWOW_AI_SPHERE))
                 i = (ROWOW->BattleConfig.AlchemistSummonSetting & 8) != 0 ? (ROWOW_BCT_ENEMY | ROWOW_BCT_SLAVE) : ROWOW_BCT_ENEMY;
             int32 areaFlag = flag | i;
-            ROWOW->MapForEachInRange(target, ROWOW->SkillGetSplash(SkillID, skillLevel), [this, src, skillLevel, tick, areaFlag](Unit* bl)
+            ROWOW->MapForEachInShootRange(target, ROWOW->SkillGetSplash(SkillID, skillLevel), [this, src, skillLevel, tick, areaFlag](Unit* bl)
             {
                 return ROWOW->SkillAreaSub(bl, src, SkillID, skillLevel, tick, areaFlag, ROWOWSkillAreaFunc::CastendDamageID);
             });

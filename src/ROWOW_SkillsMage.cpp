@@ -504,7 +504,7 @@ namespace
         }
     };
 
-    // SkillSense: the monster's window to the caster (not on players)
+    // SkillSense and SkillMercenarySense: the monster's window to the caster, or the mercenary's master (not on players)
     class ROWOWSkillSense : public ROWOWSkillImpl
     {
     public:
@@ -512,7 +512,7 @@ namespace
 
         void CastendNoDamageID(Unit* src, Unit* target, uint16 /*skillLevel*/, uint64 /*tick*/, int32& /*flag*/) const override
         {
-            Player* sd = src->ToPlayer();
+            Player* sd = ROWOW->GetFollowerType(src) == ROWOW_BL_MER ? ROWOW->GetFollowerMaster(src) : src->ToPlayer();
             if (sd == nullptr)
                 return;
             if (target->IsPlayer() == true)
@@ -1106,7 +1106,8 @@ namespace
         static constexpr uint32 MonsterCorpseTime = 60000; // How long its corpse stays (ms)
     };
 
-    // SkillIndulge: a tenth of the caster's max HP turned into SP (the level's times), on itself
+    // SkillIndulge: a tenth of the caster's max HP turned into SP at 10% a level, on itself.  (rAthena's split of the Professor's skills,
+    // b52fbf509, lost the percent: it gave the HP times the level, ten times as much)
     class ROWOWSkillIndulge : public ROWOWSkillImpl
     {
     public:
@@ -1115,7 +1116,7 @@ namespace
         void CastendNoDamageID(Unit* src, Unit* target, uint16 skillLevel, uint64 /*tick*/, int32& /*flag*/) const override
         {
             int32 hp = int32(src->GetMaxHealth() / 10);
-            int32 sp = hp * skillLevel;
+            int32 sp = hp * 10 * skillLevel / 100;
             if (ROWOW->StatusCharge(src, hp, 0) == false)
             {
                 if (Player* sd = src->ToPlayer())
@@ -1254,6 +1255,7 @@ void AddROWOWSkillsMage()
     ROWOW->RegisterSkillImpl(new ROWOWSkillFirePillar());
     ROWOW->RegisterSkillImpl(new ROWOWSkillSightRasher());
     ROWOW->RegisterSkillImpl(new ROWOWSkillSense());
+    ROWOW->RegisterSkillImpl(new ROWOWSkillSense(ROWOW_SKILL_MER_ESTIMATION));
     ROWOW->RegisterSkillImpl(new ROWOWSkillSightBlaster());
     ROWOW->RegisterSkillImpl(new ROWOWWeaponSkillImpl(ROWOW_SKILL_HW_MAGICCRASHER)); // WeaponSkillImpl (its MATK part is battle's)
     ROWOW->RegisterSkillImpl(new ROWOWStatusSkillImpl(ROWOW_SKILL_HW_MAGICPOWER)); // StatusSkillImpl (skill_toggle_magicpower turns it on)

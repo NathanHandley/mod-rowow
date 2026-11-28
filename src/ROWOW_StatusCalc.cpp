@@ -291,6 +291,8 @@ namespace
     {
         if (sc == nullptr || sc->IsEmpty() == true)
             return std::clamp(watk, 0, int32(USHRT_MAX));
+        if (sc->HasSCE(ROWOW_SC_DRUMBATTLE) == true)
+            watk += SCVal(sc, ROWOW_SC_DRUMBATTLE, 2);
         if (sc->HasSCE(ROWOW_SC_IMPOSITIO) == true)
             watk += SCVal(sc, ROWOW_SC_IMPOSITIO, 2);
         if (sc->HasSCE(ROWOW_SC_WATKFOOD) == true)

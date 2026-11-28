@@ -854,9 +854,9 @@ void ROWOWMod::UnitStopWalkingSoon(Creature* md, uint64 tick)
 {
     // unit_stop_walking_soon: the path is cut to the next cell, or the one after it once it's past the middle of this one, so it stops on a cell and not at once
     ROWOWMobData* mob = GetMobData(md);
-    if (mob->IsWalking == false || mob->WalkPath.empty() == true || mob->WalkPathTime == 0)
+    if (mob->IsWalking == false || mob->WalkPath.empty() == true || mob->WalkPathTime == 0 || md->HasUnitState(UNIT_STATE_NOT_MOVE) == true)
     {
-        UnitStopWalking(md);
+        UnitStopWalking(md); // (Stunned or rooted on its way, it isn't on its path any more)
         return;
     }
     uint64 walkedTime = tick - mob->WalkStartTime;
