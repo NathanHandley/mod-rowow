@@ -1094,8 +1094,9 @@ bool ROWOWMod::StatusChangeStartPostDelay(Unit* src, Unit* bl, int32 type, int32
     if (scdb->Flag[ROWOW_SCF_SETSTAND] == true && sd != nullptr && sd->IsSitState() == true)
         sd->SetStandState(UNIT_STAND_STATE_STAND);
 
-    // SC that make stop attacking [LuzZza]
-    if (scdb->Flag[ROWOW_SCF_STOPATTACKING] == true)
+    // SC that make stop attacking [LuzZza].  MergedWorlds wow-style-attack: a player's auto attack goes on through Poison, which doesn't keep it
+    // from attacking (as a WoW poison wouldn't); the statuses that do (Stun, Freeze...) stop it
+    if (scdb->Flag[ROWOW_SCF_STOPATTACKING] == true && (sd == nullptr || type != ROWOW_SC_POISON))
         bl->AttackStop();
 
     // SC that make stop walking (unit_stop_walking; RO's knockback immune don't stop)
