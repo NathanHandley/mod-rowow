@@ -2197,6 +2197,17 @@ bool ROWOWMod::IsCompanionPetCarrier(ItemTemplate const* itemTemplate) const
     return IsCompanionPetSpell(sSpellMgr->GetSpellInfo(itemTemplate->Spells[1].SpellId));
 }
 
+bool ROWOWMod::IsSoldForZeny(uint32 itemTemplateID) const
+{
+    // The RO items (mod_rowow_item), and the converter's RO companion carriers in the RO item range, which have no RO item row: their price is zeny
+    // (RO_ITEM_COMPANION_PET_SELL_PRICE_IN_ZENY, Nathan 2026-11-27), so they sell where RO items do
+    if (IsROItemTemplate(itemTemplateID) == true)
+        return true;
+    if (itemTemplateID < ROWOW_ITEM_TEMPLATE_ENTRY_START || itemTemplateID > ROWOW_ITEM_TEMPLATE_ENTRY_END)
+        return false;
+    return IsROCompanionPetCarrier(sObjectMgr->GetItemTemplate(itemTemplateID));
+}
+
 bool ROWOWMod::IsCompanionPetCarrierUsableInROForm(Player const* player, ItemTemplate const* itemTemplate) const
 {
     // An RO companion's carrier always, and with Midgard Wayfarer any companion's
