@@ -347,7 +347,9 @@ void ROWOWMod::UpdateInvincibleTimer(Player* player)
 {
     // pc_invincible_timer running out, or the player moving off its spot (clif_parse_WalkToXY) or attacking (clif_parse_ActionRequest)
     ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-    if (identity == nullptr || identity->InvincibleEndTime == 0)
+    // A warp on the same map has set the spot it lands on, but the player stands where it left until the client answers: that isn't walking off
+    // it (a Warp Portal placed it again each update until then, using up its passes on the one player)
+    if (identity == nullptr || identity->InvincibleEndTime == 0 || player->IsBeingTeleported() == true)
         return;
     if (GetTick() >= identity->InvincibleEndTime || identity->IsInForm == false || player->GetVictim() != nullptr ||
         player->GetExactDist2d(identity->InvinciblePositionX, identity->InvinciblePositionY) > 0.5f)
