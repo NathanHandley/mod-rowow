@@ -624,7 +624,11 @@ bool ROWOWMod::SkillCastAbraSkill(Unit* src, uint16 skillID, uint16 skillLevel)
         selected = nullptr;
     uint8 castType = SkillGetCastType(skillID);
     Unit* target = src;
-    if ((skill->Inf & ROWOW_INF_SUPPORT_SKILL) != 0)
+    // A Resurrection item's (Yggdrasil Leaf, Holy Egg) is for the dead, whom battle_check_target is no kind of friend to: the dead player selected
+    // is the one RO's client would have let the player aim at
+    if (skillID == ROWOW_SKILL_ALL_RESURRECTION && sd != nullptr && selected != nullptr && selected->IsPlayer() == true && selected->IsAlive() == false)
+        target = selected;
+    else if ((skill->Inf & ROWOW_INF_SUPPORT_SKILL) != 0)
         target = (sd != nullptr && selected != nullptr && BattleCheckTarget(src, selected, ROWOW_BCT_NOENEMY) > 0) ? selected : src;
     else if (castType == ROWOW_CAST_GROUND)
         target = selected != nullptr ? selected : src;
