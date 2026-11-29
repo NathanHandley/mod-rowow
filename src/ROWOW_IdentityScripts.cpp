@@ -56,10 +56,10 @@ namespace
     bool IsSpellRefusedWithWorldwalker(Player const* player, SpellInfo const* spellInfo)
     {
         // Midgard Worldwalker opens the character's own (Azeroth and Norrath) spells in the RO world, but not the ones that would break its rules: a
-        // stance or shapeshift form (it would take the form's SP for its own power, rage or energy, and put its model over the identity's look), a
-        // teleport, a leap, blink or charge (RO has its own ways to travel, and its maps their own rules for them: noteleport, nowarp, noreturn,
+        // stance or shapeshift form other than a Druid's (Nathan 2026-11-28; ROWOWMod::IsDruidFormSpell, never a flight form: no one flies in the RO
+        // world), a teleport, a leap, blink or charge (RO has its own ways to travel, and its maps their own rules for them: noteleport, nowarp, noreturn,
         // nomemo), a resurrection (an RO death is RO's), and anything at all where the map allows no skills (noskill)
-        if (spellInfo->HasAura(SPELL_AURA_MOD_SHAPESHIFT) == true)
+        if (spellInfo->HasAura(SPELL_AURA_MOD_SHAPESHIFT) == true && ROWOW->IsDruidFormSpell(spellInfo) == false)
             return true;
         if (ROWOW->HasMapFlag(player, "noskill") == true)
             return true;
@@ -452,6 +452,8 @@ public:
             player->SaveToDB(false, false);
 
         ROWOW->UpdateNaturalRegen(player, p_time);
+        ROWOW->UpdateDruidForm(player, p_time);
+        ROWOW->UpdateDruidShiftCost(player); // In every world: the aura comes off out of the form
         ROWOW->UpdateRestingRestoration(player, p_time);
         ROWOW->UpdateSkillSPCosts(player, p_time);
         ROWOW->UpdateStatusChanges(player);

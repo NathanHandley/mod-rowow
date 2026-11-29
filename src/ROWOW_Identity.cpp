@@ -2395,6 +2395,8 @@ void ROWOWMod::CompleteROFormChange(Player* player)
             // Taking off a stance or form puts the class's own power back (Player::InitDataForForm: a Warrior's Battle Stance gave rage,
             // which the Basic Info window and the unit frame showed as SP), so the form's SP is the power again
             player->setPowerType(POWER_MANA);
+            // ... and taking off a Druid form puts the weapon's attack speed back, so the RO identity's attack delay is set again
+            player->SetAttackTime(BASE_ATTACK, uint32(identity->Status.AttackDelay));
             if (player->IsAlive() == true)
             {
                 player->SetHealth(std::min(formHealth, player->GetMaxHealth()));

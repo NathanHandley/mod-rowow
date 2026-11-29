@@ -347,7 +347,9 @@ void ROWOWMod::UpdateInvincibleTimer(Player* player)
 {
     // pc_invincible_timer running out, or the player moving off its spot (clif_parse_WalkToXY) or attacking (clif_parse_ActionRequest)
     ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-    if (identity == nullptr || identity->InvincibleEndTime == 0)
+    // A warp on the same map has set the spot it lands on, but the player stands where it left until the client answers: that isn't walking off
+    // it (a Warp Portal placed it again each update until then, using up its passes on the one player)
+    if (identity == nullptr || identity->InvincibleEndTime == 0 || player->IsBeingTeleported() == true)
         return;
     if (GetTick() >= identity->InvincibleEndTime || identity->IsInForm == false || player->GetVictim() != nullptr ||
         player->GetExactDist2d(identity->InvinciblePositionX, identity->InvinciblePositionY) > 0.5f)
@@ -624,7 +626,11 @@ bool ROWOWMod::SkillCastAbraSkill(Unit* src, uint16 skillID, uint16 skillLevel)
         selected = nullptr;
     uint8 castType = SkillGetCastType(skillID);
     Unit* target = src;
-    if ((skill->Inf & ROWOW_INF_SUPPORT_SKILL) != 0)
+    // A Resurrection item's (Yggdrasil Leaf, Holy Egg) is for the dead, whom battle_check_target is no kind of friend to: the dead player selected
+    // is the one RO's client would have let the player aim at
+    if (skillID == ROWOW_SKILL_ALL_RESURRECTION && sd != nullptr && selected != nullptr && selected->IsPlayer() == true && selected->IsAlive() == false)
+        target = selected;
+    else if ((skill->Inf & ROWOW_INF_SUPPORT_SKILL) != 0)
         target = (sd != nullptr && selected != nullptr && BattleCheckTarget(src, selected, ROWOW_BCT_NOENEMY) > 0) ? selected : src;
     else if (castType == ROWOW_CAST_GROUND)
         target = selected != nullptr ? selected : src;

@@ -309,16 +309,96 @@ uint32 ROWOWMod::GetIllusionDisplayIDForPlayer(Player* player, ROWOWIllusion con
     return 0;
 }
 
+bool ROWOWMod::IsDruidFormSpell(SpellInfo const* spellInfo)
+{
+    if (spellInfo == nullptr || spellInfo->SpellFamilyName != SPELLFAMILY_DRUID)
+        return false;
+    bool isForm = false;
+    for (uint8 effectIndex = 0; effectIndex < MAX_SPELL_EFFECTS; effectIndex++)
+    {
+        if (spellInfo->Effects[effectIndex].ApplyAuraName != SPELL_AURA_MOD_SHAPESHIFT)
+            continue;
+        int32 form = spellInfo->Effects[effectIndex].MiscValue;
+        if (form == FORM_FLIGHT || form == FORM_FLIGHT_EPIC)
+            return false;
+        isForm = true;
+    }
+    return isForm;
+}
+
+void ROWOWMod::UpdateDruidShiftCost(Player* player)
+{
+    // Kept to the form every update, whichever way it was entered or left (a passive isn't saved with the character).  Druids only: the client is
+    // sent the modifier as class mask bits alone, which it would apply to another class's own spells
+    if (DruidShiftCostSpellID == 0)
+        return;
+    bool isWanted = IsEnabled == true && player->getClass() == CLASS_DRUID && IsInROForm(player) == true;
+    if (isWanted == player->HasAura(DruidShiftCostSpellID))
+        return;
+    if (isWanted == true)
+        player->AddAura(DruidShiftCostSpellID, player);
+    else
+        player->RemoveAurasDueToSpell(DruidShiftCostSpellID);
+}
+
+void ROWOWMod::UpdateDruidForm(Player* player, uint32 diff)
+{
+    if (IsEnabled == false || player->IsAlive() == false || IsInROForm(player) == false)
+        return;
+    ROWOWIdentity* identity = GetIdentity(player);
+
+    // The core gives a form its own attack speed, and the weapon's when it goes: the RO identity's attack delay is what it attacks at either way
+    bool isInDruidForm = false;
+    for (AuraEffect const* shapeshift : player->GetAuraEffectsByType(SPELL_AURA_MOD_SHAPESHIFT))
+        isInDruidForm = isInDruidForm || IsDruidFormSpell(shapeshift->GetSpellInfo());
+    if ((isInDruidForm == true || identity->WasInDruidForm == true) && identity->Status.AttackDelay > 0 && player->GetAttackTime(BASE_ATTACK) != uint32(identity->Status.AttackDelay))
+        player->SetAttackTime(BASE_ATTACK, uint32(identity->Status.AttackDelay));
+    identity->WasInDruidForm = isInDruidForm;
+
+    // The core's regen is off in the RO form (SP is RO's), which would leave a Cat Form without energy and a Bear Form keeping its rage: as the
+    // core's own, 10 energy a second, and while not fighting 2 rage lost every 2 seconds
+    Powers power = player->getPowerType();
+    if (power != POWER_ENERGY && power != POWER_RAGE)
+        return;
+    identity->DruidFormPowerTimer += diff;
+    uint32 interval = power == POWER_ENERGY ? 1000 : 2000;
+    if (identity->DruidFormPowerTimer < interval)
+        return;
+    identity->DruidFormPowerTimer = 0;
+    if (power == POWER_ENERGY)
+        player->ModifyPower(POWER_ENERGY, 10);
+    else if (player->IsInCombat() == false && player->GetVictim() == nullptr) // An RO fight doesn't put the character in Warcraft's combat
+        player->ModifyPower(POWER_RAGE, -20); // Rage is kept tenfold
+}
+
 void ROWOWMod::RefreshIllusionDisplay(Player* player)
 {
     if (IsEnabled == false || player == nullptr)
         return;
     ROWOWIllusion const* illusion = GetActiveIllusion(player);
+
+    // A Druid form taken in the RO form (Midgard Worldwalker) shows as itself, with none of the sprite's head and wear on it
+    uint32 druidFormDisplayID = 0;
+    if (illusion != nullptr && IsInROForm(player) == true)
+    {
+        for (AuraEffect const* shapeshift : player->GetAuraEffectsByType(SPELL_AURA_MOD_SHAPESHIFT))
+        {
+            if (IsDruidFormSpell(shapeshift->GetSpellInfo()) == false)
+                continue;
+            druidFormDisplayID = player->GetModelForForm(player->GetShapeshiftForm(), shapeshift->GetId());
+            break;
+        }
+    }
+    if (druidFormDisplayID != 0)
+        illusion = nullptr;
+
     RefreshIllusionHead(player, illusion);
     RefreshIllusionHeadgear(player, illusion);
     RefreshIllusionOptionLooks(player, illusion);
     RefreshIllusionGarment(player, illusion);
     RefreshIllusionHatEffects(player, illusion);
+    if (druidFormDisplayID != 0 && player->GetDisplayId() != druidFormDisplayID)
+        player->SetDisplayId(druidFormDisplayID);
     if (illusion == nullptr)
         return;
 
