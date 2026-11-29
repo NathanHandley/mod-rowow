@@ -326,6 +326,21 @@ bool ROWOWMod::IsDruidFormSpell(SpellInfo const* spellInfo)
     return isForm;
 }
 
+void ROWOWMod::UpdateDruidShiftCost(Player* player)
+{
+    // Kept to the form every update, whichever way it was entered or left (a passive isn't saved with the character).  Druids only: the client is
+    // sent the modifier as class mask bits alone, which it would apply to another class's own spells
+    if (DruidShiftCostSpellID == 0)
+        return;
+    bool isWanted = IsEnabled == true && player->getClass() == CLASS_DRUID && IsInROForm(player) == true;
+    if (isWanted == player->HasAura(DruidShiftCostSpellID))
+        return;
+    if (isWanted == true)
+        player->AddAura(DruidShiftCostSpellID, player);
+    else
+        player->RemoveAurasDueToSpell(DruidShiftCostSpellID);
+}
+
 void ROWOWMod::UpdateDruidForm(Player* player, uint32 diff)
 {
     if (IsEnabled == false || player->IsAlive() == false || IsInROForm(player) == false)

@@ -453,6 +453,7 @@ public:
 
         ROWOW->UpdateNaturalRegen(player, p_time);
         ROWOW->UpdateDruidForm(player, p_time);
+        ROWOW->UpdateDruidShiftCost(player); // In every world: the aura comes off out of the form
         ROWOW->UpdateRestingRestoration(player, p_time);
         ROWOW->UpdateSkillSPCosts(player, p_time);
         ROWOW->UpdateStatusChanges(player);

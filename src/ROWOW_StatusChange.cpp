@@ -286,6 +286,7 @@ void ROWOWMod::LoadStatusChangeData()
     ReturnTetherSpellID = 0;
     RestingRestorationHPSpellID = 0;
     RestingRestorationSPSpellID = 0;
+    DruidShiftCostSpellID = 0;
     if (QueryResult result = WorldDatabase.Query("SELECT `Status`, `SpellID` FROM `mod_rowow_status_spell`"))
     {
         do
@@ -307,6 +308,14 @@ void ROWOWMod::LoadStatusChangeData()
             {
                 if (sSpellMgr->GetSpellInfo(spellID) != nullptr)
                     (statusName == "Special_RestingRestorationHP" ? RestingRestorationHPSpellID : RestingRestorationSPSpellID) = spellID;
+                continue;
+            }
+
+            // The passive that makes Cat and Bear Form free, which isn't a status (UpdateDruidShiftCost)
+            if (statusName == "Special_DruidShiftCost")
+            {
+                if (sSpellMgr->GetSpellInfo(spellID) != nullptr)
+                    DruidShiftCostSpellID = spellID;
                 continue;
             }
 
