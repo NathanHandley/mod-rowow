@@ -2325,6 +2325,8 @@ struct ROWOWIdentity : public DataMap::Base
     std::vector<ROWOWSavedStatusChange> SavedStatusChanges; // The statuses kept while out of the form (sc_data), and as last saved
     bool AreStatusChangesChanged = false;
     uint32 RegenHPTimer = 0; // Time since the last natural HP and SP regen tick
+    uint32 DruidFormPowerTimer = 0; // Time since a Cat or Bear Form's energy or rage last changed (UpdateDruidForm)
+    bool WasInDruidForm = false; // A Druid form was on at the last update (UpdateDruidForm puts the attack delay back when it goes)
     uint32 RegenSPTimer = 0;
     uint32 SkillRegenHPTimer = 0; // The regen skills' ticks (sregen and ssregen's tick), in ms scaled by the regen rate
     uint32 SkillRegenSPTimer = 0;
@@ -2826,6 +2828,10 @@ public:
 
     // RO natural HP and SP regen (status_natural_heal), in place of WoW's while in the form
     void UpdateNaturalRegen(Player* player, uint32 diff);
+    // Druid forms in the RO form (Midgard Worldwalker): which spells are one (no flight form), and what each update keeps right for one (the
+    // RO attack delay, and the energy and rage of Cat and Bear Form)
+    static bool IsDruidFormSpell(SpellInfo const* spellInfo);
+    void UpdateDruidForm(Player* player, uint32 diff);
     void UpdateFreeCastAttack(Player* player); // Free Cast's swings while casting
     void UpdateRestingRestoration(Player* player, uint32 diff); // MergedWorlds' Basic Skill 8 sitting regen, in place of RO's doubled sitting regen
     void ClearClientManaRegen(Player* player); // The form's mana bar shows the server's SP only: no regen rate for the client to fill it by
