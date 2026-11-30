@@ -2325,6 +2325,8 @@ struct ROWOWIdentity : public DataMap::Base
     std::vector<ROWOWSavedStatusChange> SavedStatusChanges; // The statuses kept while out of the form (sc_data), and as last saved
     bool AreStatusChangesChanged = false;
     uint32 RegenHPTimer = 0; // Time since the last natural HP and SP regen tick
+    uint32 DruidFormPowerTimer = 0; // Time since a Cat or Bear Form's energy or rage last changed (UpdateDruidForm)
+    bool WasInDruidForm = false; // A Druid form was on at the last update (UpdateDruidForm puts the attack delay back when it goes)
     uint32 RegenSPTimer = 0;
     uint32 SkillRegenHPTimer = 0; // The regen skills' ticks (sregen and ssregen's tick), in ms scaled by the regen rate
     uint32 SkillRegenSPTimer = 0;
@@ -2826,6 +2828,12 @@ public:
 
     // RO natural HP and SP regen (status_natural_heal), in place of WoW's while in the form
     void UpdateNaturalRegen(Player* player, uint32 diff);
+    // Druid forms in the RO form (Midgard Worldwalker): which spells are one (no flight form), and what each update keeps right for one (the
+    // RO attack delay, and the energy and rage of Cat and Bear Form)
+    static bool IsDruidFormSpell(SpellInfo const* spellInfo);
+    void UpdateDruidForm(Player* player, uint32 diff);
+    // Cat, Bear and Dire Bear Form cost no SP to shift into in the RO form: the converter's passive for it is on a druid there, and nowhere else
+    void UpdateDruidShiftCost(Player* player);
     void UpdateFreeCastAttack(Player* player); // Free Cast's swings while casting
     void UpdateRestingRestoration(Player* player, uint32 diff); // MergedWorlds' Basic Skill 8 sitting regen, in place of RO's doubled sitting regen
     void ClearClientManaRegen(Player* player); // The form's mana bar shows the server's SP only: no regen rate for the client to fill it by
@@ -2962,6 +2970,7 @@ public:
     uint32 ReturnTetherSpellID = 0; // mod_rowow_status_spell's Special_ReturnTether (0: no tether)
     uint32 RestingRestorationHPSpellID = 0; // mod_rowow_status_spell's Special_RestingRestorationHP and _SP (0: no icon)
     uint32 RestingRestorationSPSpellID = 0;
+    uint32 DruidShiftCostSpellID = 0; // mod_rowow_status_spell's Special_DruidShiftCost (0: shifting costs Warcraft's)
     bool IsReturnToSaveDataLoaded = false;
     std::string ReturnToSaveItemTemplateIDsText; // The items whose use goes to the save point (a Butterfly Wing), as the ROWOWSAVE list
     std::string ReturnToSaveSpellIDsText; // AL_TELEPORT's spells of level 2 and up

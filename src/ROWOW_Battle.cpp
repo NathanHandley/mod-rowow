@@ -547,6 +547,11 @@ bool ROWOWMod::CalculateMeleeDamage(Unit* attacker, Unit* victim, CalcDamageInfo
             if (damageInfo->damages[0].damage > 0)
                 damageInfo->procVictim |= PROC_FLAG_TAKEN_DAMAGE;
 
+            // A Bear Form's rage (Midgard Worldwalker): the core earns it from its own melee damage, which an RO swing isn't, and RO's damage is
+            // far under Warcraft's.  So a swing that lands earns the weapon speed half of the core's rule (3.5 a second of attack delay, halved)
+            if (attacker->IsPlayer() == true && attacker->getPowerType() == POWER_RAGE && damageInfo->damages[0].damage > 0)
+                attacker->ModifyPower(POWER_RAGE, int32(attacker->GetAttackTime(BASE_ATTACK) * 35 / 2000)); // Rage is kept tenfold
+
             // A player's weapon makes its RO hit sound on the target (missing until the converter has made the spells)
             ROWOWStatus const* sstatus = GetROStatus(attacker);
             uint32 hitSoundSpellID = GetWeaponHitSoundSpellID(sstatus->WeaponType);

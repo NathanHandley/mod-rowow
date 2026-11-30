@@ -286,6 +286,7 @@ void ROWOWMod::LoadStatusChangeData()
     ReturnTetherSpellID = 0;
     RestingRestorationHPSpellID = 0;
     RestingRestorationSPSpellID = 0;
+    DruidShiftCostSpellID = 0;
     if (QueryResult result = WorldDatabase.Query("SELECT `Status`, `SpellID` FROM `mod_rowow_status_spell`"))
     {
         do
@@ -307,6 +308,14 @@ void ROWOWMod::LoadStatusChangeData()
             {
                 if (sSpellMgr->GetSpellInfo(spellID) != nullptr)
                     (statusName == "Special_RestingRestorationHP" ? RestingRestorationHPSpellID : RestingRestorationSPSpellID) = spellID;
+                continue;
+            }
+
+            // The passive that makes Cat and Bear Form free, which isn't a status (UpdateDruidShiftCost)
+            if (statusName == "Special_DruidShiftCost")
+            {
+                if (sSpellMgr->GetSpellInfo(spellID) != nullptr)
+                    DruidShiftCostSpellID = spellID;
                 continue;
             }
 
@@ -1094,8 +1103,9 @@ bool ROWOWMod::StatusChangeStartPostDelay(Unit* src, Unit* bl, int32 type, int32
     if (scdb->Flag[ROWOW_SCF_SETSTAND] == true && sd != nullptr && sd->IsSitState() == true)
         sd->SetStandState(UNIT_STAND_STATE_STAND);
 
-    // SC that make stop attacking [LuzZza]
-    if (scdb->Flag[ROWOW_SCF_STOPATTACKING] == true)
+    // SC that make stop attacking [LuzZza].  MergedWorlds wow-style-attack: a player's auto attack goes on through Poison, which doesn't keep it
+    // from attacking (as a WoW poison wouldn't); the statuses that do (Stun, Freeze...) stop it
+    if (scdb->Flag[ROWOW_SCF_STOPATTACKING] == true && (sd == nullptr || type != ROWOW_SC_POISON))
         bl->AttackStop();
 
     // SC that make stop walking (unit_stop_walking; RO's knockback immune don't stop)
