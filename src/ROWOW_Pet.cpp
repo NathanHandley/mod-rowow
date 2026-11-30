@@ -18,6 +18,7 @@
 //  Copyright (c) rAthena Dev Teams - Licensed under GNU GPL
 //  For more information, see LICENCE in the main folder
 
+#include "MWStandby.h"
 #include "Chat.h"
 #include "Creature.h"
 #include "CreatureAI.h"
@@ -179,6 +180,9 @@ void ROWOWMod::LoadPetData()
     }
     if (QueryResult result = CharacterDatabase.Query("SELECT MAX(`PetID`) FROM `mod_rowow_pet`"))
         LastPetID = result->Fetch()[0].Get<uint32>();
+    // MergedWorlds devops (DevOpsNotes/plan.md section 22): as LoadLastIdentityID
+    if (sMWStandby->BesideOutgoing() == true)
+        LastPetID += ROWOW_ROLLOVER_ID_BLOCK;
     LOG_INFO("module.ROWOW", "ROWOWMod::LoadPetData loaded {} pets ({} scripts can't run), {} looks, the talk of {} acts", PetsByMobID.size(), unrunnableCount, PetLookEntriesByKey.size(),
         PetTalkLinesByKey.size());
 }

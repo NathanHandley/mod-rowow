@@ -1785,6 +1785,7 @@ struct ROWOWParty
 #define ROWOW_PET_CATCH_UNIVERSAL_ALL               2
 #define ROWOW_PET_NAME_LENGTH                       23      // NAME_LENGTH
 #define ROWOW_ITEM_PET_ENCHANTMENT_SLOT             PROP_ENCHANTMENT_SLOT_0 // Where an egg names its pet, a slot the RO item code doesn't use
+#define ROWOW_ROLLOVER_ID_BLOCK                        100000u     // IDs left to the old release's process in a rollover window (identity slots, pets)
 #define ROWOW_ITEM_PET_ENCHANTMENT_START            0x40000000u // An egg's enchantment ID is this + the pet's ID: past any SpellItemEnchantment row, so it shows nothing and does nothing
 
 // s_pet_db, a row of pet_db

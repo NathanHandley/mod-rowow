@@ -14,6 +14,7 @@
 //  You should have received a copy of the GNU General Public License
 //  along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+#include "MWStandby.h"
 #include "Bag.h"
 #include "Chat.h"
 #include "DBCStores.h"
@@ -1524,6 +1525,10 @@ void ROWOWMod::LoadLastIdentityID()
     if (QueryResult result = CharacterDatabase.Query("SELECT MAX(`identity`) FROM `mod_rowow_identity_slot` WHERE `identity` >= {}", ROWOW_IDENTITY_ID_SLOT_START))
         if (result->Fetch()[0].IsNull() == false)
             LastIdentityID = std::max<uint32>(result->Fetch()[0].Get<uint32>(), ROWOW_IDENTITY_ID_SLOT_START - 1);
+    // MergedWorlds devops (DevOpsNotes/plan.md section 22): in a rollover window the old release's process still gives out IDs from
+    // the number just read, so this process starts a block above it
+    if (sMWStandby->BesideOutgoing() == true)
+        LastIdentityID += ROWOW_ROLLOVER_ID_BLOCK;
 }
 
 void ROWOWMod::LoadIdentitySlots(Player* player, ROWOWIdentity& identity)
