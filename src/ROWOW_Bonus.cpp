@@ -1505,9 +1505,10 @@ bool ROWOWMod::IsCardFitFor(ROWOWItem const& roCard, Item* equipment, ROWOWItem 
 
 void ROWOWMod::SendCardSlotsToClient(Player* player, Item* equipment)
 {
-    // "ROWOWCARDSLOTS\t<bag>:<slot>:<slot count>:<card>:<card>:<card>:<card>\t<card bag>:<card slot>,...": the item's card slots (0 for an item
-    // that takes no cards: not a weapon or armor, unidentified, or forged) with the card item templates in them, and the cards in the bags that
-    // fit it, when it has a free slot
+    // "ROWOWCARDSLOTS\tB\t<bag>:<slot>:<slot count>:<card>:<card>:<card>:<card>", then "ROWOWCARDSLOTS\tS\t<card bag>:<card slot>,..." (none or
+    // more), then "ROWOWCARDSLOTS\tE": the item's card slots (0 for an item that takes no cards: not a weapon or armor, unidentified, or forged)
+    // with the card item templates in them, and the cards in the bags that fit it, when it has a free slot.  The cards come in pieces, as the
+    // Cart's items do (the client drops longer addon messages: 40 or so cards were too many for one)
     uint32 bag = 0;
     uint32 slot = 0;
     ROWOWItem const* roEquipment = GetROItem(equipment);
@@ -1527,7 +1528,15 @@ void ROWOWMod::SendCardSlotsToClient(Player* player, Item* equipment)
         else
             hasFreeSlot = true;
     }
-    std::string cardPositions;
+    auto sendCardSlotsMessage = [player](std::string const& message)
+    {
+        WorldPacket data;
+        ChatHandler::BuildChatPacket(data, CHAT_MSG_SYSTEM, LANG_ADDON, nullptr, nullptr, "ROWOWCARDSLOTS\t" + message);
+        player->SendDirectMessage(&data);
+    };
+    constexpr size_t CardSlotsMessageChunkLength = 200; // As the Cart's CartMessageChunkLength
+    sendCardSlotsMessage(fmt::format("B\t{}:{}:{}:{}:{}:{}:{}", bag, slot, slotCount, cardTemplateIDs[0], cardTemplateIDs[1], cardTemplateIDs[2], cardTemplateIDs[3]));
+    std::string chunk;
     for (uint8 cardBag = 0; cardBag <= 4 && hasFreeSlot == true; cardBag++)
     {
         for (uint32 cardBagSlot = 1; cardBagSlot <= MAX_BAG_SIZE; cardBagSlot++)
@@ -1536,13 +1545,18 @@ void ROWOWMod::SendCardSlotsToClient(Player* player, Item* equipment)
             ROWOWItem const* roCard = GetROItem(card);
             if (roCard == nullptr || roCard->Type != ROWOW_ITEM_TYPE_CARD || IsCardFitFor(*roCard, equipment, *roEquipment) == false)
                 continue;
-            cardPositions += fmt::format("{}{}:{}", cardPositions.empty() == true ? "" : ",", cardBag, cardBagSlot);
+            std::string cardPosition = fmt::format("{}:{}", cardBag, cardBagSlot);
+            if (chunk.empty() == false && chunk.size() + cardPosition.size() + 1 > CardSlotsMessageChunkLength)
+            {
+                sendCardSlotsMessage("S\t" + chunk);
+                chunk.clear();
+            }
+            chunk += (chunk.empty() == true ? "" : ",") + cardPosition;
         }
     }
-    WorldPacket data;
-    ChatHandler::BuildChatPacket(data, CHAT_MSG_SYSTEM, LANG_ADDON, nullptr, nullptr, fmt::format("ROWOWCARDSLOTS\t{}:{}:{}:{}:{}:{}:{}\t{}", bag, slot, slotCount,
-        cardTemplateIDs[0], cardTemplateIDs[1], cardTemplateIDs[2], cardTemplateIDs[3], cardPositions));
-    player->SendDirectMessage(&data);
+    if (chunk.empty() == false)
+        sendCardSlotsMessage("S\t" + chunk);
+    sendCardSlotsMessage("E");
 }
 
 bool ROWOWMod::InsertCardFreely(Player* player, Item* card, Item* equipment)
