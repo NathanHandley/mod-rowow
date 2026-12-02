@@ -2776,6 +2776,7 @@ public:
     bool HandleContentCommand(ChatHandler* handler, std::string const& modeText, std::string const& nameText); // .ro content [on|off|auto] [player or account]
     // Midgard Worldwalker's effect: in the RO form the character's own (Azeroth and Norrath) spells stay known, their passives stay on and they may be cast
     bool IsWorldwalkerOpen(Player const* player) const;
+    uint32 GetROFormPowerMask(Player const* player, bool isWorldwalkerOpen) const; // The core's form power mask for the RO form (Player::SetFormPowerMask)
     void OpenWorldwalker(Player* player); // For a character already in the form (it just earned the achievement): its hidden spells and passives back
     void InitNewIdentity(ROWOWIdentity& identity) const; // A level 1 Novice (rAthena's new character), saving at the start point
     void GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity); // Its general bags, then its start items, worn where they go

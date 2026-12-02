@@ -1913,7 +1913,11 @@ void ROWOWMod::UpdateRestingRestoration(Player* player, uint32 diff)
     UpdateRestingRestorationPart(player, diff, (flag & ROWOW_RGN_HP) != 0, identity->Status.RegenRateHP, identity->RestingHPTimer, RestingRestorationHPSpellID, false);
     UpdateRestingRestorationPart(player, diff, (flag & ROWOW_RGN_SP) != 0, identity->Status.RegenRateSP, identity->RestingSPTimer, RestingRestorationSPSpellID, true);
     identity->HP = player->GetHealth();
-    identity->SP = player->GetPower(POWER_MANA);
+    // The SP is kept in step only in the form, where the player's mana is the identity's SP.  Out of it the mana is the character's own, which
+    // was written over the identity's SP every update (an identity came back with full SP, or since power step P4 with none for a character with no
+    // mana: the core gives it no mana maximum).  The health still is (power step P4 changes nothing there)
+    if (identity->IsInForm == true)
+        identity->SP = player->GetPower(POWER_MANA);
 }
 
 void ROWOWMod::UpdateRestingRestorationPart(Player* player, uint32 diff, bool isResting, int32 rate, uint32& timer, uint32 spellID, bool isSP)

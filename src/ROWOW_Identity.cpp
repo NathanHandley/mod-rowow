@@ -2329,8 +2329,12 @@ void ROWOWMod::EnterROForm(Player* player)
     RefreshIdentitySkills(player, *identity);
     SendROFormClientSpellsAndActions(player, *identity);
 
-    // Zeny, the identity's level and maximums, and its HP and SP
+    // Zeny, the identity's level and maximums, and its HP and SP.  The form is the whole character: its pool (SP, still held in mana until
+    // power step P5 moves it to its own index) is its only power, so the character's own have maximum 0 in it (the core's form power mask).
+    // With Midgard Worldwalker the character's own abilities are open in the form, so its classes' powers stay with them (a Warrior's rage, a
+    // Bear Form's; its mana is the form's SP there)
     player->SetMoney(identity->Zeny);
+    player->SetFormPowerMask(GetROFormPowerMask(player, isWorldwalkerOpen), POWER_MANA);
     player->setPowerType(POWER_MANA);
     RefreshROFormValues(player, *identity);
     if (player->IsAlive() == true)
@@ -3241,7 +3245,8 @@ void ROWOWMod::LeaveROForm(Player* player)
     UpdateCarriedSet(player, *identity); // The character's own carried set back on it, the form's put away
     GrantIdentitySkillSpells(player, *identity); // Out of the form, it knows none of them
 
-    // The character's own values back
+    // The character's own values back: its own powers first (the form power mask off), so their maxima are back before the saved values go on
+    player->SetFormPowerMask(0);
     player->SetLevel(identity->WoWLevel, true);
     player->SetUInt32Value(PLAYER_XP, identity->WoWXP);
     player->SetUInt32Value(PLAYER_NEXT_LEVEL_XP, sObjectMgr->GetXPForLevel(identity->WoWLevel));
@@ -3289,6 +3294,15 @@ void ROWOWMod::SendROFormStateToClient(Player* player) const
     player->SendDirectMessage(&data);
 }
 
+uint32 ROWOWMod::GetROFormPowerMask(Player const* player, bool isWorldwalkerOpen) const
+{
+    // The form's pool is its only power, unless the character's own abilities are open in the form: then its classes' powers too
+    uint32 formPowerMask = 1u << POWER_MANA;
+    if (isWorldwalkerOpen == true)
+        formPowerMask |= player->GetClassSetPowerMask();
+    return formPowerMask;
+}
+
 void ROWOWMod::OpenWorldwalker(Player* player)
 {
     // Midgard Worldwalker earned in the form: what the arrival hid and suspended comes back, as leaving the form brings it back (LeaveROForm,
@@ -3298,6 +3312,7 @@ void ROWOWMod::OpenWorldwalker(Player* player)
     if (identity->IsInForm == false || state->IsWorldwalkerOpen == true)
         return;
     state->IsWorldwalkerOpen = true;
+    player->SetFormPowerMask(GetROFormPowerMask(player, true), POWER_MANA); // Its own abilities' powers with them (EnterROForm)
     for (uint32 spellID : identity->HiddenSpellIDs)
         SendQuietSpellChange(player, spellID, true);
     identity->HiddenSpellIDs.clear();
