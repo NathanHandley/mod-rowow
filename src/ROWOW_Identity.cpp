@@ -2279,7 +2279,7 @@ void ROWOWMod::EnterROForm(Player* player)
     identity->WoWXP = player->GetUInt32Value(PLAYER_XP);
     identity->WoWMoney = player->GetMoney();
     identity->WoWHealth = player->GetHealth();
-    for (uint8 powerIndex = 0; powerIndex < MAX_POWERS; powerIndex++)
+    for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
         identity->WoWPowers[powerIndex] = player->GetPower(Powers(powerIndex));
     identity->WoWPowerType = uint8(player->getPowerType());
     for (uint8 attackType = 0; attackType < MAX_ATTACK; attackType++)
@@ -2433,8 +2433,8 @@ void ROWOWMod::CompleteROFormChange(Player* player)
         // The character's own health and powers are put back after, as the auras coming and going change them (leaving the form,
         // the values it entered with: setting them before its passive auras were back held them under the lower maximums)
         uint32 health = identity->IsFormDeparturePending == true ? std::max<uint32>(1, identity->WoWHealth) : player->GetHealth();
-        uint32 powers[MAX_POWERS];
-        for (uint8 powerIndex = 0; powerIndex < MAX_POWERS; powerIndex++)
+        uint32 powers[MAX_STOCK_POWERS];
+        for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
             powers[powerIndex] = identity->IsFormDeparturePending == true ? identity->WoWPowers[powerIndex] : player->GetPower(Powers(powerIndex));
         if (identity->IsFormDeparturePending == true)
             RemovePositiveAuras(player, [this](uint32 spellID) { return HeadSpellIDs.find(spellID) != HeadSpellIDs.end() || HeadgearSpellIDs.find(spellID) != HeadgearSpellIDs.end(); });
@@ -2457,7 +2457,7 @@ void ROWOWMod::CompleteROFormChange(Player* player)
         if (player->IsAlive() == true)
         {
             player->SetHealth(std::min(health, player->GetMaxHealth()));
-            for (uint8 powerIndex = 0; powerIndex < MAX_POWERS; powerIndex++)
+            for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
                 player->SetPower(Powers(powerIndex), std::min(powers[powerIndex], player->GetMaxPower(Powers(powerIndex))));
         }
     }
@@ -3251,13 +3251,13 @@ void ROWOWMod::LeaveROForm(Player* player)
         if (identity->WoWAttackTimes[attackType] != 0)
             player->SetAttackTime(WeaponAttackType(attackType), identity->WoWAttackTimes[attackType]);
     player->UpdateMaxHealth();
-    for (uint8 powerIndex = 0; powerIndex < MAX_POWERS; powerIndex++)
+    for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
         player->UpdateMaxPower(Powers(powerIndex));
     player->UpdateManaRegen();
     if (player->IsAlive() == true)
     {
         player->SetHealth(std::max<uint32>(1, identity->WoWHealth));
-        for (uint8 powerIndex = 0; powerIndex < MAX_POWERS; powerIndex++)
+        for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
             player->SetPower(Powers(powerIndex), identity->WoWPowers[powerIndex]);
     }
 

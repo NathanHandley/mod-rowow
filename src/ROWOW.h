@@ -2368,7 +2368,7 @@ struct ROWOWIdentity : public DataMap::Base
     uint32 WoWXP = 0;
     uint32 WoWMoney = 0;
     uint32 WoWHealth = 0;
-    uint32 WoWPowers[MAX_POWERS] = { };
+    uint32 WoWPowers[MAX_STOCK_POWERS] = { };  // The stock seven (the characters.power1..7 columns), not MAX_POWERS: SHARED.md 11
     uint8 WoWPowerType = 0;
     uint32 WoWAttackTimes[ROWOW_ATTACK_TYPE_COUNT] = { };
     uint32 WoWShapeshiftSpellID = 0; // The stance or form the character came in with (the arrival takes it off), 0 for none or not known

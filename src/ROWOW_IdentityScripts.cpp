@@ -720,7 +720,7 @@ public:
             values.XP = identity->WoWXP;
             values.Money = identity->WoWMoney;
             values.Health = identity->WoWHealth;
-            for (uint8 powerIndex = 0; powerIndex < MAX_POWERS; powerIndex++)
+            for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
                 values.Powers[powerIndex] = identity->WoWPowers[powerIndex];
         }
         ROWOW->SaveIdentity(player, trans, values.IsInventorySaved);
