@@ -28,6 +28,7 @@ unsigned char ROWOWGetOwnGender(Unit const* unit);
 #include "MoveSplineInitArgs.h"
 #include "ObjectGuid.h"
 #include "Optional.h"
+#include "MWWorlds.h"
 #include "SharedDefines.h"
 
 #include "DataMap.h"
@@ -374,7 +375,8 @@ struct ROWOWDataTable
 #define ROWOW_SPELL_AUTO_ATTACK                     6603    // WoW's Attack, which the RO form keeps for auto attack
 #define ROWOW_SPELL_WARRIOR_BATTLE_STANCE           2457    // A Warrior's stance on leaving the form when the one it came in with isn't known
 
-// The converter's RO item templates (RO_SQL_ITEM_TEMPLATE_ENTRY_START..END): the RO items, the companion carriers and the start bag
+// The converter's RO item templates (RO_SQL_ITEM_TEMPLATE_ENTRY_START..END): the RO items, the companion carriers and the start bag.  The pre-rewrite
+// band, kept only for the world sweep (.mwworld sweep): the module asks the core for an item's world (MWWorlds, MW_WORLD_MIDGARD)
 #define ROWOW_ITEM_TEMPLATE_ENTRY_START             200000
 #define ROWOW_ITEM_TEMPLATE_ENTRY_END               239999
 
@@ -2096,10 +2098,10 @@ enum ROWOWWorld : uint8
 #define ROWOW_WORLD_COUNT_WITHOUT_COH               3       // The worlds a server without mod-cityofheroes tells the client of
 
 // The RO maps' world id in the core's map worlds (MapWorlds.h; E:\MW\SHARED.md sections 1 and 8), and Norrath's (mod-everquest's
-// EVERQUEST_MAP_WORLD, named here too so mod-rowow builds without mod-everquest)
-#define ROWOW_MAP_WORLD                             1
-#define ROWOW_NORRATH_MAP_WORLD                     5
-#define ROWOW_COH_MAP_WORLD                         2       // City of Heroes' (mod-cityofheroes' COH_MAP_WORLD)
+// EVERQUEST_MAP_WORLD, named here too so mod-rowow builds without mod-everquest): the core's world numbering (MWWorlds.h)
+#define ROWOW_MAP_WORLD                             MW_WORLD_MIDGARD
+#define ROWOW_NORRATH_MAP_WORLD                     MW_WORLD_NORRATH
+#define ROWOW_COH_MAP_WORLD                         MW_WORLD_PRIMAL_EARTH   // City of Heroes' (mod-cityofheroes' COH_MAP_WORLD)
 enum ROWOWWorldIdentityType : uint8
 {
     ROWOW_WORLD_IDENTITY_WARCRAFT  = 0,

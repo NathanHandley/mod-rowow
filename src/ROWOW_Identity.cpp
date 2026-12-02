@@ -622,7 +622,7 @@ void ROWOWMod::LoadIdentityData()
     for (auto const& itemTemplateByEntry : *sObjectMgr->GetItemTemplateStore())
     {
         ItemTemplate const& itemTemplate = itemTemplateByEntry.second;
-        if (itemTemplate.ItemId < ROWOW_ITEM_TEMPLATE_ENTRY_START || itemTemplate.ItemId > ROWOW_ITEM_TEMPLATE_ENTRY_END || itemTemplate.Class != ITEM_CLASS_CONTAINER ||
+        if (itemTemplate.World != MW_WORLD_MIDGARD || itemTemplate.Class != ITEM_CLASS_CONTAINER ||
             itemTemplate.ContainerSlots == 0)
             continue;
         if (StartBagItemTemplateID == 0 || itemTemplate.ItemId < StartBagItemTemplateID)
@@ -2165,7 +2165,7 @@ bool ROWOWMod::IsSpellKeptInROForm(Player const* player, SpellInfo const* spellI
 bool ROWOWMod::IsROCompanionPetSpell(SpellInfo const* spellInfo) const
 {
     // An RO companion pet's summon (the converter's RoCompanionPetsMap.csv): an RO spell summoning a minipet
-    if (spellInfo == nullptr || spellInfo->Id < ROWOW_SPELL_ID_RO_START || spellInfo->Id > ROWOW_SPELL_ID_RO_END)
+    if (spellInfo == nullptr || spellInfo->World != MW_WORLD_MIDGARD)
         return false;
     return IsCompanionPetSpell(spellInfo);
 }
@@ -2208,7 +2208,7 @@ bool ROWOWMod::IsSoldForZeny(uint32 itemTemplateID) const
     // (RO_ITEM_COMPANION_PET_SELL_PRICE_IN_ZENY, Nathan 2026-11-27), so they sell where RO items do
     if (IsROItemTemplate(itemTemplateID) == true)
         return true;
-    if (itemTemplateID < ROWOW_ITEM_TEMPLATE_ENTRY_START || itemTemplateID > ROWOW_ITEM_TEMPLATE_ENTRY_END)
+    if (MWWorlds::GetItemWorld(itemTemplateID) != MW_WORLD_MIDGARD)
         return false;
     return IsROCompanionPetCarrier(sObjectMgr->GetItemTemplate(itemTemplateID));
 }
@@ -2638,7 +2638,7 @@ void ROWOWMod::UpdateCarriedSet(Player* player, ROWOWIdentity& identity)
         for (ROWOWStowedItem takenItem : takenItems)
         {
             uint32 itemTemplateID = takenItem.StowedItem->GetEntry();
-            if (itemTemplateID < ROWOW_ITEM_TEMPLATE_ENTRY_START || itemTemplateID > ROWOW_ITEM_TEMPLATE_ENTRY_END)
+            if (MWWorlds::GetItemWorld(itemTemplateID) != MW_WORLD_MIDGARD)
             {
                 characterItems.push_back(takenItem);
                 continue;

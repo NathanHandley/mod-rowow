@@ -21,6 +21,7 @@
 #include "GossipDef.h"
 #include "Item.h"
 #include "Log.h"
+#include "MWWorlds.h"
 #include "Mail.h"
 #include "MailScript.h"
 #include "Map.h"
@@ -4331,8 +4332,38 @@ public:
     }
 };
 
+// The equivalence sweep (GM .mwworld sweep, MW-DEV stage 1c).  The pre-rewrite bands, kept only for the sweep: how the module told an RO item
+// template or spell by ID before the core knew worlds (ROWOW.h's converter bands)
+static bool IsInPreRewriteROItemBand(uint32 itemTemplateID)
+{
+    return itemTemplateID >= ROWOW_ITEM_TEMPLATE_ENTRY_START && itemTemplateID <= ROWOW_ITEM_TEMPLATE_ENTRY_END;
+}
+
+static bool IsInPreRewriteROSpellBand(uint32 spellID)
+{
+    return spellID >= ROWOW_SPELL_ID_RO_START && spellID <= ROWOW_SPELL_ID_RO_END;
+}
+
+static void RegisterROWOWWorldSweepChecks()
+{
+    MWWorlds::SweepCheck itemCheck;
+    itemCheck.Name = "mod-rowow ROWOW_ITEM_TEMPLATE_ENTRY_START-END";
+    itemCheck.Kind = MW_WORLD_ID_KIND_ITEM_TEMPLATE;
+    itemCheck.World = MW_WORLD_MIDGARD;
+    itemCheck.OldTest = IsInPreRewriteROItemBand;
+    MWWorlds::RegisterSweepCheck(itemCheck);
+
+    MWWorlds::SweepCheck spellCheck;
+    spellCheck.Name = "mod-rowow ROWOW_SPELL_ID_RO_START-END";
+    spellCheck.Kind = MW_WORLD_ID_KIND_SPELL;
+    spellCheck.World = MW_WORLD_MIDGARD;
+    spellCheck.OldTest = IsInPreRewriteROSpellBand;
+    MWWorlds::RegisterSweepCheck(spellCheck);
+}
+
 void AddROWOWIdentityScripts()
 {
+    RegisterROWOWWorldSweepChecks();
     new ROWOW_IdentityMailScript();
     new ROWOW_IdentityPlayerScript();
     new ROWOW_IdentityServerScript();
