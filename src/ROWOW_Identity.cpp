@@ -2072,7 +2072,7 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
         else if (identity->LoginDeathTimer == 0)
         {
             identity->HP = player->GetHealth();
-            identity->SP = player->GetPower(POWER_MANA);
+            SyncIdentitySP(player, *identity);
         }
     }
 
@@ -2329,18 +2329,19 @@ void ROWOWMod::EnterROForm(Player* player)
     RefreshIdentitySkills(player, *identity);
     SendROFormClientSpellsAndActions(player, *identity);
 
-    // Zeny, the identity's level and maximums, and its HP and SP.  The form is the whole character: its pool (SP, still held in mana until
-    // power step P5 moves it to its own index) is its only power, so the character's own have maximum 0 in it (the core's form power mask).
-    // With Midgard Worldwalker the character's own abilities are open in the form, so its classes' powers stay with them (a Warrior's rage, a
-    // Bear Form's; its mana is the form's SP there)
+    // Zeny, the identity's level and maximums, and its HP and SP.  The form is the whole character: its pool, SP (its own power index,
+    // POWER_RO_SP), is its only power and the one shown, so the character's own have maximum 0 in it (the core's form power mask) and come back
+    // on leaving at the values saved above.  With Midgard Worldwalker the character's own abilities are open in the form, so its classes' powers
+    // stay with them, live, under the SP (a Warrior's rage, a Bard's mana: not set here, not saved and put back)
     player->SetMoney(identity->Zeny);
-    player->SetFormPowerMask(GetROFormPowerMask(player, isWorldwalkerOpen), POWER_MANA);
-    player->setPowerType(POWER_MANA);
+    player->SetFormPowerMask(GetROFormPowerMask(player, isWorldwalkerOpen), POWER_RO_SP);
+    player->setPowerType(POWER_RO_SP);
     RefreshROFormValues(player, *identity);
     if (player->IsAlive() == true)
     {
+        // The SP it left with (a new identity's full).  It is the identity's own, kept between trips (MWDevNotes TODO T50)
         player->SetHealth(identity->HP == 0 ? player->GetMaxHealth() : std::min(identity->HP, player->GetMaxHealth()));
-        player->SetPower(POWER_MANA, (isNewIdentity == true || identity->SP > player->GetMaxPower(POWER_MANA)) ? player->GetMaxPower(POWER_MANA) : identity->SP);
+        player->SetPower(POWER_RO_SP, (isNewIdentity == true || identity->SP > player->GetMaxPower(POWER_RO_SP)) ? player->GetMaxPower(POWER_RO_SP) : identity->SP);
 
         // An identity saved dead (0 HP) logs in dead where it lay, as rAthena keeps its 0 HP: once in the world (UpdateLoginDeath)
         if (isNewIdentity == false && identity->HP == 0)
@@ -2379,9 +2380,14 @@ void ROWOWMod::CompleteROFormChange(Player* player)
         {
             // Leave the character's things behind: its pets and totems, its buffs, mount and shapeshift, and the passive auras of its
             // hidden spells and talents (no stat, regen or proc of the character's acts on the form).  Taking off an aura that raised
-            // max health also takes that much health, so the form's HP and SP are put back after
+            // max health also takes that much health, so the form's HP and SP are put back after.  So are the character's own powers that are
+            // live in the form (Midgard Worldwalker): taking off a Warrior's stance would empty its rage (the stock stance change)
             uint32 formHealth = player->GetHealth();
-            uint32 formSP = player->GetPower(POWER_MANA);
+            uint32 formSP = player->GetPower(POWER_RO_SP);
+            uint32 livePowerMask = player->GetFormPowerMask();
+            uint32 livePowers[MAX_STOCK_POWERS] = { };
+            for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
+                livePowers[powerIndex] = player->GetPower(Powers(powerIndex));
             StowCharacterPet(player, *identity);
             player->UnsummonAllTotems();
             // (An identity's look is client hidden, which this leaves on; its sprite's head and headgear are kept too: RefreshROFormLook below
@@ -2396,15 +2402,17 @@ void ROWOWMod::CompleteROFormChange(Player* player)
                 player->RemoveAurasDueToSpell(spellID);
                 identity->SuspendedPassiveSpellIDs.push_back(spellID);
             }
-            // Taking off a stance or form puts the class's own power back (Player::InitDataForForm: a Warrior's Battle Stance gave rage,
-            // which the Basic Info window and the unit frame showed as SP), so the form's SP is the power again
-            player->setPowerType(POWER_MANA);
+            // Taking off a stance or form puts the class's own power back (Player::InitDataForForm), so the form's SP is the power shown again
+            player->setPowerType(POWER_RO_SP);
             // ... and taking off a Druid form puts the weapon's attack speed back, so the RO identity's attack delay is set again
             player->SetAttackTime(BASE_ATTACK, uint32(identity->Status.AttackDelay));
             if (player->IsAlive() == true)
             {
                 player->SetHealth(std::min(formHealth, player->GetMaxHealth()));
-                player->SetPower(POWER_MANA, std::min(formSP, player->GetMaxPower(POWER_MANA)));
+                player->SetPower(POWER_RO_SP, std::min(formSP, player->GetMaxPower(POWER_RO_SP)));
+                for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
+                    if ((livePowerMask & (1u << powerIndex)) != 0)
+                        player->SetPower(Powers(powerIndex), std::min(livePowers[powerIndex], player->GetMaxPower(Powers(powerIndex))));
             }
 
             // A new identity gets its general bags, then the start items in the bags and worn in their RO equipment positions, and is saved
@@ -3164,7 +3172,7 @@ void ROWOWMod::RefreshROFormValues(Player* player, ROWOWIdentity& identity)
     CalculateIdentityStatus(player, identity);
     PCRefreshItemSkills(player, identity);
     player->UpdateMaxHealth();
-    player->UpdateMaxPower(POWER_MANA);
+    player->UpdateMaxPower(POWER_RO_SP);
     player->UpdateManaRegen(); // None of Warcraft's (the client's own guess of it included)
     player->SetAttackTime(BASE_ATTACK, uint32(identity.Status.AttackDelay));
 }
@@ -3218,6 +3226,10 @@ void ROWOWMod::LeaveROForm(Player* player)
     if (identity->IsInForm == false)
         return;
 
+    // With Midgard Worldwalker the character's own powers were live in the form: they leave with the values they have now, not the ones they
+    // came in with (the form power mask is still the form's here)
+    KeepLiveWoWPowers(player, *identity);
+
     // The form's values to keep, and its statuses (leaving the RO world is RO's logout, also to its party, and its pet stays behind).  The arrival
     // invincibility is the form's
     LeaveStatusChanges(player, *identity);
@@ -3236,10 +3248,8 @@ void ROWOWMod::LeaveROForm(Player* player)
             player->RemoveItemFromBuyBackSlot(slot, true);
     }
     if (player->IsAlive() == true)
-    {
         identity->HP = player->GetHealth();
-        identity->SP = player->GetPower(POWER_MANA);
-    }
+    SyncIdentitySP(player, *identity); // Before the form power mask comes off and the SP maximum with it
     player->InterruptNonMeleeSpells(false);
     identity->IsInForm = false;
     UpdateCarriedSet(player, *identity); // The character's own carried set back on it, the form's put away
@@ -3296,11 +3306,34 @@ void ROWOWMod::SendROFormStateToClient(Player* player) const
 
 uint32 ROWOWMod::GetROFormPowerMask(Player const* player, bool isWorldwalkerOpen) const
 {
-    // The form's pool is its only power, unless the character's own abilities are open in the form: then its classes' powers too
-    uint32 formPowerMask = 1u << POWER_MANA;
+    // The form's pool, SP, is its only power, unless the character's own abilities are open in the form: then its classes' powers too (live:
+    // KeepLiveWoWPowers)
+    uint32 formPowerMask = 1u << POWER_RO_SP;
     if (isWorldwalkerOpen == true)
         formPowerMask |= player->GetClassSetPowerMask();
     return formPowerMask;
+}
+
+Powers ROWOWMod::SPPower(Unit const* unit)
+{
+    return unit != nullptr && unit->IsPlayer() == true ? POWER_RO_SP : POWER_MANA;
+}
+
+void ROWOWMod::SyncIdentitySP(Player* player, ROWOWIdentity& identity) const
+{
+    if (identity.IsInForm == false || player->IsAlive() == false || identity.LoginDeathTimer != 0 || player->GetMaxPower(POWER_RO_SP) == 0)
+        return;
+    identity.SP = player->GetPower(POWER_RO_SP);
+}
+
+void ROWOWMod::KeepLiveWoWPowers(Player* player, ROWOWIdentity& identity) const
+{
+    if (identity.IsInForm == false)
+        return;
+    uint32 formPowerMask = player->GetFormPowerMask();
+    for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
+        if ((formPowerMask & (1u << powerIndex)) != 0)
+            identity.WoWPowers[powerIndex] = player->GetPower(Powers(powerIndex));
 }
 
 void ROWOWMod::OpenWorldwalker(Player* player)
@@ -3312,12 +3345,15 @@ void ROWOWMod::OpenWorldwalker(Player* player)
     if (identity->IsInForm == false || state->IsWorldwalkerOpen == true)
         return;
     state->IsWorldwalkerOpen = true;
-    player->SetFormPowerMask(GetROFormPowerMask(player, true), POWER_MANA); // Its own abilities' powers with them (EnterROForm)
+    uint32 formHealth = player->GetHealth();
+    uint32 formSP = player->GetPower(POWER_RO_SP);
+    // Its own abilities' powers with them (EnterROForm), live from now: the ones that open come back at the values the character came in with
+    // (they were 0 in the form), after the passives below have put their maximums back
+    uint32 openedPowerMask = GetROFormPowerMask(player, true) & ~player->GetFormPowerMask();
+    player->SetFormPowerMask(GetROFormPowerMask(player, true), POWER_RO_SP);
     for (uint32 spellID : identity->HiddenSpellIDs)
         SendQuietSpellChange(player, spellID, true);
     identity->HiddenSpellIDs.clear();
-    uint32 formHealth = player->GetHealth();
-    uint32 formSP = player->GetPower(POWER_MANA);
     for (uint32 spellID : identity->SuspendedPassiveSpellIDs)
     {
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellID);
@@ -3330,7 +3366,10 @@ void ROWOWMod::OpenWorldwalker(Player* player)
     if (player->IsAlive() == true)
     {
         player->SetHealth(std::min(formHealth, player->GetMaxHealth()));
-        player->SetPower(POWER_MANA, std::min(formSP, player->GetMaxPower(POWER_MANA)));
+        player->SetPower(POWER_RO_SP, std::min(formSP, player->GetMaxPower(POWER_RO_SP)));
+        for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
+            if ((openedPowerMask & (1u << powerIndex)) != 0)
+                player->SetPower(Powers(powerIndex), std::min(identity->WoWPowers[powerIndex], player->GetMaxPower(Powers(powerIndex))));
     }
     ChatHandler(player->GetSession()).SendSysMessage("Midgard Worldwalker: your own abilities are open to you in Midgard.");
 }
@@ -3412,7 +3451,7 @@ void ROWOWMod::PCSetRestartValue(Player* player)
         player->KillPlayer();
     player->ResurrectPlayer(1.0f);
     player->SetHealth(std::min(1 + restartHP, player->GetMaxHealth()));
-    player->SetPower(POWER_MANA, std::min(sp, player->GetMaxPower(POWER_MANA)));
+    player->SetPower(POWER_RO_SP, std::min(sp, player->GetMaxPower(POWER_RO_SP)));
     SendStatusChangesToClient(player); // The statuses that stay through death show again
 }
 

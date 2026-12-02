@@ -1384,7 +1384,7 @@ bool ROWOWMod::PCCheckBaseLevelUp(Player* player)
     if (player->IsAlive() == true)
     {
         player->SetHealth(player->GetMaxHealth());
-        player->SetPower(POWER_MANA, player->GetMaxPower(POWER_MANA));
+        player->SetPower(POWER_RO_SP, player->GetMaxPower(POWER_RO_SP));
     }
     PCLevelUpAngel(player);
     CastLevelUpEffect(player, ROWOW_SPELL_BASE_LEVEL_UP);
@@ -1674,7 +1674,7 @@ void ROWOWMod::UpdateNaturalRegen(Player* player, uint32 diff)
     // Only skill-based regen is disabled at max HP/SP
     if ((flag & ROWOW_RGN_SHP) != 0 && player->GetHealth() >= player->GetMaxHealth())
         flag &= ~ROWOW_RGN_SHP;
-    if ((flag & ROWOW_RGN_SSP) != 0 && player->GetPower(POWER_MANA) >= player->GetMaxPower(POWER_MANA))
+    if ((flag & ROWOW_RGN_SSP) != 0 && player->GetPower(POWER_RO_SP) >= player->GetMaxPower(POWER_RO_SP))
         flag &= ~ROWOW_RGN_SSP;
     if (ROWOWStatusChange const* sc = GetStatusChange(static_cast<Unit const*>(player)); sc != nullptr &&
         (sc->Option & (ROWOW_OPTION_HIDE | ROWOW_OPTION_CLOAK | ROWOW_OPTION_CHASEWALK)) != 0)
@@ -1786,8 +1786,8 @@ void ROWOWMod::UpdateNaturalRegen(Player* player, uint32 diff)
         if (identity->RegenSPTimer >= uint32(BattleConfig.NaturalHealSPInterval / (status.RegenRateSP / 100. * multi)))
         {
             identity->RegenSPTimer = 0;
-            if (player->GetPower(POWER_MANA) < player->GetMaxPower(POWER_MANA))
-                player->ModifyPower(POWER_MANA, status.RegenSP);
+            if (player->GetPower(POWER_RO_SP) < player->GetMaxPower(POWER_RO_SP))
+                player->ModifyPower(POWER_RO_SP, status.RegenSP);
         }
     }
 
@@ -1797,12 +1797,12 @@ void ROWOWMod::UpdateNaturalRegen(Player* player, uint32 diff)
     // (Nathan 2026-11-17: a Bash at 7 SP on the bar spent the 8 the server had, emptying the bar)
     if (identity->IsFiveSecondRuleSPRegen == true && (flag & ROWOW_RGN_SP) != 0 && identity->SinceSPUseTime >= 5000)
     {
-        identity->MergedSPRegenRemainder += float(player->GetMaxPower(POWER_MANA)) * 0.005f * float(diff) / 1000.f;
+        identity->MergedSPRegenRemainder += float(player->GetMaxPower(POWER_RO_SP)) * 0.005f * float(diff) / 1000.f;
         int32 amount = int32(identity->MergedSPRegenRemainder);
         identity->MergedSPRegenRemainder -= float(amount);
-        if (amount > 0 && player->GetPower(POWER_MANA) < player->GetMaxPower(POWER_MANA))
-            player->ModifyPower(POWER_MANA, amount);
-        if (player->GetPower(POWER_MANA) >= player->GetMaxPower(POWER_MANA))
+        if (amount > 0 && player->GetPower(POWER_RO_SP) < player->GetMaxPower(POWER_RO_SP))
+            player->ModifyPower(POWER_RO_SP, amount);
+        if (player->GetPower(POWER_RO_SP) >= player->GetMaxPower(POWER_RO_SP))
             identity->MergedSPRegenRemainder = 0.f;
     }
     else
@@ -1811,7 +1811,7 @@ void ROWOWMod::UpdateNaturalRegen(Player* player, uint32 diff)
 
     // Kept in step, for the SP a respawn keeps (death empties the power)
     identity->HP = player->GetHealth();
-    identity->SP = player->GetPower(POWER_MANA);
+    SyncIdentitySP(player, *identity);
 }
 
 void ROWOWMod::UpdateSkillSPCosts(Player* player, uint32 diff)
@@ -1885,8 +1885,9 @@ void ROWOWMod::MarkSPUse(Unit* unit)
 void ROWOWMod::ClearClientManaRegen(Player* player)
 {
     // The client fills the mana bar between the server's updates by the power regen fields (UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER and the
-    // interrupted one, mana's per second).  The form's are 0, so the bar shows the server's SP and nothing else: Player::UpdateManaRegen
-    // zeroes them for the form, and this keeps them so (a 2026-11-17 build set the flat one to the five second rule SP regen's rate)
+    // interrupted one, mana's per second).  The form's are 0: Player::UpdateManaRegen zeroes them for the form, and this keeps them so (a
+    // 2026-11-17 build set the flat one to the five second rule SP regen's rate).  Since power step P5 the SP is its own power, which the client
+    // never predicts; this still matters with Midgard Worldwalker, whose mana (the character's own) the form's stopped core regen doesn't fill
     if (player->GetFloatValue(UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER + AsUnderlyingType(POWER_MANA)) != 0.f)
         player->SetStatFloatValue(UNIT_FIELD_POWER_REGEN_FLAT_MODIFIER + AsUnderlyingType(POWER_MANA), 0.f);
     if (player->GetFloatValue(UNIT_FIELD_POWER_REGEN_INTERRUPTED_FLAT_MODIFIER + AsUnderlyingType(POWER_MANA)) != 0.f)
@@ -1913,11 +1914,9 @@ void ROWOWMod::UpdateRestingRestoration(Player* player, uint32 diff)
     UpdateRestingRestorationPart(player, diff, (flag & ROWOW_RGN_HP) != 0, identity->Status.RegenRateHP, identity->RestingHPTimer, RestingRestorationHPSpellID, false);
     UpdateRestingRestorationPart(player, diff, (flag & ROWOW_RGN_SP) != 0, identity->Status.RegenRateSP, identity->RestingSPTimer, RestingRestorationSPSpellID, true);
     identity->HP = player->GetHealth();
-    // The SP is kept in step only in the form, where the player's mana is the identity's SP.  Out of it the mana is the character's own, which
-    // was written over the identity's SP every update (an identity came back with full SP, or since power step P4 with none for a character with no
-    // mana: the core gives it no mana maximum).  The health still is (power step P4 changes nothing there)
-    if (identity->IsInForm == true)
-        identity->SP = player->GetPower(POWER_MANA);
+    // The SP is kept in step only in the form and alive, with its maximum known (SyncIdentitySP): dead, the SP shown is emptied, and a 0
+    // maximum (stats not ready, a mask change) would have written 0 over the identity's SP.  The health still is, in and out of the form
+    SyncIdentitySP(player, *identity);
 }
 
 void ROWOWMod::UpdateRestingRestorationPart(Player* player, uint32 diff, bool isResting, int32 rate, uint32& timer, uint32 spellID, bool isSP)
@@ -1949,8 +1948,8 @@ void ROWOWMod::UpdateRestingRestorationPart(Player* player, uint32 diff, bool is
         timer -= RestingTickInterval;
         if (isSP == false && player->GetHealth() < player->GetMaxHealth())
             player->ModifyHealth(int32(std::max<uint32>(1, player->GetMaxHealth() / 10)));
-        else if (isSP == true && player->GetPower(POWER_MANA) < player->GetMaxPower(POWER_MANA))
-            player->ModifyPower(POWER_MANA, int32(std::max<uint32>(1, player->GetMaxPower(POWER_MANA) / 10)));
+        else if (isSP == true && player->GetPower(POWER_RO_SP) < player->GetMaxPower(POWER_RO_SP))
+            player->ModifyPower(POWER_RO_SP, int32(std::max<uint32>(1, player->GetMaxPower(POWER_RO_SP) / 10)));
     }
 }
 

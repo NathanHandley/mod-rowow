@@ -311,8 +311,8 @@ void ROWOWMod::LoadItemScriptData()
     registerParameter("Zeny", [](Player* player, ROWOWIdentity&) { return int64(player->GetMoney()); });
     registerParameter("Hp", [](Player* player, ROWOWIdentity&) { return int64(player->GetHealth()); });
     registerParameter("MaxHp", [](Player* player, ROWOWIdentity&) { return int64(player->GetMaxHealth()); });
-    registerParameter("Sp", [](Player* player, ROWOWIdentity&) { return int64(player->GetPower(POWER_MANA)); });
-    registerParameter("MaxSp", [](Player* player, ROWOWIdentity&) { return int64(player->GetMaxPower(POWER_MANA)); });
+    registerParameter("Sp", [](Player* player, ROWOWIdentity&) { return int64(player->GetPower(POWER_RO_SP)); });
+    registerParameter("MaxSp", [](Player* player, ROWOWIdentity&) { return int64(player->GetMaxPower(POWER_RO_SP)); });
     registerParameter("StatusPoint", [](Player*, ROWOWIdentity& identity) { return int64(identity.StatusPoints); });
     registerParameter("SkillPoint", [](Player*, ROWOWIdentity& identity) { return int64(identity.SkillPoints); });
 
@@ -1399,7 +1399,7 @@ void ROWOWMod::PCPercentHeal(Player* player, int32 hp, int32 sp)
         return std::max<int64>(1, amount);
     };
     int64 hpAmount = getPercentAmount(player->GetMaxHealth(), hp);
-    int64 spAmount = getPercentAmount(player->GetMaxPower(POWER_MANA), sp);
+    int64 spAmount = getPercentAmount(player->GetMaxPower(POWER_RO_SP), sp);
     StatusHeal(player, hp >= 0 ? hpAmount : 0, sp >= 0 ? spAmount : 0);
     if (hp < 0)
     {
@@ -1407,7 +1407,7 @@ void ROWOWMod::PCPercentHeal(Player* player, int32 hp, int32 sp)
         player->SetHealth(uint32(std::max<int64>(hp == -100 ? 0 : 1, newHealth)));
     }
     if (sp < 0)
-        player->SetPower(POWER_MANA, uint32(std::max<int64>(0, int64(player->GetPower(POWER_MANA)) - spAmount)));
+        player->SetPower(POWER_RO_SP, uint32(std::max<int64>(0, int64(player->GetPower(POWER_RO_SP)) - spAmount)));
 }
 
 void ROWOWMod::StatusHeal(Player* player, int64 hp, int64 sp)
@@ -1425,7 +1425,7 @@ void ROWOWMod::StatusHeal(Player* player, int64 hp, int64 sp)
         }
     }
     if (sp > 0)
-        player->SetPower(POWER_MANA, uint32(std::min<int64>(int64(player->GetPower(POWER_MANA)) + sp, int64(player->GetMaxPower(POWER_MANA)))));
+        player->SetPower(POWER_RO_SP, uint32(std::min<int64>(int64(player->GetPower(POWER_RO_SP)) + sp, int64(player->GetMaxPower(POWER_RO_SP)))));
 }
 
 bool ROWOWMod::PCGetItemGroup(Player* player, std::string const& groupName)

@@ -657,7 +657,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
     engine->SetParameterSetter("Sp", [](ROWOWScriptContext& context, ROWOWScriptValue const& value)
     {
         if (Player* player = GetAttachedPlayer(context, "set Sp"))
-            player->SetPower(POWER_MANA, uint32(std::clamp<int64>(value.GetNumber(), 0, player->GetMaxPower(POWER_MANA))));
+            player->SetPower(POWER_RO_SP, uint32(std::clamp<int64>(value.GetNumber(), 0, player->GetMaxPower(POWER_RO_SP))));
     });
     // No weight rules (plan section 8): nothing weighs anything and everything fits (rAthena's base 2000.0 as the most)
     engine->RegisterParameter("Weight", [](ROWOWScriptContext&, std::vector<ROWOWScriptValue> const&) { return ROWOWScriptValue::FromNumber(0); });

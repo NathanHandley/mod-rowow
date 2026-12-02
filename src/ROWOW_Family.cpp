@@ -754,11 +754,11 @@ namespace
             int32 rate = std::abs(ROWOWSkill::GetLevelValue(isHP == true ? skill->HPRateCost : skill->SPRateCost, skillLevel));
             if (rate == 0)
                 return;
-            uint32 current = isHP == true ? src->GetHealth() : src->GetPower(POWER_MANA);
-            uint32 maximum = isHP == true ? src->GetMaxHealth() : src->GetMaxPower(POWER_MANA);
+            uint32 current = isHP == true ? src->GetHealth() : src->GetPower(ROWOWMod::SPPower(src));
+            uint32 maximum = isHP == true ? src->GetMaxHealth() : src->GetMaxPower(ROWOWMod::SPPower(src));
             if (current <= maximum / uint32(rate))
                 return;
-            int64 gain = int64(isHP == true ? target->GetMaxHealth() : target->GetMaxPower(POWER_MANA)) * rate / 100; // The earned is the same % of the target HP than it costed the caster. [Skotlex]
+            int64 gain = int64(isHP == true ? target->GetMaxHealth() : target->GetMaxPower(ROWOWMod::SPPower(target))) * rate / 100; // The earned is the same % of the target HP than it costed the caster. [Skotlex]
             ROWOW->StatusHeal(target, isHP == true ? gain : 0, isHP == true ? 0 : gain, 0, src, ROWOW->GetSkillSpellID(SkillID, skillLevel));
             ROWOW->ClifSkillNoDamage(src, target, SkillID, skillLevel);
         }

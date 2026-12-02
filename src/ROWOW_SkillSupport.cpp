@@ -940,7 +940,7 @@ int64 ROWOWMod::StatusPercentChange(Unit* src, Unit* target, int8 hpRate, int8 s
     // status_percent_change: HP and SP by a rate of what the target has (positive) or of its maximum (negative, -100 all of it), at least 1;
     // flag 0 heals them, 1 takes them (it can kill), 2 takes them but leaves 1 HP.  Damage with no attacker (or the target's own) is passive
     uint32 hp = 0, sp = 0;
-    uint32 curSP = target->GetPower(POWER_MANA), maxSP = target->GetMaxPower(POWER_MANA);
+    uint32 curSP = target->GetPower(SPPower(target)), maxSP = target->GetMaxPower(SPPower(target));
     if (hpRate > 99)
         hp = target->GetHealth();
     else if (hpRate > 0)
@@ -980,8 +980,8 @@ int64 ROWOWMod::StatusPercentChange(Unit* src, Unit* target, int8 hpRate, int8 s
 void ROWOWMod::StatusSetSP(Unit* bl, uint32 sp)
 {
     // status_set_sp: the SP set outright, never past the maximum
-    if (bl->GetMaxPower(POWER_MANA) > 0)
-        bl->SetPower(POWER_MANA, std::min(sp, bl->GetMaxPower(POWER_MANA)));
+    if (bl->GetMaxPower(SPPower(bl)) > 0)
+        bl->SetPower(SPPower(bl), std::min(sp, bl->GetMaxPower(SPPower(bl))));
 }
 
 void ROWOWMod::StatusKill(Unit* bl)
@@ -1175,7 +1175,7 @@ bool ROWOWMod::StatusRevive(Unit* bl, uint8 perHP, uint8 perSP)
     if (sd == nullptr || sd->IsAlive() == true || IsInROForm(sd) == false)
         return false;
     uint32 maxHP = sd->GetMaxHealth();
-    uint32 maxSP = sd->GetMaxPower(POWER_MANA);
+    uint32 maxSP = sd->GetMaxPower(POWER_RO_SP);
     uint32 sp = std::min(GetIdentity(sd)->SP, maxSP); // RO keeps the SP through death (WoW's death empties the power; the identity kept it)
     uint32 hp = uint32(uint64(maxHP) * perHP / 100);
     uint32 addSP = uint32(uint64(maxSP) * perSP / 100);
@@ -1186,7 +1186,7 @@ bool ROWOWMod::StatusRevive(Unit* bl, uint8 perHP, uint8 perSP)
         sd->KillPlayer();
     sd->ResurrectPlayer(1.0f);
     sd->SetHealth(std::max<uint32>(1, std::min(hp, maxHP)));
-    sd->SetPower(POWER_MANA, sp + addSP);
+    sd->SetPower(POWER_RO_SP, sp + addSP);
     PCSetInvincibleTimer(sd);
     SendStatusChangesToClient(sd); // The statuses that stay through death show again
     return true;
@@ -1252,7 +1252,7 @@ int32 ROWOWMod::SkillCheckPCPartner(Player* sd, uint16 skillID, uint16& skillLev
             dir = (UnitGetDir(sd) + dir) % ROWOW_RO_DIRECTION_COUNT; // This adjusts dir to account for the direction the sd is facing.
             ROWOWJob const* job = GetJob(GetIdentity(tsd)->JobID);
             bool isAcolyte = job != nullptr && (job->NormalJobID == ROWOW_JOB_ACOLYTE || job->JobID == ROWOW_JOB_ACOLYTE_HIGH || job->FirstJobID == ROWOW_JOB_ACOLYTE);
-            if (isAcolyte == true && (dir == 2 || dir == 6) && sd->GetPower(POWER_MANA) >= 10) // Must be standing to the left/right of Priest.
+            if (isAcolyte == true && (dir == 2 || dir == 6) && sd->GetPower(POWER_RO_SP) >= 10) // Must be standing to the left/right of Priest.
                 ud->PartnerGUIDs.push_back(tsd->GetGUID());
             return 1;
         }

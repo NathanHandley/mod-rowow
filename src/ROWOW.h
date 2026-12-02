@@ -2777,6 +2777,16 @@ public:
     // Midgard Worldwalker's effect: in the RO form the character's own (Azeroth and Norrath) spells stay known, their passives stay on and they may be cast
     bool IsWorldwalkerOpen(Player const* player) const;
     uint32 GetROFormPowerMask(Player const* player, bool isWorldwalkerOpen) const; // The core's form power mask for the RO form (Player::SetFormPowerMask)
+    // The power a unit's RO SP is in: a player's is its own power index (POWER_RO_SP, MergedWorlds power step P5), a monster's, homunculus's,
+    // mercenary's or follower's is its mana.  Any thread that may read the unit
+    static Powers SPPower(Unit const* unit);
+    // The identity's SP kept in step with the form's live SP (the store a relog, leaving and a respawn come back to), only while that's real:
+    // in the form, alive, the SP maximum known (above 0) and not about to die again after its login.  Anything else (the maxima not ready yet,
+    // dead: death empties the power) would write 0 over the saved SP.  The player's map thread
+    void SyncIdentitySP(Player* player, ROWOWIdentity& identity) const;
+    // Midgard Worldwalker: a stock power in the RO form's power mask is the character's own and live in the form (not saved and put back).  Its
+    // value at this moment goes into the values put back on leaving and saved with the character row (WoWPowers).  The player's map thread
+    void KeepLiveWoWPowers(Player* player, ROWOWIdentity& identity) const;
     void OpenWorldwalker(Player* player); // For a character already in the form (it just earned the achievement): its hidden spells and passives back
     void InitNewIdentity(ROWOWIdentity& identity) const; // A level 1 Novice (rAthena's new character), saving at the start point
     void GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity); // Its general bags, then its start items, worn where they go
@@ -2840,7 +2850,7 @@ public:
     void UpdateDruidShiftCost(Player* player);
     void UpdateFreeCastAttack(Player* player); // Free Cast's swings while casting
     void UpdateRestingRestoration(Player* player, uint32 diff); // MergedWorlds' Basic Skill 8 sitting regen, in place of RO's doubled sitting regen
-    void ClearClientManaRegen(Player* player); // The form's mana bar shows the server's SP only: no regen rate for the client to fill it by
+    void ClearClientManaRegen(Player* player); // No mana regen rate for the client to fill the mana bar by in the form (its core regen is stopped)
     void UpdateSkillSPCosts(Player* player, uint32 diff); // ROWOWSPCOST: the skills' SP costs now, for the client to grey out what the SP can't pay
     void MarkSPUse(Unit* unit); // A player's skill spent its SP: the five second rule starts over
     void UpdateRestingRestorationPart(Player* player, uint32 diff, bool isResting, int32 rate, uint32& timer, uint32 spellID, bool isSP);

@@ -1564,9 +1564,9 @@ ROWOWSkillCondition ROWOWMod::SkillGetRequirement(Player* sd, uint16 skillID, ui
         req.SP /= 2;
     int32 spRate = skill->SPRateCost[levelIndex];
     if (spRate > 0)
-        req.SP += int32(sd->GetPower(POWER_MANA)) * spRate / 100;
+        req.SP += int32(sd->GetPower(POWER_RO_SP)) * spRate / 100;
     else
-        req.SP += int32(sd->GetMaxPower(POWER_MANA)) * (-spRate) / 100;
+        req.SP += int32(sd->GetMaxPower(POWER_RO_SP)) * (-spRate) / 100;
     if (status->Bonus.UseSPRate != 100)
         req.SP = req.SP * status->Bonus.UseSPRate / 100;
     int32 spSkillRateBonus = 100 - GetDeferredBonus2(sd, "bSkillUseSPrate", skillID);
@@ -1833,7 +1833,7 @@ bool ROWOWMod::SkillCheckConditionCastBegin(Player* sd, uint16 skillID, uint16 s
             }
             break;
         case ROWOW_SKILL_PF_HPCONVERSION:
-            if (sd->GetPower(POWER_MANA) >= sd->GetMaxPower(POWER_MANA))
+            if (sd->GetPower(POWER_RO_SP) >= sd->GetMaxPower(POWER_RO_SP))
                 return false; // Unusable when at full SP.
             break;
         case ROWOW_SKILL_MO_CALLSPIRITS:
@@ -2082,7 +2082,7 @@ bool ROWOWMod::SkillCheckConditionCastBegin(Player* sd, uint16 skillID, uint16 s
                 break;
             if (require.SP > 0)
             {
-                if (int32(sd->GetPower(POWER_MANA)) < require.SP)
+                if (int32(sd->GetPower(POWER_RO_SP)) < require.SP)
                     ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_SP_INSUFFICIENT);
                 else
                 {
@@ -2194,7 +2194,7 @@ bool ROWOWMod::SkillCheckConditionCastBegin(Player* sd, uint16 skillID, uint16 s
         ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_THIS_WEAPON);
         return false;
     }
-    if (require.SP > 0 && int32(sd->GetPower(POWER_MANA)) < require.SP)
+    if (require.SP > 0 && int32(sd->GetPower(POWER_RO_SP)) < require.SP)
     {
         ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_SP_INSUFFICIENT);
         return false;
@@ -2309,7 +2309,7 @@ bool ROWOWMod::SkillCheckConditionCastEnd(Player* sd, uint16 skillID, uint16 ski
 void ROWOWMod::SkillConsumeRequirement(Player* sd, uint16 skillID, uint16 skillLevel, int16 type)
 {
     // skill_consume_requirement: type&1 the HP, SP, spheres and zeny when the cast ends, type&2 the items once the skill went off.  SP is the
-    // form's mana, and zeny its money
+    // form's own power (POWER_RO_SP), and zeny its money
     ROWOWSkillCondition require = SkillGetRequirement(sd, skillID, skillLevel);
     if ((type & 1) != 0)
     {
@@ -2347,7 +2347,7 @@ void ROWOWMod::SkillConsumeRequirement(Player* sd, uint16 skillID, uint16 skillL
             sd->SetHealth(sd->GetHealth() > uint32(require.HP) ? sd->GetHealth() - uint32(require.HP) : 1);
         if (require.SP > 0)
         {
-            sd->SetPower(POWER_MANA, sd->GetPower(POWER_MANA) > uint32(require.SP) ? sd->GetPower(POWER_MANA) - uint32(require.SP) : 0);
+            sd->SetPower(POWER_RO_SP, sd->GetPower(POWER_RO_SP) > uint32(require.SP) ? sd->GetPower(POWER_RO_SP) - uint32(require.SP) : 0);
             MarkSPUse(sd); // The five second rule SP regen
         }
         if (require.SpiritBall > 0) // Skills that require spirit spheres to use
@@ -2359,7 +2359,7 @@ void ROWOWMod::SkillConsumeRequirement(Player* sd, uint16 skillID, uint16 skillL
     {
         if (skillID == ROWOW_SKILL_MC_IDENTIFY && require.SP > 0)
         {
-            sd->SetPower(POWER_MANA, sd->GetPower(POWER_MANA) > uint32(require.SP) ? sd->GetPower(POWER_MANA) - uint32(require.SP) : 0);
+            sd->SetPower(POWER_RO_SP, sd->GetPower(POWER_RO_SP) > uint32(require.SP) ? sd->GetPower(POWER_RO_SP) - uint32(require.SP) : 0);
             MarkSPUse(sd);
         }
         for (int32 i = 0; i < ROWOW_MAX_SKILL_ITEM_REQUIRE; ++i)
@@ -2828,10 +2828,10 @@ int64 ROWOWMod::SkillAttack(int32 attackType, Unit* src, Unit* dsrc, Unit* bl, u
                 dmg.Damage = BattleAttrFix(bl, bl, dmg.Damage, element, casterStatus->DefElement, casterStatus->ElementLevel, 0);
                 if (GetSCE(bl, ROWOW_SC_ENERGYCOAT) != nullptr)
                 {
-                    int32 per = 100 * int32(bl->GetPower(POWER_MANA)) / std::max<int32>(1, bl->GetMaxPower(POWER_MANA)) - 1; // 100% should be counted as the 80~99% interval
+                    int32 per = 100 * int32(bl->GetPower(SPPower(bl))) / std::max<int32>(1, bl->GetMaxPower(SPPower(bl))) - 1; // 100% should be counted as the 80~99% interval
                     per /= 20; // Uses 20% SP intervals.
                     // SP Cost: 1% + 0.5% per every 20% SP
-                    if (StatusCharge(bl, 0, (10 + 5 * per) * bl->GetMaxPower(POWER_MANA) / 1000) == false)
+                    if (StatusCharge(bl, 0, (10 + 5 * per) * bl->GetMaxPower(SPPower(bl)) / 1000) == false)
                         StatusChangeEnd(bl, ROWOW_SC_ENERGYCOAT);
                     // Reduction: 6% + 6% every 20%
                     dmg.Damage -= dmg.Damage * (6 * (1 + per)) / 100;
@@ -3682,10 +3682,10 @@ int64 ROWOWMod::StatusHeal(Unit* bl, int64 hp, int64 sp, int32 flag, Unit* src, 
     }
     else
         hp = 0;
-    if (sp > 0 && bl->GetMaxPower(POWER_MANA) > 0)
+    if (sp > 0 && bl->GetMaxPower(SPPower(bl)) > 0)
     {
-        sp = std::min<int64>(sp, int64(bl->GetMaxPower(POWER_MANA) - bl->GetPower(POWER_MANA)));
-        bl->SetPower(POWER_MANA, bl->GetPower(POWER_MANA) + uint32(sp));
+        sp = std::min<int64>(sp, int64(bl->GetMaxPower(SPPower(bl)) - bl->GetPower(SPPower(bl))));
+        bl->SetPower(SPPower(bl), bl->GetPower(SPPower(bl)) + uint32(sp));
     }
     else
         sp = 0;
@@ -3721,7 +3721,7 @@ int64 ROWOWMod::StatusHeal(Unit* bl, int64 hp, int64 sp, int32 flag, Unit* src, 
                 data << recoverySD->GetPackGUID();
                 data << (src != nullptr ? src : bl)->GetPackGUID();
                 data << uint32(spellID);
-                data << uint32(POWER_MANA);
+                data << uint32(SPPower(bl));
                 data << uint32(std::min<int64>(sp, std::numeric_limits<uint32>::max()));
                 recoverySD->SendDirectMessage(&data);
             }
@@ -3799,8 +3799,8 @@ void ROWOWMod::BattleDamage(Unit* src, Unit* target, int64 damage, int16 div, ui
             {
                 // Coma: the damage is logged as it was, but HP and SP are set to 1
                 dealt = target->GetHealth() > 1 ? target->GetHealth() - 1 : 0;
-                if (target->GetMaxPower(POWER_MANA) > 0)
-                    target->SetPower(POWER_MANA, 1);
+                if (target->GetMaxPower(SPPower(target)) > 0)
+                    target->SetPower(SPPower(target), 1);
             }
             if (dealt > 0)
                 Unit::DealDamage(src, target, dealt, nullptr, SPELL_DIRECT_DAMAGE, SPELL_SCHOOL_MASK_NORMAL, spellInfo, false);

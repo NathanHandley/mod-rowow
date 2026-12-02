@@ -716,6 +716,7 @@ public:
             return;
         if (identity->IsInForm == true)
         {
+            ROWOW->KeepLiveWoWPowers(player, *identity); // With Midgard Worldwalker its own powers are live in the form: saved as they are now
             values.Level = identity->WoWLevel;
             values.XP = identity->WoWXP;
             values.Money = identity->WoWMoney;
@@ -760,10 +761,30 @@ public:
 
     void OnPlayerAfterUpdateMaxPower(Player* player, Powers& power, float& value) override
     {
-        // SP is the form's mana
+        // The form's SP maximum (its own power index, which the form's power mask makes active: the core asks for it only then).  The mana is
+        // the character's own (with Midgard Worldwalker) or has no maximum in the form
         ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-        if (identity != nullptr && identity->IsInForm == true && power == POWER_MANA)
+        if (identity != nullptr && identity->IsInForm == true && power == POWER_RO_SP)
             value = float(identity->Status.MaxSP);
+    }
+
+    void OnPlayerResurrect(Player* player, float /*restore_percent*/, bool& /*applySickness*/) override
+    {
+        // RO keeps the SP through death (WoW's death empties the power shown, the SP in the form; the identity kept it, SyncIdentitySP), so any
+        // resurrection in the form stands up with it.  RO's own (PCSetRestartValue, StatusRevive) then set theirs from it
+        ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+        if (ROWOW->IsEnabled == false || identity == nullptr || identity->IsInForm == false)
+            return;
+        player->SetPower(POWER_RO_SP, std::min(identity->SP, player->GetMaxPower(POWER_RO_SP)));
+    }
+
+    void OnPlayerClassSetChanged(Player* player) override
+    {
+        // A class switch sent the client the whole spell book again (the core's live profile reload): World Return and Order are shown only
+        // in the RO world, and the travel spell never, so they're quietly taken off it again as after the login's (MWDevNotes TODO T28)
+        if (ROWOW->IsEnabled == false || player->IsInWorld() == false)
+            return;
+        ROWOW->SendWorldTravelSpellsToClient(player);
     }
 
     bool OnPlayerCanEquipItem(Player* player, uint8 /*slot*/, uint16& /*dest*/, Item* pItem, bool /*swap*/, bool not_loading) override
@@ -3020,7 +3041,7 @@ public:
         ROWOW->GetUnitCell(creature, x, y);
         BattlePrint(handler, fmt::format("direct {} {}: {} (mob {}) hp {}/{} cell {},{} mode {:#x} slaves {} state {} sc [{}], player hp {}/{} sp {} sc [{}]", ROWOW->GetSkill(skillID)->Name, skillLevel,
             creature->GetName(), ROWOW->GetROMobID(creature), creature->GetHealth(), creature->GetMaxHealth(), x, y, ROWOW->GetROStatus(creature) != nullptr ? ROWOW->GetROStatus(creature)->Mode : 0,
-            ROWOW->MobCountSlave(creature), uint32(ROWOW->GetMobData(creature)->SkillState), statuses(creature), player->GetHealth(), player->GetMaxHealth(), player->GetPower(POWER_MANA), statuses(player)));
+            ROWOW->MobCountSlave(creature), uint32(ROWOW->GetMobData(creature)->SkillState), statuses(creature), player->GetHealth(), player->GetMaxHealth(), player->GetPower(POWER_RO_SP), statuses(player)));
         return true;
     }
 
@@ -3081,7 +3102,7 @@ public:
         ROWOWStatus const& pc = *ROWOW->GetROStatus(player);
         ROWOWStatus const& mob = *ROWOW->GetROStatus(creature);
         BattlePrint(handler, fmt::format("pc_status maxhp={} maxsp={} hp={} sp={} def={} def2={} mdef={} mdef2={} flee={} flee2={} def_ele={} ele_lv={} race={} size={}", pc.MaxHP, pc.MaxSP,
-            player->GetHealth(), player->GetPower(POWER_MANA), pc.Def, pc.Def2, pc.MDef, pc.MDef2, pc.Flee, pc.Flee2, pc.DefElement, pc.ElementLevel, pc.Race, pc.Size));
+            player->GetHealth(), player->GetPower(POWER_RO_SP), pc.Def, pc.Def2, pc.MDef, pc.MDef2, pc.Flee, pc.Flee2, pc.DefElement, pc.ElementLevel, pc.Race, pc.Size));
         BattlePrint(handler, fmt::format("mob_status str={} agi={} vit={} int={} dex={} luk={} maxhp={} watk={} watk2={} batk={} matk_min={} matk_max={} hit={} lv={}", mob.Stats[0], mob.Stats[1],
             mob.Stats[2], mob.Stats[3], mob.Stats[4], mob.Stats[5], mob.MaxHP, mob.WeaponAttack, mob.WeaponRefineAttack, mob.BaseAttack, mob.MagicAttackMin, mob.MagicAttackMax, mob.Hit, mob.Level));
         BattlePrint(handler, fmt::format("skill id={} lv={} type={} ele={}", skillID, skillLevel, skill->AttackType, ROWOWSkill::GetLevelValue(skill->Element, uint16(skillLevel))));

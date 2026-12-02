@@ -1279,7 +1279,7 @@ bool ROWOWMod::FollowerSkillCheckCondition(Unit* bl, uint16 skillID, uint16 skil
     else
         hp += int64(status->MaxHP) * (-hpRate) / 100;
     if (spRate > 0)
-        sp += int64(bl->GetPower(POWER_MANA)) * spRate / 100;
+        sp += int64(bl->GetPower(SPPower(bl))) * spRate / 100;
     else
         sp += int64(status->MaxSP) * (-spRate) / 100;
     if ((type & 2) == 0)
@@ -1289,7 +1289,7 @@ bool ROWOWMod::FollowerSkillCheckCondition(Unit* bl, uint16 skillID, uint16 skil
             ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_HP_INSUFFICIENT);
             return false;
         }
-        if (sp > 0 && int64(bl->GetPower(POWER_MANA)) <= sp)
+        if (sp > 0 && int64(bl->GetPower(SPPower(bl))) <= sp)
         {
             ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_SP_INSUFFICIENT);
             return false;

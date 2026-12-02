@@ -1249,7 +1249,7 @@ void ROWOWMod::StatusCalcBL(Unit* unit, std::bitset<ROWOW_SCB_MAX> flag)
         else
             StatusCalcBLMain(player, identity->BaseStatus, GetStatusChange(unit), identity->Status);
         player->UpdateMaxHealth();
-        player->UpdateMaxPower(POWER_MANA);
+        player->UpdateMaxPower(POWER_RO_SP);
         player->SetAttackTime(BASE_ATTACK, uint32(identity->Status.AttackDelay));
         SendROStatusToClient(player);
     }

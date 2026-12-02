@@ -1188,7 +1188,7 @@ bool ROWOWMod::StatusChangeStartPostDelay(Unit* src, Unit* bl, int32 type, int32
             {
                 // Don't heal if already set.  Do not use percent_heal as this healing must override BERSERK's block.
                 StatusHeal(bl, battleStatus->MaxHP, 0, 1, bl, 0);
-                bl->SetPower(POWER_MANA, 0); // Damage all SP
+                bl->SetPower(SPPower(bl), 0); // Damage all SP
             }
             berserk->Val2 = int32(5 * battleStatus->MaxHP / 100);
             break;
@@ -1197,7 +1197,7 @@ bool ROWOWMod::StatusChangeStartPostDelay(Unit* src, Unit* bl, int32 type, int32
             bl->SetHealth(bl->GetMaxHealth()); // Recover Full HP
             break;
         case ROWOW_SC_MERC_SPUP:
-            bl->SetPower(POWER_MANA, bl->GetMaxPower(POWER_MANA)); // Recover Full SP
+            bl->SetPower(SPPower(bl), bl->GetMaxPower(SPPower(bl))); // Recover Full SP
             break;
         case ROWOW_SC_RUN:
             GetSkillUnitData(bl)->IsRunning = UnitRun(bl);
@@ -1750,7 +1750,7 @@ bool ROWOWMod::StatusChangeStartValues(Unit* src, Unit* bl, int32 type, int32& v
             break;
         case ROWOW_SC_COMA:
             // Coma. Sends a char to 1HP. If val2, do not zap sp
-            StatusZap(bl, bl->GetHealth() > 0 ? bl->GetHealth() - 1 : 0, val2 != 0 ? 0 : (bl->GetPower(POWER_MANA) > 0 ? bl->GetPower(POWER_MANA) - 1 : 0));
+            StatusZap(bl, bl->GetHealth() > 0 ? bl->GetHealth() - 1 : 0, val2 != 0 ? 0 : (bl->GetPower(SPPower(bl)) > 0 ? bl->GetPower(SPPower(bl)) - 1 : 0));
             return false;
         case ROWOW_SC_KAITE:
             val2 = 1 + val1 / 5; // Number of bounces: 1 + skill_lv/5
@@ -2255,7 +2255,7 @@ bool ROWOWMod::StatusChangeEnd(Unit* bl, int32 type, bool isTimer)
                 break;
             // "lose almost all their HP and SP" on natural expiration.
             bl->SetHealth(std::min<uint32>(10, bl->GetMaxHealth()));
-            bl->SetPower(POWER_MANA, std::min<uint32>(10, bl->GetMaxPower(POWER_MANA)));
+            bl->SetPower(SPPower(bl), std::min<uint32>(10, bl->GetMaxPower(SPPower(bl))));
             break;
         case ROWOW_SC_STOP:
             // NPC_STOP: the partner's ends with it
@@ -2598,13 +2598,13 @@ void ROWOWMod::StatusChangeTimer(Unit* bl, int32 type, uint64 tick)
             {
                 // Damage is every 10 seconds including 3%sp drain.
                 if (sce->Val3 == 1) // Target
-                    StatusZap(bl, 1, bl->GetMaxPower(POWER_MANA) * 3 / 100);
+                    StatusZap(bl, 1, bl->GetMaxPower(SPPower(bl)) * 3 / 100);
                 else
                 {
                     // Caster.  Assign here since status_get_sc_internval() contains the target interval.
                     interval = 1000;
-                    if (bl->GetPower(POWER_MANA) < bl->GetMaxPower(POWER_MANA))
-                        StatusHeal(bl, 0, bl->GetMaxPower(POWER_MANA) / 100, 1, bl, 0);
+                    if (bl->GetPower(SPPower(bl)) < bl->GetMaxPower(SPPower(bl)))
+                        StatusHeal(bl, 0, bl->GetMaxPower(SPPower(bl)) / 100, 1, bl, 0);
                 }
             }
             break;
@@ -2692,7 +2692,7 @@ void ROWOWMod::StatusChangeTimer(Unit* bl, int32 type, uint64 tick)
                 if (StatusCharge(bl, 0, sp) == false)
                     break;
                 // If no more SP left, the effect ends immediately
-                if (bl->GetPower(POWER_MANA) == 0)
+                if (bl->GetPower(SPPower(bl)) == 0)
                     break;
             }
             scTimerNext(1000 + tick);
@@ -3276,8 +3276,8 @@ void ROWOWMod::StatusZap(Unit* bl, uint32 hp, uint32 sp)
     // status_zap: HP and SP lost without an attacker and without a number shown (the damage of poison, bleeding, stone).  It can kill
     if (bl->IsAlive() == false)
         return;
-    if (sp > 0 && bl->GetMaxPower(POWER_MANA) > 0)
-        bl->SetPower(POWER_MANA, bl->GetPower(POWER_MANA) > sp ? bl->GetPower(POWER_MANA) - sp : 0);
+    if (sp > 0 && bl->GetMaxPower(SPPower(bl)) > 0)
+        bl->SetPower(SPPower(bl), bl->GetPower(SPPower(bl)) > sp ? bl->GetPower(SPPower(bl)) - sp : 0);
     if (hp == 0)
         return;
     // Passive damage (status_damage's flag&1): it ends no status that ends when hit, and stops no cast
@@ -3292,11 +3292,11 @@ bool ROWOWMod::StatusCharge(Unit* bl, int64 hp, int64 sp)
     // status_charge: pays HP and SP, false when there isn't enough (HP can't be paid down to 0)
     if (hp > 0 && int64(bl->GetHealth()) <= hp)
         return false;
-    if (sp > 0 && int64(bl->GetPower(POWER_MANA)) < sp)
+    if (sp > 0 && int64(bl->GetPower(SPPower(bl))) < sp)
         return false;
     if (hp > 0)
         bl->SetHealth(bl->GetHealth() - uint32(hp));
     if (sp > 0)
-        bl->SetPower(POWER_MANA, bl->GetPower(POWER_MANA) - uint32(sp));
+        bl->SetPower(SPPower(bl), bl->GetPower(SPPower(bl)) - uint32(sp));
     return true;
 }

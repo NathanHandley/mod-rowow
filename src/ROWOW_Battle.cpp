@@ -796,8 +796,8 @@ uint8 ROWOWMod::BattleWeaponAttack(Unit* src, Unit* target, ROWOWDamage& wdOut)
             // battle_damage's coma attack (status_damage flag 16): the swing leaves 1 HP and 1 SP
             if (target->GetHealth() > 1)
                 Unit::DealDamage(delayedSrc, target, target->GetHealth() - 1, nullptr, DIRECT_DAMAGE, SPELL_SCHOOL_MASK_NORMAL, nullptr, false);
-            if (target->GetMaxPower(POWER_MANA) > 0)
-                target->SetPower(POWER_MANA, 1);
+            if (target->GetMaxPower(SPPower(target)) > 0)
+                target->SetPower(SPPower(target), 1);
         }
         if (target->IsAlive() == true)
             SkillAdditionalEffect(delayedSrc, target, 0, 0, attackType, dmgLv, effectTick);
@@ -1360,7 +1360,7 @@ ROWOWDamage ROWOWMod::BattleCalcMagicAttack(Unit* src, Unit* target, uint16 skil
                 ad.Damage = int64(target->GetHealth()) * (skillLevel <= 5 ? 100 / (2 * (6 - skillLevel)) : 50) / 100;
                 break;
             case ROWOW_SKILL_PF_SOULBURN:
-                ad.Damage = int64(target->GetPower(POWER_MANA)) * 2;
+                ad.Damage = int64(target->GetPower(SPPower(target))) * 2;
                 break;
             case ROWOW_SKILL_NPC_EARTHQUAKE:
                 if ((mflag & ROWOW_NPC_EARTHQUAKE_FLAG) != 0)
@@ -2930,8 +2930,8 @@ int64 ROWOWMod::BattleCalcDamage(Unit* src, Unit* target, ROWOWDamage& d, int64 
             damage /= sce->Val2;
         if (tsc->HasSCE(ROWOW_SC_ENERGYCOAT) == true && (flag & ROWOW_BF_WEAPON) != 0 && skillID != ROWOW_SKILL_WS_CARTTERMINATION)
         {
-            int64 maxSP = std::max<int64>(1, target->GetMaxPower(POWER_MANA));
-            int32 per = int32(100 * int64(target->GetPower(POWER_MANA)) / maxSP - 1); // 100% should be counted as the 80~99% interval
+            int64 maxSP = std::max<int64>(1, target->GetMaxPower(SPPower(target)));
+            int32 per = int32(100 * int64(target->GetPower(SPPower(target))) / maxSP - 1); // 100% should be counted as the 80~99% interval
             per /= 20; // Uses 20% SP intervals.
             // SP Cost: 1% + 0.5% per every 20% SP
             if (StatusCharge(target, 0, (10 + 5 * per) * maxSP / 1000) == false)

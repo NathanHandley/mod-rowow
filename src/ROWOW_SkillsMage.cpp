@@ -1145,13 +1145,13 @@ namespace
                     return;
                 }
                 soulChangeState->IsSoulChangeFlag = true;
-                ROWOW->StatusHeal(src, 0, src->GetMaxPower(POWER_MANA) * 3 / 100, 2, src, ROWOW->GetSkillSpellID(SkillID, skillLevel));
+                ROWOW->StatusHeal(src, 0, src->GetMaxPower(ROWOWMod::SPPower(src)) * 3 / 100, 2, src, ROWOW->GetSkillSpellID(SkillID, skillLevel));
                 return;
             }
-            uint32 sp1 = src->GetPower(POWER_MANA);
-            uint32 sp2 = target->GetPower(POWER_MANA);
+            uint32 sp1 = src->GetPower(ROWOWMod::SPPower(src));
+            uint32 sp2 = target->GetPower(ROWOWMod::SPPower(target));
             if (ROWOW->GetSCE(target, ROWOW_SC_NORECOVER_STATE) != nullptr)
-                sp1 = target->GetPower(POWER_MANA);
+                sp1 = target->GetPower(ROWOWMod::SPPower(target));
             ROWOW->StatusSetSP(src, sp2);
             ROWOW->StatusSetSP(target, sp1);
         }
