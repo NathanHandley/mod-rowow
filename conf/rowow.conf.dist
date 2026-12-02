@@ -71,6 +71,18 @@ ROWOW.WeightLimit = 0
 
 ###################################################################################################
 #
+# 	ROWOW.BabyJobs
+#		Whether a character can become a Baby (Baby Novice and the Baby jobs), which only adoption
+#		does.  0: adoption is refused, so nobody new becomes a Baby (a character that already is
+#		one stays one).  1: adoption as in rAthena
+#	Default: 0
+#
+###################################################################################################
+
+ROWOW.BabyJobs = 0
+
+###################################################################################################
+#
 # 	ROWOW.DisabledMap.Relocate
 #		Takes a player out of a map disabled with `.disable add map` (once `.reload disables` or a
 #		restart puts it in effect), and out of one it logs in to.  Players are kept out of

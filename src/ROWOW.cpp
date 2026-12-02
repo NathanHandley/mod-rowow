@@ -68,6 +68,7 @@ void ROWOWMod::LoadConfigurationFile()
     ConfigGroundSnapTolerance = sConfigMgr->GetOption<float>("ROWOW.Creature.GroundSnapTolerance", 0.15f);
     ConfigCorpseTimeInMS = sConfigMgr->GetOption<uint32>("ROWOW.Creature.CorpseTimeInMS", 3000);
     ConfigIsWeightLimited = sConfigMgr->GetOption<bool>("ROWOW.WeightLimit", false);
+    ConfigIsBabyJobsEnabled = sConfigMgr->GetOption<bool>("ROWOW.BabyJobs", false);
 
     // Event intervals of zero would make the AI's event loop run the same event over and over in one update
     if (ConfigGroundSnapCheckIntervalInMS < 100)

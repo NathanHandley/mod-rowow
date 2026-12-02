@@ -2408,6 +2408,7 @@ struct ROWOWAdoptInvite
 #define ROWOW_ADOPT_MORE_CHILDREN                   6
 #define ROWOW_ADOPT_LEVEL_70                        7
 #define ROWOW_ADOPT_MARRIED                         8
+#define ROWOW_ADOPT_BABY_JOBS_DISABLED              9       // MergedWorlds: ROWOW.BabyJobs is off (not an rAthena answer)
 #define ROWOW_ITEM_WEDDING_RING_M                   2634 // Bridegroom_Ring
 #define ROWOW_ITEM_WEDDING_RING_F                   2635 // Bride_Ring
 
@@ -2434,6 +2435,8 @@ public:
     uint32 ConfigGroundSnapCheckIntervalInMS = 1000;
     float ConfigGroundSnapTolerance = 0.15f;
     uint32 ConfigCorpseTimeInMS = 3000; // How long a monster's body stays, as RO's fades
+    bool ConfigIsBabyJobsEnabled = false; // ROWOW.BabyJobs: whether a character can become a Baby (by adoption, the only way to a Baby job).  Off for now (Nathan 2026-12-02,
+                                          // MWDevNotes TODO T75): a Baby job does not fit the class system's job lines.  A character that already is a Baby stays one
     bool ConfigIsWeightLimited = false; // ROWOW.WeightLimit: RO's weight limit (Nathan 2026-11-10: none).  A character has none in any case (nothing
                                         // weighs anything: scripts' Weight is 0, checkweight passes, no overweight status); this is the cart's
     float CellSize = 1.05f; // Yards in an RO cell (from the map grids), for placing skill cells off the RO maps

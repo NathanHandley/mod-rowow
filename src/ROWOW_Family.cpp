@@ -91,6 +91,7 @@ namespace
             case ROWOW_ADOPT_MORE_CHILDREN: return "You can't adopt more than one child.";
             case ROWOW_ADOPT_LEVEL_70: return "You and your partner must both be at least base level 70 to adopt a child.";
             case ROWOW_ADOPT_MARRIED: return "You can't adopt a married character.";
+            case ROWOW_ADOPT_BABY_JOBS_DISABLED: return "Adoption is not available right now.";
             default: return "The adoption failed.";
         }
     }
@@ -375,6 +376,10 @@ bool ROWOWMod::PCDivorce(Player* sd)
 int32 ROWOWMod::PCTryAdopt(Player* p1, Player* p2, Player* baby, bool isAnswer)
 {
     // pc_try_adopt, in its order.  isAnswer: the child's own yes (its adopt_invite is the one asked, cleared before pc_adoption)
+    // MergedWorlds: no adoption at all while Baby jobs are off (ROWOW.BabyJobs), since adoption is what makes a Baby.  Every way in (the request,
+    // the child's answer, pc_adoption) asks this first
+    if (ConfigIsBabyJobsEnabled == false)
+        return ROWOW_ADOPT_BABY_JOBS_DISABLED;
     if (p1 == nullptr || p2 == nullptr || baby == nullptr || IsInROForm(p1) == false || IsInROForm(p2) == false || IsInROForm(baby) == false)
         return ROWOW_ADOPT_CHARACTER_NOT_FOUND;
     ROWOWIdentity* identity1 = GetIdentity(p1);
