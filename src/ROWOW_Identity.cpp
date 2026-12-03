@@ -148,6 +148,14 @@ namespace
         return position.IsSet == true ? int32(position.MapID) : -1;
     }
 
+    // MW-DEV stage 6 chunk 6.4b (the core holds a talent's last points when its build is over its class's allowance, Player::UpdateHeldTalents): a
+    // talent rank spell the form hid comes back only while it is still the rank in effect (Player::HasTalentInEffect); any other spell as before.
+    // The player's own thread (its map thread), the player's own state
+    bool IsHiddenSpellShownAgain(Player* player, uint32 spellID)
+    {
+        return GetTalentSpellPos(spellID) == nullptr || player->HasTalentInEffect(spellID, player->GetActiveSpec()) == true;
+    }
+
     void SendQuietSpellChange(Player* player, uint32 spellID, bool isLearned)
     {
         // The 1 after the stock fields keeps the client quiet about it (MergedWorldClient's Packet_SMSG_LEARNED_SPELL/REMOVED_SPELL)
@@ -2316,13 +2324,17 @@ void ROWOWMod::EnterROForm(Player* player)
             continue;
         identity->HiddenSpellIDs.push_back(spellByID.first);
     }
+    // A talent's rank IN EFFECT (MW-DEV stage 6 chunk 6.4b: PlayerTalent::effectSpell, a lower rank while the core holds its last points, none
+    // while all are held), which is the one the client knows and whose passive aura is on
     for (auto const& talentBySpellID : player->GetTalentMap())
     {
         if (isWorldwalkerOpen == true)
             break;
         if (talentBySpellID.second->State == PLAYERSPELL_REMOVED || (talentBySpellID.second->specMask & player->GetActiveSpecMask()) == 0 || talentBySpellID.second->inSpellBook == true)
             continue;
-        identity->HiddenSpellIDs.push_back(talentBySpellID.first);
+        if (talentBySpellID.second->effectSpell == 0)
+            continue;
+        identity->HiddenSpellIDs.push_back(talentBySpellID.second->effectSpell);
     }
 
     // The learned skills' spells, before the action bars that hold them
@@ -2457,7 +2469,7 @@ void ROWOWMod::CompleteROFormChange(Player* player)
             for (uint32 spellID : identity->SuspendedPassiveSpellIDs)
             {
                 SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellID);
-                if (spellInfo != nullptr && (player->HasSpell(spellID) == true || player->HasTalent(spellID, player->GetActiveSpec()) == true) &&
+                if (spellInfo != nullptr && (player->HasSpell(spellID) == true || player->HasTalentInEffect(spellID, player->GetActiveSpec()) == true) &&
                     player->IsNeedCastPassiveSpellAtLearn(spellInfo) == true && player->HasAura(spellID) == false)
                     player->CastSpell(player, spellID, true);
             }
@@ -3260,6 +3272,9 @@ void ROWOWMod::LeaveROForm(Player* player)
     player->SetLevel(identity->WoWLevel, true);
     player->SetUInt32Value(PLAYER_XP, identity->WoWXP);
     player->SetUInt32Value(PLAYER_NEXT_LEVEL_XP, sObjectMgr->GetXPForLevel(identity->WoWLevel));
+    // MW-DEV stage 6 chunk 6.4b: the core's talent pass waits while a form is on (the form's level is not the character's), so it runs now, with the
+    // character's own level back: talents held or brought back by what changed meanwhile, before the hidden spells and passives come back below
+    player->InitTalentForLevel();
     player->SetMoney(identity->WoWMoney);
     player->setPowerType(Powers(identity->WoWPowerType));
     for (uint8 attackType = 0; attackType < MAX_ATTACK; attackType++)
@@ -3281,7 +3296,8 @@ void ROWOWMod::LeaveROForm(Player* player)
     if (player->IsInWorld() == true)
     {
         for (uint32 spellID : identity->HiddenSpellIDs)
-            SendQuietSpellChange(player, spellID, true);
+            if (IsHiddenSpellShownAgain(player, spellID) == true)
+                SendQuietSpellChange(player, spellID, true);
         WorldPacket clearActionsPacket(SMSG_ACTION_BUTTONS, 1);
         clearActionsPacket << uint8(2);
         player->SendDirectMessage(&clearActionsPacket);
@@ -3352,12 +3368,13 @@ void ROWOWMod::OpenWorldwalker(Player* player)
     uint32 openedPowerMask = GetROFormPowerMask(player, true) & ~player->GetFormPowerMask();
     player->SetFormPowerMask(GetROFormPowerMask(player, true), POWER_RO_SP);
     for (uint32 spellID : identity->HiddenSpellIDs)
-        SendQuietSpellChange(player, spellID, true);
+        if (IsHiddenSpellShownAgain(player, spellID) == true)
+            SendQuietSpellChange(player, spellID, true);
     identity->HiddenSpellIDs.clear();
     for (uint32 spellID : identity->SuspendedPassiveSpellIDs)
     {
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellID);
-        if (spellInfo != nullptr && (player->HasSpell(spellID) == true || player->HasTalent(spellID, player->GetActiveSpec()) == true) &&
+        if (spellInfo != nullptr && (player->HasSpell(spellID) == true || player->HasTalentInEffect(spellID, player->GetActiveSpec()) == true) &&
             player->IsNeedCastPassiveSpellAtLearn(spellInfo) == true && player->HasAura(spellID) == false)
             player->CastSpell(player, spellID, true);
     }
