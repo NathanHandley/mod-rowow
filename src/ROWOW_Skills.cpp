@@ -963,7 +963,7 @@ void ROWOWMod::PCRefreshItemSkills(Player* player, ROWOWIdentity& identity)
     SendSkillsToClient(player, identity, false);
 }
 
-void ROWOWMod::PCJobChange(Player* player, uint16 jobID)
+void ROWOWMod::PCJobChange(Player* player, uint16 jobID, bool isGMChange)
 {
     // pc_jobchange: job level 1 again, and the job level a first job changed to a second job at kept for the skill tree.  The skills and
     // skill points stay
@@ -972,6 +972,20 @@ void ROWOWMod::PCJobChange(Player* player, uint16 jobID)
     ROWOWJob const* oldJob = GetJob(identity->JobID);
     if (identity->Exists == false || job == nullptr || jobID == identity->JobID)
         return;
+    // MW-DEV stage 10 chunk 10.3 (D45, research 15 section 3.4): an identity linked to a Ragnarok class follows its class's line, one step at a time; a
+    // GM's .ro job is not held to it (logged).  An unaligned identity changes jobs as before
+    if (identity->ClassID != 0)
+    {
+        bool isOnLine = CanChangeJobOnClassLine(player, *identity, jobID);
+        LOG_INFO("module.ROWOW", "{} ({}): identity {} of Ragnarok class {}: job {} to {} {}", player->GetName(), player->GetGUID().GetCounter(), identity->IdentityID,
+            identity->ClassID, identity->JobID, jobID, isOnLine == true ? "(its line's next step)" : (isGMChange == true ? "by a GM, off its line's next step (allowed: a GM's)" :
+            "not allowed: not its line's next step"));
+        if (isOnLine == false && isGMChange == false)
+        {
+            ChatHandler(player->GetSession()).SendSysMessage(ClassLineRefusalText);
+            return;
+        }
+    }
     if (job->FirstJobID >= 0 && (oldJob == nullptr || oldJob->FirstJobID < 0))
         SetIdentityVariable(*identity, JobChange2ndVariable, identity->JobLevel);
     if (identity->CloneSkillID != 0)
@@ -996,6 +1010,7 @@ void ROWOWMod::PCJobChange(Player* player, uint16 jobID)
         identity->BaseLevel = job->MaxBaseLevel;
         identity->BaseExp = 0;
         PCResetState(*identity);
+        ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's base level is its Ragnarok class record's
     }
 
     // Give or reduce transcendent status points
@@ -1166,6 +1181,14 @@ void ROWOWMod::PCResetLvl(Player* player, int32 type)
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->Exists == false)
         return;
+    // MW-DEV stage 10 chunk 10.3 (research 15 section 3.4): a linked identity is reborn only at its line's High Novice step
+    if (CanResetLevelOnClassLine(player, *identity, type) == false)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}): identity {} of Ragnarok class {}: rebirth not allowed at job {} (not its line's High Novice step)", player->GetName(),
+            player->GetGUID().GetCounter(), identity->IdentityID, identity->ClassID, identity->JobID);
+        ChatHandler(player->GetSession()).SendSysMessage(ClassLineRefusalText);
+        return;
+    }
     if (type != 3) // Also reset skills
         PCResetSkill(player);
     if (type == 1)
@@ -1209,6 +1232,7 @@ void ROWOWMod::PCResetLvl(Player* player, int32 type)
     }
     RefreshROForm(player);
     SendSkillsToClient(player, *identity, true);
+    ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's base level is its Ragnarok class record's (its peak stays)
 }
 
 std::vector<uint16> ROWOWMod::GetSkillTreeJobIDs(uint16 jobID) const

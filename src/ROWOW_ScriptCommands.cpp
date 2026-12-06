@@ -730,6 +730,27 @@ void ROWOWMod::RegisterNpcScriptCommands()
             default: break;
         }
         int32 newJobID = PCMapIDToJobID(uint64(jobClass), ROWOWGetOwnGender(player) == GENDER_MALE);
+        // MW-DEV stage 10 chunk 10.3 (D45, research 15 section 3.4): an identity linked to a Ragnarok class follows its class's line.  A job the line
+        // does not lead to next is refused by the NPC itself, in its dialog (in the chat without one), and the run ends there, so nothing the script
+        // gives or sets after its jobchange happens
+        if (newJobID >= 0 && uint16(newJobID) != GetIdentity(player)->JobID && CanChangeJobOnClassLine(player, *GetIdentity(player), uint16(newJobID)) == false)
+        {
+            LOG_INFO("module.ROWOW", "{} ({}): an NPC's jobchange of identity {} (Ragnarok class {}) from job {} to {} not allowed: not its line's next step (the NPC says so)", player->GetName(),
+                player->GetGUID().GetCounter(), GetIdentity(player)->IdentityID, GetIdentity(player)->ClassID, GetIdentity(player)->JobID, newJobID);
+            if (context.Dialog != nullptr)
+            {
+                context.IsMesActive = true;
+                context.Dialog->SendMes(player, context.Npc, ClassLineRefusalText);
+                context.Dialog->SendClose(player, context.Npc);
+                context.Wait = ROWOW_SCRIPT_WAIT_CLOSE_END;
+            }
+            else
+            {
+                ChatHandler(player->GetSession()).SendSysMessage(ClassLineRefusalText);
+                context.IsStopped = true;
+            }
+            return ROWOWScriptValue::FromNumber(0);
+        }
         if (newJobID >= 0)
             PCJobChange(player, uint16(newJobID));
         return ROWOWScriptValue::FromNumber(0);

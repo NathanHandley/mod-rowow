@@ -1324,6 +1324,8 @@ void ROWOWMod::PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* sr
     SendROExpGainToClient(player, baseExp, jobExp, src);
     if (baseExp != 0 || jobExp != 0)
         SendROStatusToClient(player);
+    if (baseExp != 0)
+        ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's base exp is its Ragnarok class record's
 }
 
 void ROWOWMod::SendROExpGainToClient(Player* player, uint64 baseExp, uint64 jobExp, Unit* src)
@@ -1390,6 +1392,7 @@ bool ROWOWMod::PCCheckBaseLevelUp(Player* player)
     CastLevelUpEffect(player, ROWOW_SPELL_BASE_LEVEL_UP);
     PetOwnerLevelUp(player);
     GrantMidgardAchievements(player);
+    ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's base level is its Ragnarok class record's
     return true;
 }
 
@@ -1475,6 +1478,7 @@ void ROWOWMod::PCLostExp(Player* player, uint64 baseExp, uint64 jobExp)
     player->SetUInt32Value(PLAYER_XP, identity->BaseExp);
     ChatHandler(player->GetSession()).PSendSysMessage("You lost {} base experience and {} job experience.", baseExp, jobExp);
     SendROStatusToClient(player);
+    ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's base exp is its Ragnarok class record's
 }
 
 void ROWOWMod::MobLogDamage(Creature* creature, Unit* attacker, uint32 damage, uint32 damageTanked)

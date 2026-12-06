@@ -269,6 +269,10 @@ bool ROWOWMod::GetContentWayOut(Player* player, uint32& mapIDOut, float& xOut, f
                 if (QueryResult slotResult = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {} AND `slot` = {}", guid, slot))
                     identityID = slotResult->Fetch()[0].Get<uint32>();
         }
+        // MW-DEV stage 10 chunk 10.3: with a Ragnarok class active, the identity in use is that class's (SelectActiveClassIdentityAtLoad), so its return point
+        if (uint16 classID = GetActiveROClassID(player); classID != 0)
+            if (QueryResult linkResult = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {} AND `class_id` = {}", guid, classID))
+                identityID = linkResult->Fetch()[0].Get<uint32>();
         if (QueryResult result = CharacterDatabase.Query("SELECT `return_map`, `return_x`, `return_y`, `return_z`, `return_o` FROM `mod_rowow_identity` WHERE `guid` = {}", identityID))
         {
             Field* fields = result->Fetch();

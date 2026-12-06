@@ -178,7 +178,9 @@ ObjectGuid::LowType ROWOWMod::GetIdentityCharacterGUID(ObjectGuid::LowType ident
         if (guidIter != CharacterGUIDsByIdentityID.end())
             return guidIter->second;
     }
-    QueryResult result = CharacterDatabase.Query("SELECT `guid` FROM `mod_rowow_identity_slot` WHERE `identity` = {}", identityID);
+    // MW-DEV stage 10 chunk 10.3: or a Ragnarok class's identity in no save slot (mod_rowow_class_identity)
+    QueryResult result = CharacterDatabase.Query("SELECT `guid` FROM `mod_rowow_identity_slot` WHERE `identity` = {} UNION SELECT `guid` FROM `mod_rowow_class_identity` WHERE `identity` = {}",
+        identityID, identityID);
     if (!result)
         return 0;
     ObjectGuid::LowType characterGUID = result->Fetch()[0].Get<uint32>();

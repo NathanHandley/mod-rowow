@@ -33,6 +33,7 @@ void AddROWOWReturnTetherScripts();
 void AddROWOWFamilyScripts();
 void AddROWOWContentScripts();
 void AddROWOWDisabledMapScripts();
+void AddROWOWClassScripts(); // MW-DEV stage 10 chunk 10.3 (ROWOW_ClassHandler.cpp)
 
 void Addmod_rowowScripts()
 {
@@ -55,4 +56,5 @@ void Addmod_rowowScripts()
     AddROWOWFamilyScripts();
     AddROWOWContentScripts();
     AddROWOWDisabledMapScripts();
+    AddROWOWClassScripts();
 }

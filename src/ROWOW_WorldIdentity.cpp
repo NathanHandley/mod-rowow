@@ -357,7 +357,7 @@ bool ROWOWMod::HasLearnedPecoRiding(Player* player)
     if (identity->Exists == true && PCCheckSkill(*identity, ROWOW_SKILL_KN_RIDING) > 0)
         return true;
     for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-        if (slotIndex + 1 != identity->Slot && identity->Slots[slotIndex].Exists == true && identity->Slots[slotIndex].HasRiding == true)
+        if (IsIdentitySlotInUse(*identity, slotIndex) == false && identity->Slots[slotIndex].Exists == true && identity->Slots[slotIndex].HasRiding == true)
             return true;
     return false;
 }

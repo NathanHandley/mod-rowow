@@ -584,6 +584,11 @@ public:
         // The Midgard achievements of a character whose identities (any save slot's) are already past their levels
         ROWOW->CheckMidgardAchievements(player);
 
+        // MW-DEV stage 10 chunk 10.3 (research 15 section 3.3): the fill links the identities whose job is on one Ragnarok class's line only (held, no slot
+        // changes; ROWOW_ClassHandler.cpp), and the identity in use is looked at again by the next update
+        ROWOW->RunClassIdentityFill(player);
+        ROWOW->GetClassLinks(player)->IsIdentitySelectPending = true;
+
         // The pet loads after the character is placed on the map, so it's put away again here
         if (ROWOW->IsInROForm(player) == true)
         {
@@ -599,10 +604,11 @@ public:
         if (ROWOW->IsEnabled == false)
             return;
         // A pet's OwnerGUID is the identity that last hatched it (any of the character's save slots'), before the slots' rows go
-        trans->Append("DELETE `pet` FROM `mod_rowow_pet` `pet` WHERE (`pet`.`OwnerGUID` = {} OR `pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {})) AND "
+        trans->Append("DELETE `pet` FROM `mod_rowow_pet` `pet` WHERE (`pet`.`OwnerGUID` = {} OR `pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {}) OR "
+            "`pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {})) AND "
             "NOT EXISTS (SELECT 1 FROM `item_instance` `egg` WHERE (`egg`.`owner_guid` <> {} OR `egg`.`guid` IN (SELECT `item` FROM `account_bank_item`)) AND "
             "SUBSTRING_INDEX(SUBSTRING_INDEX(`egg`.`enchantments`, ' ', {}), ' ', -1) COLLATE utf8mb4_bin = CAST(`pet`.`PetID` + {} AS CHAR) COLLATE utf8mb4_bin)",
-            guid, guid, guid, uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1, ROWOW_ITEM_PET_ENCHANTMENT_START);
+            guid, guid, guid, guid, uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1, ROWOW_ITEM_PET_ENCHANTMENT_START); // MW-DEV 10.3: and a Ragnarok class's identity in no save slot
         ROWOW->DeleteCharacterIdentityRows(guid, trans);
         ROWOW->LoadFameLists(guid);
     }
@@ -3711,8 +3717,11 @@ public:
         bool isWarcraftHPRegen = oldIdentity->IsWarcraftHPRegen;
         bool isFiveSecondRuleSPRegen = oldIdentity->IsFiveSecondRuleSPRegen;
         uint8 hiddenLookMask = oldIdentity->HiddenLookMask;
-        slots[slot - 1].Exists = false;
-        slots[slot - 1].HasRiding = false;
+        if (slots[slot - 1].IdentityID == identityID) // MW-DEV 10.3: a Ragnarok class's identity in use may be in no save slot (the slot's own is untouched)
+        {
+            slots[slot - 1].Exists = false;
+            slots[slot - 1].HasRiding = false;
+        }
         player->CustomData.Erase("ROWOWIdentity");
         ROWOWIdentity* identity = player->CustomData.GetDefault<ROWOWIdentity>("ROWOWIdentity");
         identity->IsLoaded = true;
@@ -3720,6 +3729,7 @@ public:
         identity->Slots = slots;
         identity->Slot = slot;
         identity->IdentityID = identityID;
+        identity->ClassID = ROWOW->GetIdentityClassID(player, identityID); // MW-DEV 10.3: a linked identity stays linked (its record keeps its level until the new one reports)
         identity->Zeny = zeny;
         identity->IsZenyShared = isZenyShared;
         identity->HairStyle = hairStyle;
@@ -3752,8 +3762,9 @@ public:
             handler->SendSysMessage("No such job, or no identity yet.");
             return false;
         }
-        // A job change, as rAthena's @job makes it (job level 1, the skills and skill points kept)
-        ROWOW->PCJobChange(player, jobID);
+        // A job change, as rAthena's @job makes it (job level 1, the skills and skill points kept).  MW-DEV stage 10 chunk 10.3: a GM's change is not held
+        // to a linked identity's job line (logged by PCJobChange)
+        ROWOW->PCJobChange(player, jobID, true);
         handler->PSendSysMessage("{} is now a {}.", player->GetName(), job->Name);
         return true;
     }
@@ -3789,6 +3800,7 @@ public:
         }
         ROWOW->RefreshROForm(player);
         ROWOW->GrantMidgardAchievements(player);
+        ROWOW->ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's level is its Ragnarok class record's
         if (player->IsGameMaster() == true && (identity->BaseLevel >= ROWOW_ACHIEVEMENT_MIDGARD_PATHFINDER_BASE_LEVEL ||
             ROWOW->IsMidgardWorldwalkerJob(identity->JobID, identity->JobLevel) == true))
             handler->SendSysMessage("In GM mode no Midgard achievement is earned: they come as soon as GM mode is off (.gm off).");

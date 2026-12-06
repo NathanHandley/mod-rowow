@@ -2177,6 +2177,10 @@ struct ROWOWIdentity : public DataMap::Base
     ObjectGuid::LowType IdentityID = 0; // status.char_id: the key of the identity's rows, the slot's (see ROWOWIdentitySlot)
     uint8 Slot = 1; // The save slot in use, 1 to ROWOW_IDENTITY_SLOT_COUNT
     std::array<ROWOWIdentitySlot, ROWOW_IDENTITY_SLOT_COUNT> Slots;
+    // MW-DEV stage 10 chunk 10.3 (ROWOW_ClassHandler.cpp): the Ragnarok class (mw_class.class_id of world 1) this identity belongs to
+    // (mod_rowow_class_identity), 0 for an unaligned identity, which plays as before.  A linked identity may be in no save slot (a class taken new): then
+    // IdentityID is its own and Slot stays the slot last picked (IsIdentitySlotInUse tells which slot's identity is the one in use)
+    uint16 ClassID = 0;
     bool IsZenyShared = false; // Zeny holds the slots' shared zeny (one of them has had an identity), which a new identity keeps rather than start with its own
     bool IsLoaded = false;
     bool Exists = false; // Made on the first entry into the RO world
@@ -2371,6 +2375,28 @@ struct ROWOWIdentity : public DataMap::Base
     std::vector<uint32> HiddenSpellIDs; // The character's spells the client was told to forget for the form
     std::vector<uint32> SuspendedPassiveSpellIDs; // The passive auras of those, taken off for the form and cast again on leaving it
     uint32 StowedPetNumber = 0; // The character's pet put away for the form (its temporarily unsummoned pet number, taken so nothing summons it in the form)
+};
+
+// MW-DEV stage 10 chunk 10.3 (MWDevNotes research 15 section 3.2; ROWOW_ClassHandler.cpp): a WoW character's Ragnarok classes and the identity each one
+// plays (mod_rowow_class_identity), kept on the player apart from ROWOWIdentity, which a save slot change or an identity reset makes again.  Loaded at
+// the identity's first load (the login's arrival, the world thread) with a blocking read; then only the player's own thread reads and writes it (its map
+// thread, or the world thread for a login or a command); GM .mwclass info reads it on the world thread while the maps are idle
+#define ROWOW_CLASS_LINK_SOURCE_FILL        1   // The fill at a login: an identity whose job is on one class's line only
+#define ROWOW_CLASS_LINK_SOURCE_NEW         2   // A class taken through the class system with no identity on its line: a new identity
+#define ROWOW_CLASS_LINK_SOURCE_ADOPTED     3   // A class taken through the class system: an unaligned identity on its line adopted
+struct ROWOWClassLink
+{
+    ObjectGuid::LowType IdentityID = 0;
+    uint32 LinkedAt = 0;
+    uint8 Source = 0;
+};
+struct ROWOWClassLinks : public DataMap::Base
+{
+    bool IsLoaded = false;
+    std::map<uint16, ROWOWClassLink> LinksByClassID;
+    bool IsCheckPending = false; // A linked identity was loaded: its class record is compared with it by the session update (CheckClassProgressAtLoad)
+    bool IsIdentitySelectPending = false; // A class switch ended: the identity in use follows the active Ragnarok class at the next update that may
+    bool IsReportPending = false; // A report the core refused for now (a class switch pending): sent again at the next update
 };
 
 // Marriage and adoption (ROWOW_Family.cpp, Nathan 2026-11-11): an RO identity's family, by the other identities' IDs (0 for none)
@@ -2912,6 +2938,37 @@ public:
     // Where the RO equipment worn is (ROWOW_WorldEquipment.cpp): world ROWOW_MAP_WORLD's equipment, a slot per position bit, a set per identity
     void RegisterWorldEquipment(); // At startup
     void RegisterGameFormHandler(); // At startup (OnAfterConfigLoad): the RO form's MWGameFormHandler (ROWOW_ClassHandler.cpp, MW-DEV stage 10 chunk 10.2)
+
+    // MW-DEV stage 10 chunk 10.3 (ROWOW_ClassHandler.cpp; MWDevNotes research 15 sections 3 and 4): the Ragnarok classes are real classes of the core's
+    // class system (world 1, Midgard).  A class is the end of a job line (mw_class_stage); a class record (mw_character_class) says which class and how
+    // far, and the identity linked to it (mod_rowow_class_identity) keeps the build and plays it.  The identity's base level and base exp are the record's
+    // level and experience: every change is reported through Player::SetClassProgress (ReportClassProgress), and at a load the identity wins.  An
+    // identity with no link (unaligned) plays and changes jobs exactly as before
+    void RegisterClassHandler(); // At startup (OnAfterConfigLoad): the world handler, the travel spells character-wide, the .mwclass info lines
+    ROWOWClassLinks* GetClassLinks(Player* player); // The character's links, read at the first call (a blocking read)
+    uint16 GetIdentityClassID(Player* player, ObjectGuid::LowType identityID); // The class an identity is linked to, 0 for none
+    static uint16 GetActiveROClassID(Player const* player); // The Ragnarok class in the Primary or the Secondary slot, 0 for none
+    bool IsIdentitySlotInUse(ROWOWIdentity const& identity, uint8 slotIndex) const; // The save slot's identity is the one in use
+    void SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& identity); // GetIdentity's: the active class's identity is the one loaded
+    void ReportClassProgress(Player* player, ROWOWIdentity const& identity); // The linked identity's base level and exp to its class record
+    void RunClassIdentityFill(Player* player); // OnPlayerLogin: links the identities whose job is on one class's line only (section 3.3)
+    void UpdateClassIdentity(Player* player); // The player's update: the checks and the identity select a load or a switch left pending
+    bool CanChangeJobOnClassLine(Player* player, ROWOWIdentity const& identity, uint16 jobID) const; // D45: a linked identity's next step only
+    bool CanResetLevelOnClassLine(Player* player, ROWOWIdentity const& identity, int32 type) const; // Rebirth only as its line's next step
+    static char const* const ClassLineRefusalText; // "That path is not compatible with your journey."
+    // The handler's share (the player's own thread): the link of a class taken (an unaligned identity on its line adopted, else a new identity ID), in
+    // its own transaction with the record; the identity in use made the active class's (UseClassIdentity: the slot change's steps, out of the form);
+    // the drift guard; a GM's .mwclass level through the identity
+    ObjectGuid::LowType LinkClassIdentity(Player* player, ROWOWIdentity& identity, uint16 classID, char const* why);
+    bool UseClassIdentity(Player* player, ObjectGuid::LowType identityID);
+    // The identity in use saved with its carried set put away, its slot line written (by identity ID), and the given identity loaded in its place with
+    // what the identities share carried over (the page's save slot change and UseClassIdentity: the one place the identity object is made again).  The
+    // caller has asked GetIdentitySlotBlockedText; slot is the save slot picked from now, appendRows adds the caller's rows to the save's transaction.
+    // The world thread, with the maps idle.  The new identity
+    ROWOWIdentity* SwapIdentityInUse(Player* player, ObjectGuid::LowType identityID, uint8 slot, std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)> const& appendRows);
+    void CheckClassProgressAtLoad(Player* player, ROWOWIdentity& identity);
+    bool SetClassLevelFromCore(Player* player, uint16 classID, uint8 level, std::string* refusal);
+    bool CanSwitchROClass(Player* player, uint8 slot, uint16 toClassID, std::string& reason);
     static uint8 GetWornSlot(uint32 equipPosition); // The lowest position bit's number (ROWOW_WORN_SLOT_COUNT for none)
     static uint32 GetWornEquipPosition(uint8 slot, ROWOWItem const* roItem); // The positions an item in a slot is worn in
     uint32 GetWornEquipPositionOfSlot(ROWOWIdentity const& identity, uint8 slot) const; // The index entry whose item is in a slot, 0 for none
@@ -3087,7 +3144,7 @@ public:
     void PCRefreshItemSkills(Player* player, ROWOWIdentity& identity); // After a status calculation: the skills equipment grants, to its spells and window
     bool PCCheckSkillIsGranted(ROWOWIdentity const& identity, uint16 skillID) const; // pc_checkskill_flag > SKILL_FLAG_PERMANENT
     bool IsSkillPermGranted(ROWOWIdentity const& identity, uint16 skillID) const; // SKILL_FLAG_PERM_GRANTED: learned off the tree, no skill points
-    void PCJobChange(Player* player, uint16 jobID); // pc_jobchange
+    void PCJobChange(Player* player, uint16 jobID, bool isGMChange = false); // pc_jobchange (MW-DEV 10.3: a linked identity's line, but for a GM's .ro job)
     int64 PCJobIDToMapID(int32 jobID) const; // pc_jobid2mapid: the job's class (MAPID, EAJ_), -1 for none
     int32 PCMapIDToJobID(uint64 mapID, bool isMale) const; // pc_mapid2jobid: -1 for none
     int32 PCResetSkill(Player* player); // pc_resetskill (flag 1): the skill points it gave back

@@ -39,6 +39,7 @@
 
 #include "ROWOW.h"
 #include "ROWOW_JobMapIDs.h"
+#include "ROWOW_Script.h"
 
 using namespace std;
 
@@ -1412,6 +1413,7 @@ ROWOWIdentity* ROWOWMod::GetIdentity(Player* player)
     identity->IsLoaded = true;
     identity->CharacterGUID = player->GetGUID().GetCounter();
     LoadIdentitySlots(player, *identity);
+    SelectActiveClassIdentityAtLoad(player, *identity); // MW-DEV stage 10 chunk 10.3: with a Ragnarok class active, its identity (ROWOW_ClassHandler.cpp)
     LoadIdentityRows(player, *identity);
     return identity;
 }
@@ -1439,7 +1441,7 @@ uint32 ROWOWMod::GetHighestBaseLevel(Player* player)
     for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
     {
         ROWOWIdentitySlot const& identitySlot = identity->Slots[slotIndex];
-        if (slotIndex + 1 == identity->Slot || identitySlot.Exists == false)
+        if (IsIdentitySlotInUse(*identity, slotIndex) == true || identitySlot.Exists == false) // MW-DEV 10.3: a class's identity may be in no slot
             continue;
         highestBaseLevel = std::max(highestBaseLevel, identitySlot.BaseLevel);
     }
@@ -1466,7 +1468,7 @@ bool ROWOWMod::HasMidgardWorldwalkerJob(Player* player)
     for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
     {
         ROWOWIdentitySlot const& identitySlot = identity->Slots[slotIndex];
-        if (slotIndex + 1 == identity->Slot || identitySlot.Exists == false)
+        if (IsIdentitySlotInUse(*identity, slotIndex) == true || identitySlot.Exists == false) // MW-DEV 10.3: a class's identity may be in no slot
             continue;
         if (IsMidgardWorldwalkerJob(identitySlot.JobID, identitySlot.JobLevel) == true)
             return true;
@@ -1533,6 +1535,10 @@ void ROWOWMod::LoadLastIdentityID()
     if (QueryResult result = CharacterDatabase.Query("SELECT MAX(`identity`) FROM `mod_rowow_identity_slot` WHERE `identity` >= {}", ROWOW_IDENTITY_ID_SLOT_START))
         if (result->Fetch()[0].IsNull() == false)
             LastIdentityID = std::max<uint32>(result->Fetch()[0].Get<uint32>(), ROWOW_IDENTITY_ID_SLOT_START - 1);
+    // MW-DEV stage 10 chunk 10.3: and the Ragnarok classes' identities, which may be in no save slot (Q7: a class taken new gets an ID from the same run)
+    if (QueryResult result = CharacterDatabase.Query("SELECT MAX(`identity`) FROM `mod_rowow_class_identity` WHERE `identity` >= {}", ROWOW_IDENTITY_ID_SLOT_START))
+        if (result->Fetch()[0].IsNull() == false)
+            LastIdentityID = std::max<uint32>(result->Fetch()[0].Get<uint32>(), LastIdentityID.load());
     // MergedWorlds devops (DevOpsNotes/plan.md section 22): in a rollover window the old release's process still gives out IDs from
     // the number just read, so this process starts a block above it
     if (sMWStandby->BesideOutgoing() == true)
@@ -1678,7 +1684,7 @@ bool ROWOWMod::HasOtherIdentity(ROWOWIdentity const& identity) const
 {
     // The slot list's lines of the slots put away (the slot in use reads the identity itself)
     for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-        if (slotIndex + 1 != identity.Slot && identity.Slots[slotIndex].Exists == true)
+        if (IsIdentitySlotInUse(identity, slotIndex) == false && identity.Slots[slotIndex].Exists == true) // MW-DEV 10.3: a class's identity may be in no slot
             return true;
     return false;
 }
@@ -1926,6 +1932,11 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
     // The identity of the slot picked, keyed by its ID.  Its zeny is the slots' shared zeny (LoadIdentitySlots), not its row's
     ROWOWIdentity* identity = &slotIdentity;
     uint32 guid = identity->IdentityID;
+    // MW-DEV stage 10 chunk 10.3: the Ragnarok class it is linked to, and its record compared with it by the player's own next update (the drift guard:
+    // a load can be lazy, on another thread, where the class set is not to be touched; ROWOW_ClassHandler.cpp CheckClassProgressAtLoad)
+    identity->ClassID = GetIdentityClassID(player, guid);
+    if (identity->ClassID != 0)
+        GetClassLinks(player)->IsCheckPending = true;
     QueryResult result = CharacterDatabase.Query("SELECT `job`, `base_level`, `base_exp`, `job_level`, `job_exp`, `status_points`, `skill_points`, `str`, `agi`, `vit`, `int`, `dex`, `luk`, "
         "`hp`, `sp`, `zeny`, `save_map`, `save_x`, `save_y`, `save_z`, `save_o`, `last_map`, `last_x`, `last_y`, `last_z`, `last_o`, `return_map`, `return_x`, `return_y`, "
         "`return_z`, `return_o`, `hair_style`, `hair_color`, `in_form`, `option`, `fame`, `carried_set` FROM `mod_rowow_identity` WHERE `guid` = {}", guid);
@@ -2034,8 +2045,17 @@ void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDa
             identityIDs.push_back(result->Fetch()[0].Get<uint32>());
         while (result->NextRow());
     }
+    // MW-DEV stage 10 chunk 10.3: and its Ragnarok classes' identities in no save slot, with the links
+    if (QueryResult result = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {}", guid))
+    {
+        do
+            if (std::find(identityIDs.begin(), identityIDs.end(), result->Fetch()[0].Get<uint32>()) == identityIDs.end())
+                identityIDs.push_back(result->Fetch()[0].Get<uint32>());
+        while (result->NextRow());
+    }
     for (ObjectGuid::LowType identityID : identityIDs)
         DeleteIdentityRows(identityID, trans);
+    trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_slot` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_job_history` WHERE `guid` = {}", guid);
@@ -2275,6 +2295,7 @@ void ROWOWMod::EnterROForm(Player* player)
         identity->IsNewIdentityPending = true;
         RecordJobHistory(player, *identity, identity->JobID);
         SendSpriteJobsToClient(player);
+        ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made again (a reset): its record follows
     }
 
     // The world travel spell's way back on the form's action bars is World Return (identities from before it had the travel spell itself)
@@ -2822,6 +2843,7 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
         return false;
     InitNewIdentity(*identity);
     identity->IsNewIdentityPending = true;
+    ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again): its record follows
     if (isHairPicked == true)
     {
         identity->HairStyle = uint8(hairStyle);
@@ -2852,7 +2874,7 @@ void ROWOWMod::SendIdentitySlotsToClient(Player* player)
     for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
     {
         ROWOWIdentitySlot const& identitySlot = identity->Slots[slotIndex];
-        bool isInUse = slotIndex + 1 == identity->Slot;
+        bool isInUse = IsIdentitySlotInUse(*identity, slotIndex); // MW-DEV 10.3: a class's identity in no slot may be the one in use
         bool exists = isInUse == true ? identity->Exists : identitySlot.Exists;
         ROWOWJob const* job = exists == true ? GetJob(isInUse == true ? identity->JobID : identitySlot.JobID) : nullptr;
         if (exists == true)
@@ -2877,6 +2899,14 @@ char const* ROWOWMod::GetIdentitySlotBlockedText(Player* player, ROWOWIdentity c
     if (player->IsBeingTeleported() == true || player->GetTradeData() != nullptr || player->GetLootGUID() || player->IsNonMeleeSpellCast(false) == true ||
         IsWorldTravelRequested(player) == true || identity.IsLeavingForReset == true)
         return "You can't change your Ragnarok Online character right now.";
+    // MW-DEV stage 10 chunk 10.3: nor while an NPC run holds this identity: its own dialog's run (NpcRun), or a run with no player of its own sleeping with
+    // this player attached (attachrid), whose context keeps pointers to the identity and its variables.  SleepingNpcRuns is the world update's, and every
+    // caller of this is on the world thread
+    if (identity.NpcRun != nullptr)
+        return "You can't change your Ragnarok Online character while talking to someone.";
+    for (std::unique_ptr<ROWOWScriptContext> const& sleepingRun : SleepingNpcRuns)
+        if (sleepingRun != nullptr && (sleepingRun->AttachedPlayer == player || sleepingRun->Identity == &identity))
+            return "You can't change your Ragnarok Online character right now.";
     return nullptr;
 }
 
@@ -2893,16 +2923,73 @@ bool ROWOWMod::SelectIdentitySlot(Player* player, uint8 slot)
         SendRagnarokPageToClient(player);
         return true;
     }
-    if (char const* blockedText = GetIdentitySlotBlockedText(player, *identity))
+    // MW-DEV stage 10 chunk 10.3 (research 15 R16): with a Ragnarok class in a slot, the identity in use is that class's; and none is picked while the
+    // identity in use is about to follow a class switch (the moment after one, ROWOW_ClassHandler.cpp UpdateClassIdentity)
+    if (uint16 classID = GetActiveROClassID(player); classID != 0)
+    {
+        ChatHandler(player->GetSession()).SendNotification(fmt::format("Your Ragnarok Online character is your {}'s while it is one of your classes.",
+            sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, classID))));
+        SendRagnarokPageToClient(player);
+        return false;
+    }
+    char const* blockedText = GetIdentitySlotBlockedText(player, *identity);
+    if (blockedText == nullptr && GetClassLinks(player)->IsIdentitySelectPending == true)
+        blockedText = "You can't change your Ragnarok Online character right now.";
+    if (blockedText != nullptr)
     {
         ChatHandler(player->GetSession()).SendNotification(blockedText);
         SendRagnarokPageToClient(player); // The drop-down back on the slot in use
         return false;
     }
 
-    // The form's carried set put away and the character's own back on it.  One from before the sets were apart is set apart first (as the page's bags
-    // do), so the next identity's set never meets this one's things
+    // The slot picked: one never picked gets its identity's ID
+    ObjectGuid::LowType guid = player->GetGUID().GetCounter();
+    uint8 oldSlot = identity->Slot;
     bool wasPageShown = identity->IsPageShown;
+    ROWOWIdentitySlot& newIdentitySlot = identity->Slots[slot - 1];
+    if (newIdentitySlot.IdentityID == 0)
+        newIdentitySlot.IdentityID = slot == 1 ? guid : ++LastIdentityID;
+
+    // The save's transaction also writes the slots never stored and the slot picked, with what the slots share: the head goes with the character once a
+    // slot has had an identity (this one, saved with it, when no row had it yet)
+    identity = SwapIdentityInUse(player, newIdentitySlot.IdentityID, slot, [guid, slot](CharacterDatabaseTransaction trans, ROWOWIdentity& oldIdentity)
+    {
+        for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
+        {
+            ROWOWIdentitySlot& identitySlot = oldIdentity.Slots[slotIndex];
+            if (identitySlot.IdentityID == 0 || identitySlot.IsStored == true)
+                continue;
+            std::string name = identitySlot.Name;
+            CharacterDatabase.EscapeString(name);
+            trans->Append("REPLACE INTO `mod_rowow_identity_slot` (`guid`, `slot`, `identity`, `name`) VALUES ({}, {}, {}, '{}')", guid, slotIndex + 1, identitySlot.IdentityID, name);
+            identitySlot.IsStored = true;
+        }
+        bool isHairShared = oldIdentity.IsHairShared == true || (oldIdentity.Exists == true && oldIdentity.HairStyle != 0);
+        trans->Append("REPLACE INTO `mod_rowow_identity_character` (`guid`, `slot`, `zeny`, `hair_style`, `hair_color`, `sprite_job`, `peco_mount_look`, `autoloot`, `hp_regen_type`, `sp_regen_rule`, `hidden_looks`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+            guid, slot, oldIdentity.Zeny, isHairShared == true ? oldIdentity.HairStyle : 0, isHairShared == true ? oldIdentity.HairColor : 0, oldIdentity.SpriteJobID,
+            oldIdentity.IsPecoMountLookEnabled == true ? 1 : 0, oldIdentity.IsAutolootEnabled == true ? 1 : 0, oldIdentity.IsWarcraftHPRegen == true ? 0 : 1,
+            oldIdentity.IsFiveSecondRuleSPRegen == true ? 1 : 0, oldIdentity.HiddenLookMask);
+    });
+    LOG_INFO("module.ROWOW", "{} changed Ragnarok Online save slot {} for {} ({}, identity {})", player->GetName(), oldSlot, slot,
+        identity->Exists == true ? "an identity" : "none yet", identity->IdentityID);
+
+    // On the open page the slot's bags are shown, whatever the last slot had (an empty one has no bags to have been viewing; Nathan 2026-11-09)
+    identity->IsPageShown = wasPageShown;
+    if (wasPageShown == true)
+        StartViewingROSet(player);
+    else
+        SendRagnarokPageToClient(player);
+    SendROStatusToClient(player);
+    SendHairToClient(player);
+    return true;
+}
+
+ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType identityID, uint8 slot, std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)> const& appendRows)
+{
+    // MW-DEV stage 10 chunk 10.3: the save slot change's steps, shared with a Ragnarok class's identity (UseClassIdentity).  The form's carried set put
+    // away and the character's own back on it.  One from before the sets were apart is set apart first (as the page's bags do), so the next identity's set
+    // never meets this one's things
+    ROWOWIdentity* identity = GetIdentity(player);
     if (identity->Exists == true && identity->CarriedSet == ROWOW_CARRIED_SET_NONE)
     {
         identity->IsViewingROSet = true;
@@ -2911,18 +2998,18 @@ bool ROWOWMod::SelectIdentitySlot(Player* player, uint8 slot)
     identity->IsViewingROSet = false;
     UpdateCarriedSet(player, *identity);
 
-    // The slot list's line of the identity put away, and the slot picked: one never picked gets its identity's ID
+    // The slot list's line of the identity put away, found by its ID (a Ragnarok class's identity in use may be in no save slot: then no line is its)
     ObjectGuid::LowType guid = player->GetGUID().GetCounter();
-    uint8 oldSlot = identity->Slot;
-    ROWOWIdentitySlot& oldIdentitySlot = identity->Slots[oldSlot - 1];
-    oldIdentitySlot.Exists = identity->Exists;
-    oldIdentitySlot.JobID = identity->JobID;
-    oldIdentitySlot.JobLevel = identity->JobLevel;
-    oldIdentitySlot.BaseLevel = identity->Exists == true ? identity->BaseLevel : 0;
-    oldIdentitySlot.HasRiding = identity->Exists == true && PCCheckSkill(*identity, ROWOW_SKILL_KN_RIDING) > 0;
-    ROWOWIdentitySlot& newIdentitySlot = identity->Slots[slot - 1];
-    if (newIdentitySlot.IdentityID == 0)
-        newIdentitySlot.IdentityID = slot == 1 ? guid : ++LastIdentityID;
+    for (ROWOWIdentitySlot& identitySlot : identity->Slots)
+    {
+        if (identitySlot.IdentityID != identity->IdentityID)
+            continue;
+        identitySlot.Exists = identity->Exists;
+        identitySlot.JobID = identity->JobID;
+        identitySlot.JobLevel = identity->JobLevel;
+        identitySlot.BaseLevel = identity->Exists == true ? identity->BaseLevel : 0;
+        identitySlot.HasRiding = identity->Exists == true && PCCheckSkill(*identity, ROWOW_SKILL_KN_RIDING) > 0;
+    }
     // A character that never had an identity: the zeny its first one starts with is the slots' from now
     if (identity->IsZenyShared == false)
     {
@@ -2930,31 +3017,20 @@ bool ROWOWMod::SelectIdentitySlot(Player* player, uint8 slot)
         identity->IsZenyShared = true;
     }
 
-    // One transaction saves the character as it is now (this identity's rows, its put away set's and the bags'), the slots and the slot picked.  It's
-    // queued (a save can't be committed directly), so the next identity is read from its own rows, which this doesn't write, and gets the account's
+    // One transaction saves the character as it is now (this identity's rows, its put away set's and the bags'), the slot picked, and the caller's rows.
+    // It's queued (a save can't be committed directly), so the next identity is read from its own rows, which this doesn't write, and gets the account's
     // variables and the zeny from this one
+    identity->Slot = slot;
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     player->SaveToDB(trans, false, false);
-    for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-    {
-        ROWOWIdentitySlot& identitySlot = identity->Slots[slotIndex];
-        if (identitySlot.IdentityID == 0 || identitySlot.IsStored == true)
-            continue;
-        std::string name = identitySlot.Name;
-        CharacterDatabase.EscapeString(name);
-        trans->Append("REPLACE INTO `mod_rowow_identity_slot` (`guid`, `slot`, `identity`, `name`) VALUES ({}, {}, {}, '{}')", guid, slotIndex + 1, identitySlot.IdentityID, name);
-        identitySlot.IsStored = true;
-    }
-    // The head goes with the character once a slot has had an identity (this one, saved above, when no row had it yet)
+    appendRows(trans, *identity);
+    CharacterDatabase.CommitTransaction(trans);
+
+    // The identity in this one's place, with what the identities share: the head (the identity's own rows keep only a copy), the job history, the job
+    // sprite picked and the options
     bool isHairShared = identity->IsHairShared == true || (identity->Exists == true && identity->HairStyle != 0);
     uint8 hairStyle = identity->HairStyle;
     uint8 hairColor = identity->HairColor;
-    trans->Append("REPLACE INTO `mod_rowow_identity_character` (`guid`, `slot`, `zeny`, `hair_style`, `hair_color`, `sprite_job`, `peco_mount_look`, `autoloot`, `hp_regen_type`, `sp_regen_rule`, `hidden_looks`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
-        guid, slot, identity->Zeny, isHairShared == true ? hairStyle : 0, isHairShared == true ? hairColor : 0, identity->SpriteJobID, identity->IsPecoMountLookEnabled == true ? 1 : 0,
-        identity->IsAutolootEnabled == true ? 1 : 0, identity->IsWarcraftHPRegen == true ? 0 : 1, identity->IsFiveSecondRuleSPRegen == true ? 1 : 0, identity->HiddenLookMask);
-    CharacterDatabase.CommitTransaction(trans);
-
-    // The slot's identity in this one's place
     std::array<ROWOWIdentitySlot, ROWOW_IDENTITY_SLOT_COUNT> slots = identity->Slots;
     ROWOWScriptVariables accountVariables = identity->AccountVariables;
     uint32 zeny = identity->Zeny;
@@ -2972,11 +3048,10 @@ bool ROWOWMod::SelectIdentitySlot(Player* player, uint8 slot)
     identity->CharacterGUID = guid;
     identity->Slots = slots;
     identity->Slot = slot;
-    identity->IdentityID = slots[slot - 1].IdentityID;
+    identity->IdentityID = identityID;
     identity->Zeny = zeny;
     identity->IsZenyShared = true;
     identity->MapKey = mapKey;
-    // The look the slots share: the head (the slot's own rows keep only a copy), the job history and the job sprite picked
     if (isHairShared == true)
     {
         identity->HairStyle = hairStyle;
@@ -2990,20 +3065,9 @@ bool ROWOWMod::SelectIdentitySlot(Player* player, uint8 slot)
     identity->IsWarcraftHPRegen = isWarcraftHPRegen;
     identity->IsFiveSecondRuleSPRegen = isFiveSecondRuleSPRegen;
     identity->HiddenLookMask = hiddenLookMask;
-    LoadIdentityRows(player, *identity);
+    LoadIdentityRows(player, *identity); // (Its Ragnarok class, and the check of its record: LoadIdentityRows)
     identity->AccountVariables = accountVariables; // Its rows may not have the save above yet
-    LOG_INFO("module.ROWOW", "{} changed Ragnarok Online save slot {} for {} ({}, identity {})", player->GetName(), oldSlot, slot,
-        identity->Exists == true ? "an identity" : "none yet", identity->IdentityID);
-
-    // On the open page the slot's bags are shown, whatever the last slot had (an empty one has no bags to have been viewing; Nathan 2026-11-09)
-    identity->IsPageShown = wasPageShown;
-    if (wasPageShown == true)
-        StartViewingROSet(player);
-    else
-        SendRagnarokPageToClient(player);
-    SendROStatusToClient(player);
-    SendHairToClient(player);
-    return true;
+    return identity;
 }
 
 bool ROWOWMod::MakeIdentitySlotName(std::string const& name, std::string& nameOut, std::string& errorOut)

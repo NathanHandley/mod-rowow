@@ -44,6 +44,7 @@ public:
             Player::SetWorldBankEnabled(WORLD_BANK_RAGNAROK, true);
             ROWOW->RegisterWorldEquipment();
             ROWOW->RegisterGameFormHandler(); // MW-DEV stage 10 chunk 10.2: the core holds the RO form's seam (before its class ownership is built)
+            ROWOW->RegisterClassHandler(); // MW-DEV stage 10 chunk 10.3: the Ragnarok classes' world handler (ROWOW_ClassHandler.cpp)
         }
     }
 
