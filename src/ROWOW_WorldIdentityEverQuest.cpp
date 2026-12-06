@@ -105,7 +105,7 @@ void ROWOWMod::RefreshEverQuestIdentityLookDisplay(Player* player)
 void ROWOWMod::EndEverQuestMentorshipForROWorld(Player* player)
 {
     // No mentorship in the RO world (Nathan 2026-11-14): it's ended before the trip there, while the character still stands on its Warcraft map.
-    // The arrival keeps the character's level to give back on leaving (EnterROForm's WoWLevel), so a borrowed level has to be handed back first,
+    // The arrival keeps the character's level to give back on leaving (the core's own values, taken as EnterROForm starts), so a borrowed level has to be handed back first,
     // or the character would come back out at it.  The partner's half ends at their next check.  mod-everquest refuses to start one in the form
 #if ROWOW_HAS_MOD_EVERQUEST
     if (player != nullptr && EverQuest->IsEnabled == true)

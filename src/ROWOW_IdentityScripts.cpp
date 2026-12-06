@@ -49,6 +49,10 @@ using namespace Acore::ChatCommands;
 
 namespace
 {
+    // MW-DEV stage 10 chunk 10.2 (research 15 R9): how long after a form ended an empty action button from the client is taken as its answer to
+    // that form's bar
+    constexpr uint32 ROWOW_FORM_END_ACTION_GUARD_IN_MS = 3000;
+
     void SendNotInROFormMessage(Player* player)
     {
         ChatHandler(player->GetSession()).SendSysMessage("You can't do that as your Ragnarok Online self.");
@@ -710,20 +714,13 @@ public:
 
     void OnPlayerSaveCharacterValues(Player* player, CharacterDatabaseTransaction trans, PlayerSaveValues& values) override
     {
-        // The character row keeps the character's own values, and the identity's go to its row in the same transaction
+        // The character row keeps the character's own values (the core writes them while the form is on: MW-DEV stage 10 chunk 10.2), and the
+        // identity's go to its row in the same transaction
         ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
         if (identity == nullptr)
             return;
         if (identity->IsInForm == true)
-        {
             ROWOW->KeepLiveWoWPowers(player, *identity); // With Midgard Worldwalker its own powers are live in the form: saved as they are now
-            values.Level = identity->WoWLevel;
-            values.XP = identity->WoWXP;
-            values.Money = identity->WoWMoney;
-            values.Health = identity->WoWHealth;
-            for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
-                values.Powers[powerIndex] = identity->WoWPowers[powerIndex];
-        }
         ROWOW->SaveIdentity(player, trans, values.IsInventorySaved);
     }
 
@@ -878,6 +875,17 @@ public:
             ROWOW->StopViewingROSet(player);
         if (ROWOW->IsInROForm(player) == false)
         {
+            // MW-DEV stage 10 chunk 10.2 (research 15 R9): the client answers an action bar list with an empty button for each one it clears, and an
+            // answer that comes in just after a form ended belongs to that form's bar, not the character's: it would delete the character's button
+            if (packet.GetOpcode() == CMSG_SET_ACTION_BUTTON && player->GetGameFormEndedMSAgo() < ROWOW_FORM_END_ACTION_GUARD_IN_MS)
+            {
+                WorldPacket packetCopy(packet);
+                uint8 button = 0;
+                uint32 packedAction = 0;
+                packetCopy >> button >> packedAction;
+                if (packedAction == 0)
+                    return false;
+            }
             // auction_register's itemdb_canauction, for a character listing an RO item out of the form (in the form every auction is refused)
             if (packet.GetOpcode() == CMSG_AUCTION_SELL_ITEM && IsAuctionSaleRestricted(player, packet) == true)
             {
@@ -3634,7 +3642,21 @@ public:
         if (player == nullptr)
             return false;
         if (mode == "on")
+        {
+            // MW-DEV stage 10 chunk 10.2: only on a Ragnarok map, where the form stays (off one the arrival's safety net ended it at once, before the
+            // client answered the form's action bar, and the character's saved bar was deleted: TODO T152 e); the core refuses it there too
+            if (ROWOW->IsROMap(player->GetMapId()) == false)
+            {
+                handler->SendErrorMessage("The Ragnarok Online form can be turned on only on a Ragnarok map.");
+                return false;
+            }
             ROWOW->EnterROForm(player);
+            if (ROWOW->IsInROForm(player) == false)
+            {
+                handler->SendErrorMessage("The Ragnarok Online form did not start (another world's form is on, or a transfer is under way).");
+                return false;
+            }
+        }
         else if (mode == "off")
             ROWOW->LeaveROForm(player);
         else

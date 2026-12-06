@@ -438,7 +438,10 @@ bool ROWOWMod::PCAdoptRequest(Player* parent, Player* baby)
         return false;
     }
     ROWOWFamily family = GetFamily(parent);
-    Player* partner = family.PartnerID != 0 ? FindIdentityPlayer(family.PartnerID, true) : nullptr;
+    // MW-DEV stage 10 chunk 10.2: the partner on the parent's RO map (unless from the NPC world update): this runs on the parent's map thread from a
+    // script, and must not read the identity of a partner another map thread is changing.  A partner elsewhere is "not found", as one offline
+    Player* partner = family.PartnerID == 0 ? nullptr : (IsInNpcWorldUpdate == true ? FindIdentityPlayer(family.PartnerID, true) :
+        FindFamilyPlayerOnMap(parent, family.PartnerID));
     int32 response = family.PartnerID == 0 ? ROWOW_ADOPT_MARRIED_AND_PARTY : PCTryAdopt(parent, partner, baby, false);
     if (response != ROWOW_ADOPT_ALLOWED)
     {

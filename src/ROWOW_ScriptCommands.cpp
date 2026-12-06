@@ -1516,6 +1516,10 @@ void ROWOWMod::RegisterNpcScriptCommands()
             return ROWOWScriptValue::FromNumber(0);
         std::string name = GetTextArgument(arguments, 0);
         Player* partner = normalizePlayerName(name) == true ? ObjectAccessor::FindPlayerByName(name) : nullptr;
+        // MW-DEV stage 10 chunk 10.2: the partner only on the run's map, or from the world update (as adopt): a run on a map thread must not read the
+        // identity of a player another map thread is changing (since 10.2 a form is left on the player's own map thread, before a far teleport)
+        if (IsInNpcWorldUpdate == false && partner != nullptr && partner->GetMap() != player->GetMap())
+            partner = nullptr;
         return ROWOWScriptValue::FromNumber(PCMarriage(player, partner) == true ? 1 : 0);
     });
     engine->RegisterCommand("wedding", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const&)
@@ -1544,7 +1548,9 @@ void ROWOWMod::RegisterNpcScriptCommands()
         if (parent == nullptr || baby == nullptr)
             return ROWOWScriptValue::FromNumber(ROWOW_ADOPT_CHARACTER_NOT_FOUND);
         ROWOWFamily family = GetFamily(parent);
-        Player* partner = family.PartnerID != 0 ? FindIdentityPlayer(family.PartnerID, true) : nullptr;
+        // MW-DEV stage 10 chunk 10.2: the partner, too, only on the run's map unless from the world update (see marriage)
+        Player* partner = family.PartnerID == 0 ? nullptr : (IsInNpcWorldUpdate == true ? FindIdentityPlayer(family.PartnerID, true) :
+            FindFamilyPlayerOnMap(parent, family.PartnerID));
         int32 response = PCTryAdopt(parent, partner, baby, false);
         if (response == ROWOW_ADOPT_ALLOWED)
             PCAdoptRequest(parent, baby);

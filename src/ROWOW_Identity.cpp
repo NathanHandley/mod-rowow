@@ -2258,6 +2258,12 @@ void ROWOWMod::EnterROForm(Player* player)
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->IsInForm == true)
         return;
+    // MW-DEV stage 10 chunk 10.2 (T24): the character's own values (level, experience, money, health, powers, power type) are the core's: it takes
+    // them from the unit here, once, before anything of the identity changes, and refuses the form while another world's is on, during a transfer
+    // to another world, or off a Ragnarok map (a form that must end at once loses the character's action bar)
+    player->InterruptNonMeleeSpells(false);
+    if (player->BeginGameForm(MW_WORLD_MIDGARD) == false)
+        return;
     identity->IsViewingROSet = false; // The carried set below is the form's now in any case
 
     // An arrival with no identity makes one (the Ragnarok page makes them, but a GM's teleport may come first).  The start items are given once the
@@ -2281,15 +2287,7 @@ void ROWOWMod::EnterROForm(Player* player)
         }
     }
 
-    // The character's own values, put back on leaving
-    player->InterruptNonMeleeSpells(false);
-    identity->WoWLevel = player->GetLevel();
-    identity->WoWXP = player->GetUInt32Value(PLAYER_XP);
-    identity->WoWMoney = player->GetMoney();
-    identity->WoWHealth = player->GetHealth();
-    for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
-        identity->WoWPowers[powerIndex] = player->GetPower(Powers(powerIndex));
-    identity->WoWPowerType = uint8(player->getPowerType());
+    // The character's own attack times, put back on leaving (its other own values were taken by the core above)
     for (uint8 attackType = 0; attackType < MAX_ATTACK; attackType++)
         identity->WoWAttackTimes[attackType] = player->GetAttackTime(WeaponAttackType(attackType));
     // Its stance or form, from one of its own spells: the arrival takes it off with the buffs, and leaving puts it back (RestoreWoWShapeshift)
@@ -2373,7 +2371,9 @@ void ROWOWMod::CompleteROFormChange(Player* player)
     // A safety net for an arrival that didn't come through OnPlayerSendInitialPacketsBeforeAddToMap
     ROWOWIdentity* identity = GetIdentity(player);
     bool isROMap = IsROMap(player->GetMapId());
-    if (isROMap == true && identity->IsInForm == false && identity->IsLeavingForReset == false)
+    // (MW-DEV stage 10 chunk 10.2: nor under the core's hold, the forced leave on this map before a transfer to another world, which goes on to
+    // the departure below)
+    if (isROMap == true && identity->IsInForm == false && identity->IsLeavingForReset == false && player->IsGameFormHeld() == false)
     {
         EnterROForm(player);
         return;
@@ -2456,10 +2456,11 @@ void ROWOWMod::CompleteROFormChange(Player* player)
         // character left it), only the look is left over, since the character row never stops having the character's own values
         // The character's own health and powers are put back after, as the auras coming and going change them (leaving the form,
         // the values it entered with: setting them before its passive auras were back held them under the lower maximums)
-        uint32 health = identity->IsFormDeparturePending == true ? std::max<uint32>(1, identity->WoWHealth) : player->GetHealth();
+        MWGameFormOwnValues const& ownValues = player->GetGameFormOwnValues();
+        uint32 health = identity->IsFormDeparturePending == true ? std::max<uint32>(1, ownValues.health) : player->GetHealth();
         uint32 powers[MAX_STOCK_POWERS];
         for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
-            powers[powerIndex] = identity->IsFormDeparturePending == true ? identity->WoWPowers[powerIndex] : player->GetPower(Powers(powerIndex));
+            powers[powerIndex] = identity->IsFormDeparturePending == true ? ownValues.powers[powerIndex] : player->GetPower(Powers(powerIndex));
         if (identity->IsFormDeparturePending == true)
             RemovePositiveAuras(player, [this](uint32 spellID) { return HeadSpellIDs.find(spellID) != HeadSpellIDs.end() || HeadgearSpellIDs.find(spellID) != HeadgearSpellIDs.end(); });
         RemoveROFormAuras(player);
@@ -3264,19 +3265,21 @@ void ROWOWMod::LeaveROForm(Player* player)
     SyncIdentitySP(player, *identity); // Before the form power mask comes off and the SP maximum with it
     player->InterruptNonMeleeSpells(false);
     identity->IsInForm = false;
+    player->EndGameForm(MW_WORLD_MIDGARD); // MW-DEV stage 10 chunk 10.2: with the flag; the own values below are the core's
     UpdateCarriedSet(player, *identity); // The character's own carried set back on it, the form's put away
     GrantIdentitySkillSpells(player, *identity); // Out of the form, it knows none of them
 
     // The character's own values back: its own powers first (the form power mask off), so their maxima are back before the saved values go on
+    MWGameFormOwnValues const& ownValues = player->GetGameFormOwnValues();
     player->SetFormPowerMask(0);
-    player->SetLevel(identity->WoWLevel, true);
-    player->SetUInt32Value(PLAYER_XP, identity->WoWXP);
-    player->SetUInt32Value(PLAYER_NEXT_LEVEL_XP, sObjectMgr->GetXPForLevel(identity->WoWLevel));
+    player->SetLevel(ownValues.level, true);
+    player->SetUInt32Value(PLAYER_XP, ownValues.xp);
+    player->SetUInt32Value(PLAYER_NEXT_LEVEL_XP, sObjectMgr->GetXPForLevel(ownValues.level));
     // MW-DEV stage 6 chunk 6.4b: the core's talent pass waits while a form is on (the form's level is not the character's), so it runs now, with the
     // character's own level back: talents held or brought back by what changed meanwhile, before the hidden spells and passives come back below
     player->InitTalentForLevel();
-    player->SetMoney(identity->WoWMoney);
-    player->setPowerType(Powers(identity->WoWPowerType));
+    player->SetMoney(ownValues.money);
+    player->setPowerType(Powers(ownValues.powerType));
     for (uint8 attackType = 0; attackType < MAX_ATTACK; attackType++)
         if (identity->WoWAttackTimes[attackType] != 0)
             player->SetAttackTime(WeaponAttackType(attackType), identity->WoWAttackTimes[attackType]);
@@ -3286,9 +3289,9 @@ void ROWOWMod::LeaveROForm(Player* player)
     player->UpdateManaRegen();
     if (player->IsAlive() == true)
     {
-        player->SetHealth(std::max<uint32>(1, identity->WoWHealth));
+        player->SetHealth(std::max<uint32>(1, ownValues.health));
         for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
-            player->SetPower(Powers(powerIndex), identity->WoWPowers[powerIndex]);
+            player->SetPower(Powers(powerIndex), ownValues.powers[powerIndex]);
     }
 
     // The character's spells and action bars back.  Arriving on a map, the client was just sent them all
@@ -3349,7 +3352,7 @@ void ROWOWMod::KeepLiveWoWPowers(Player* player, ROWOWIdentity& identity) const
     uint32 formPowerMask = player->GetFormPowerMask();
     for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
         if ((formPowerMask & (1u << powerIndex)) != 0)
-            identity.WoWPowers[powerIndex] = player->GetPower(Powers(powerIndex));
+            player->SetGameFormOwnPower(Powers(powerIndex), player->GetPower(Powers(powerIndex)));
 }
 
 void ROWOWMod::OpenWorldwalker(Player* player)
@@ -3386,7 +3389,7 @@ void ROWOWMod::OpenWorldwalker(Player* player)
         player->SetPower(POWER_RO_SP, std::min(formSP, player->GetMaxPower(POWER_RO_SP)));
         for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
             if ((openedPowerMask & (1u << powerIndex)) != 0)
-                player->SetPower(Powers(powerIndex), std::min(identity->WoWPowers[powerIndex], player->GetMaxPower(Powers(powerIndex))));
+                player->SetPower(Powers(powerIndex), std::min(player->GetGameFormOwnValues().powers[powerIndex], player->GetMaxPower(Powers(powerIndex))));
     }
     ChatHandler(player->GetSession()).SendSysMessage("Midgard Worldwalker: your own abilities are open to you in Midgard.");
 }

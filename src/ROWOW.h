@@ -2362,14 +2362,10 @@ struct ROWOWIdentity : public DataMap::Base
     uint32 MapKey = 0; // The map key it was last on (GetMapKey), 0 for none yet: a change on the same WoW map is RO's map change (UpdateMapKey)
     uint32 LoginDeathTimer = 0; // Logged in after logging out dead: dies again where it lies when this runs out (UpdateLoginDeath)
 
-    // While in the form: the character's own values, put back on leaving and saved in place of the form's
+    // While in the form: the character's own attack times and stance, put back on leaving.  Its own level, experience, money, health, powers and
+    // power type are the core's (MW-DEV stage 10 chunk 10.2: Player::BeginGameForm takes them, Player::GetGameFormOwnValues gives them back, and
+    // the character's saves write them)
     bool IsInForm = false;
-    uint8 WoWLevel = 0;
-    uint32 WoWXP = 0;
-    uint32 WoWMoney = 0;
-    uint32 WoWHealth = 0;
-    uint32 WoWPowers[MAX_STOCK_POWERS] = { };  // The stock seven (the characters.power1..7 columns), not MAX_POWERS: SHARED.md 11
-    uint8 WoWPowerType = 0;
     uint32 WoWAttackTimes[ROWOW_ATTACK_TYPE_COUNT] = { };
     uint32 WoWShapeshiftSpellID = 0; // The stance or form the character came in with (the arrival takes it off), 0 for none or not known
     std::vector<uint32> HiddenSpellIDs; // The character's spells the client was told to forget for the form
@@ -2788,7 +2784,7 @@ public:
     // dead: death empties the power) would write 0 over the saved SP.  The player's map thread
     void SyncIdentitySP(Player* player, ROWOWIdentity& identity) const;
     // Midgard Worldwalker: a stock power in the RO form's power mask is the character's own and live in the form (not saved and put back).  Its
-    // value at this moment goes into the values put back on leaving and saved with the character row (WoWPowers).  The player's map thread
+    // value at this moment goes into the values put back on leaving and saved with the character row (the core's: Player::SetGameFormOwnPower).  The player's map thread
     void KeepLiveWoWPowers(Player* player, ROWOWIdentity& identity) const;
     void OpenWorldwalker(Player* player); // For a character already in the form (it just earned the achievement): its hidden spells and passives back
     void InitNewIdentity(ROWOWIdentity& identity) const; // A level 1 Novice (rAthena's new character), saving at the start point
@@ -2915,6 +2911,7 @@ public:
 
     // Where the RO equipment worn is (ROWOW_WorldEquipment.cpp): world ROWOW_MAP_WORLD's equipment, a slot per position bit, a set per identity
     void RegisterWorldEquipment(); // At startup
+    void RegisterGameFormHandler(); // At startup (OnAfterConfigLoad): the RO form's MWGameFormHandler (ROWOW_ClassHandler.cpp, MW-DEV stage 10 chunk 10.2)
     static uint8 GetWornSlot(uint32 equipPosition); // The lowest position bit's number (ROWOW_WORN_SLOT_COUNT for none)
     static uint32 GetWornEquipPosition(uint8 slot, ROWOWItem const* roItem); // The positions an item in a slot is worn in
     uint32 GetWornEquipPositionOfSlot(ROWOWIdentity const& identity, uint8 slot) const; // The index entry whose item is in a slot, 0 for none
