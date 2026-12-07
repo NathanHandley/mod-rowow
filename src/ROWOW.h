@@ -2397,6 +2397,12 @@ struct ROWOWClassLinks : public DataMap::Base
     bool IsCheckPending = false; // A linked identity was loaded: its class record is compared with it by the session update (CheckClassProgressAtLoad)
     bool IsIdentitySelectPending = false; // A class switch ended: the identity in use follows the active Ragnarok class at the next update that may
     bool IsReportPending = false; // A report the core refused for now (a class switch pending): sent again at the next update
+    // MW-DEV stage 10 chunk 10.5: the classes a change of roles or alignment closed (OnClassClosed), whose identity's worn and carried sets the session
+    // update mails (MailClosedClassIdentity) once the player is settled; and the saves asked for while the identity had something unsaved.  Memory
+    // only: a logout drops them, and the next login (IsClosedCheckPending) or change of roles or alignment offers such a class again
+    std::set<uint16> ClosedClassIDsToMail;
+    uint8 ClosedMailSaveRequests = 0;
+    bool IsClosedCheckPending = false; // The links were read (a login): the session update marks every linked class closed and in no slot again
 };
 
 // Marriage and adoption (ROWOW_Family.cpp, Nathan 2026-11-11): an RO identity's family, by the other identities' IDs (0 for none)
@@ -2969,6 +2975,11 @@ public:
     void CheckClassProgressAtLoad(Player* player, ROWOWIdentity& identity);
     bool SetClassLevelFromCore(Player* player, uint16 classID, uint8 level, std::string* refusal);
     bool CanSwitchROClass(Player* player, uint8 slot, uint16 toClassID, std::string& reason);
+    // MW-DEV stage 10 chunk 10.5 (MWDevNotes research 15 section 5.3, R8): a Ragnarok class closed by a change of roles or alignment (the handler's
+    // OnClassClosed marks it) has its linked identity's worn set (world equipment, set = the identity ID) and carried set (the put away set) mailed by
+    // the core's dormant mail (Player::PrepareClassModuleMail), from the session update once the player is settled (MailClosedClassIdentity: true when
+    // it is done with the class, mailed or not; false to try again at a later update).  The identity itself, its link and its record stay
+    bool MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links, uint16 classID);
     static uint8 GetWornSlot(uint32 equipPosition); // The lowest position bit's number (ROWOW_WORN_SLOT_COUNT for none)
     static uint32 GetWornEquipPosition(uint8 slot, ROWOWItem const* roItem); // The positions an item in a slot is worn in
     uint32 GetWornEquipPositionOfSlot(ROWOWIdentity const& identity, uint8 slot) const; // The index entry whose item is in a slot, 0 for none
