@@ -56,7 +56,11 @@
 //   changes jobs as before.
 // - D367: a Ragnarok class owns no spell or skill line of the character's tables (its skills are its identity's temporary spells, learned only in the
 //   form).  D368: no comparable equipment groups (its gear is the identity's world equipment set).  D369: no carried class inventory.  The travel spells
-//   are character-wide.  CanBePrimary stays false (chunk 10.10).
+//   are character-wide.
+// - MW-DEV chunk 10.10 (research 15a section 4): CanBePrimary says true, so a Ragnarok class may be the Primary through the class switch engine (where it
+//   may be is chunk 10.11's place rule; until then a GM's .mwclass set, in place).  Its level is then the character's: a report (SetClassProgress)
+//   moves the character's own level with it.  A border request (MWClassSwitchRequest::border, the system's own change for the place) is let through on
+//   a Ragnarok map outside the form; the form and the identity's busy states still refuse it.  GetFirstClassFor is chunk 10.11's (not overridden yet).
 //
 // Threads.  Startup: RegisterClassHandler runs once in OnAfterConfigLoad (not on a reload), before BuildClassOwnership; the handler object holds no data,
 // its lookups read the core's registry (frozen at startup) or answer constants, so any thread may call them.  Per player: ROWOWClassLinks (the links)
@@ -147,10 +151,13 @@ namespace
         // Nothing is taken away: the identity stays linked and stored (research 15 section 3.4)
         void OnClassDeactivated(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/) override { }
 
-        bool CanSwitch(Player* player, uint8 slot, MWClassId /*from*/, MWClassId to, MWClassSwitchRequest const& /*request*/, std::string& reason) const override
+        bool CanSwitch(Player* player, uint8 slot, MWClassId /*from*/, MWClassId to, MWClassSwitchRequest const& request, std::string& reason) const override
         {
-            return ROWOW->CanSwitchROClass(player, slot, to.world == MW_WORLD_MIDGARD ? to.id : 0, reason);
+            return ROWOW->CanSwitchROClass(player, slot, to.world == MW_WORLD_MIDGARD ? to.id : 0, reason, request.border);
         }
+
+        // MW-DEV chunk 10.10: a Ragnarok class may be the Primary (the core's gate asks this; a constant, any thread)
+        bool CanBePrimary() const override { return true; }
 
         // However it ended, the identity in use is looked at again (a class that left: back to the save slot's identity)
         void OnClassSwitchEnded(Player* player, uint8 /*outcome*/) override
@@ -441,6 +448,9 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     {
         LOG_ERROR("module.ROWOW", "{} ({}): the link of Ragnarok class {} {} to identity {} did not commit, so the class has no identity yet ({}; the next login tries again)",
             player->GetName(), player->GetGUID().GetCounter(), classID, GetROClassName(classID), identityID, why);
+        // MW-DEV chunk 10.10b: the class record SetClassProgress changed in memory goes back exactly (a seated Primary's own level never moved: the core
+        // moves it only at the next update)
+        player->UndoClassProgress(cls);
         return 0;
     }
     ROWOWClassLink& link = links->LinksByClassID[classID];
@@ -575,6 +585,7 @@ void ROWOWMod::RunClassIdentityFill(Player* player)
         {
             LOG_ERROR("module.ROWOW", "{} ({}): the class fill's link of identity {} to Ragnarok class {} {} did not commit (the next login tries again)", player->GetName(),
                 player->GetGUID().GetCounter(), candidate.IdentityID, classID, GetROClassName(classID));
+            player->UndoClassProgress(MWClassId(MW_WORLD_MIDGARD, classID));   // MW-DEV chunk 10.10b
             continue;
         }
         ROWOWClassLink& link = links->LinksByClassID[classID];
@@ -758,13 +769,14 @@ bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID)
     return true;
 }
 
-bool ROWOWMod::CanSwitchROClass(Player* player, uint8 /*slot*/, uint16 /*toClassID*/, std::string& reason)
+bool ROWOWMod::CanSwitchROClass(Player* player, uint8 /*slot*/, uint16 /*toClassID*/, std::string& reason, bool border)
 {
     // A Ragnarok class going into or out of a slot: never in its world or its form (the identity in use changes with it), nor while the identity is busy
     // (the engine itself refuses in combat, dead, in a form, and while the page's bags are on the character).  The class matrix and "offered" are the
-    // engine's; the Primary slot is closed by the core's gate until chunk 10.10
+    // engine's; the Primary slot is the core's gate's (open since chunk 10.10).  MW-DEV chunk 10.10 (research 15a section 2.3): a border request (the
+    // system's own change for the place, GM .mwclass set until chunk 10.11) is let through on a Ragnarok map, never in the form
     ROWOWIdentity const* identity = GetIdentity(player);
-    if (identity->IsInForm == true || IsROMap(player->GetMapId()) == true)
+    if (identity->IsInForm == true || (border == false && IsROMap(player->GetMapId()) == true))
     {
         reason = "You can't change a Ragnarok Online class in the Ragnarok Online world.";
         return false;
