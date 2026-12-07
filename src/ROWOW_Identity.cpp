@@ -1978,6 +1978,9 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
     identity->Fame = fields[35].Get<int32>();
     identity->CarriedSet = fields[36].Get<uint8>();
     identity->SavedCarriedSet = identity->CarriedSet;
+    // MW-DEV chunk W1 (T127): saved with the form's set in the stock slots, the core's freeze starts with this load (IsROSetInCarriedSlots); the client's
+    // flag is told by the player's next update (SendCarriedFreezeChange)
+    identity->IsCarriedFreezeMessagePending = identity->CarriedSet == ROWOW_CARRIED_SET_RO;
 
     if (QueryResult actionResult = CharacterDatabase.Query("SELECT `button`, `action` FROM `mod_rowow_identity_action` WHERE `guid` = {}", guid))
     {
@@ -2708,14 +2711,59 @@ void ROWOWMod::UpdateCarriedSet(Player* player, ROWOWIdentity& identity)
     }
     // Only a set saved wrong (or a mixed one too full) leaves anything with no room
     MailCarriedItems(player, unplacedItems);
+    // MW-DEV chunk W1 (TODO T127): the core's freeze follows the set in the stock slots (IsROSetInCarriedSlots below); the client's flag is told now, or
+    // at the player's next update when the character isn't in the world (an arrival's hook runs before it's on the map)
+    bool isFreezeChanged = identity.CarriedSet == ROWOW_CARRIED_SET_RO || carriedSet == ROWOW_CARRIED_SET_RO;
     identity.CarriedSet = carriedSet;
     identity.AreStowedItemsChanged = true;
+    if (isFreezeChanged == true)
+    {
+        identity.IsCarriedFreezeMessagePending = true;
+        SendCarriedFreezeChange(player, identity);
+    }
 }
 
 bool ROWOWMod::IsROSetCarried(Player* player) const
 {
     ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
     return identity != nullptr && (identity->IsInForm == true || identity->IsViewingROSet == true) && identity->CarriedSet == ROWOW_CARRIED_SET_RO;
+}
+
+namespace
+{
+    // MW-DEV chunk W1 (MWDevNotes research 19 section 5, D581; TODO T127, T143 c): the test the core asks (Player::AreCarriedSlotsBorrowed, test 2) for
+    // whether the form's carried set is in the stock carried slots: CarriedSet, what is in them, never IsROSetCarried, which also asks the form or the
+    // page and is false for a character saved in the form until its arrival has entered the form.  A plain read of the identity in the player's custom
+    // data, as IsInROForm: never GetIdentity, which loads (blocking reads, a class link) and must not run from a store's test or in the middle of the
+    // core's login load.  So before the identity's first load in a session (the login's arrival hook, OnPlayerSendInitialPacketsBeforeAddToMap, loads it)
+    // this answers false: the core's load and the login's 0x547 see no set; the load marks the message (LoadIdentityRows) and the next update sends it.
+    // Threads: the caller's, which is the player's own (its map thread, or the world thread at a login, a command or a map change); CarriedSet is
+    // written only by UpdateCarriedSet and the load, on the player's own thread too
+    bool IsROSetInCarriedSlots(Player* player)
+    {
+        if (player == nullptr)
+            return false;
+        ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+        return identity != nullptr && identity->IsLoaded == true && identity->CarriedSet == ROWOW_CARRIED_SET_RO;
+    }
+}
+
+void ROWOWMod::RegisterCarriedSlotsUser()
+{
+    // At startup (OnAfterConfigLoad, only while the module is enabled), before any session exists: the core's registry is read only after
+    Player::RegisterCarriedSlotsUser(&IsROSetInCarriedSlots);
+}
+
+void ROWOWMod::SendCarriedFreezeChange(Player* player, ROWOWIdentity& identity)
+{
+    // The core sends SMSG_MW_INVENTORY (its frozen flag) only once the login's message went and with the character in the world: an arrival's hook
+    // (EnterROForm, LeaveROForm) runs before the character is on the map, and a login's load after the login's message, so the flag then waits for the
+    // player's next update (ROWOW_ItemScripts.cpp OnPlayerUpdate).  The player's own thread
+    if (identity.IsCarriedFreezeMessagePending == false || player->IsInWorld() == false || player->GetSession() == nullptr ||
+        player->GetSession()->PlayerLoading() == true || player->GetSession()->PlayerLogout() == true)
+        return;
+    identity.IsCarriedFreezeMessagePending = false;
+    player->OnCarriedFreezeChanged();
 }
 
 bool ROWOWMod::IsStartBagMoveRefused(Player* player, uint8 sourceBag, uint8 sourceSlot, uint8 destinationBag, uint8 destinationSlot) const

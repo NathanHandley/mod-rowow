@@ -45,6 +45,7 @@ public:
             ROWOW->RegisterWorldEquipment();
             ROWOW->RegisterGameFormHandler(); // MW-DEV stage 10 chunk 10.2: the core holds the RO form's seam (before its class ownership is built)
             ROWOW->RegisterClassHandler(); // MW-DEV stage 10 chunk 10.3: the Ragnarok classes' world handler (ROWOW_ClassHandler.cpp)
+            ROWOW->RegisterCarriedSlotsUser(); // MW-DEV chunk W1 (T127): the core's freeze asks whether the form's set is in the stock slots
         }
     }
 

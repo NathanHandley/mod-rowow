@@ -2326,6 +2326,8 @@ struct ROWOWIdentity : public DataMap::Base
     uint8 SavedCarriedSet = ROWOW_CARRIED_SET_NONE; // ... as last saved, which is with the inventory's rows (a save of the money alone keeps it)
     std::vector<ROWOWStowedItem> StowedItems; // The other carried set, put away
     bool AreStowedItemsChanged = false; // The sets changed since the last save with the inventory: the next update saves (see OnPlayerUpdate)
+    bool IsCarriedFreezeMessagePending = false; // MW-DEV chunk W1: the form's set went into or out of the stock slots (or was found in them at the load)
+                                                // where the client couldn't be told: told at the next arrival (SendCarriedFreezeChange)
 
     ROWOWStatus BaseStatus; // base_status: from the job, stats, gear and skills (status_calc_pc_sub)
     ROWOWStatus Status; // battle_status: the base status with the statuses' changes (status_calc_bl_main); what the RO rules read
@@ -2722,6 +2724,11 @@ public:
     void SaveIdentityStowedItems(Player* player, ROWOWIdentity& identity, CharacterDatabaseTransaction trans) const; // Only with the inventory's rows
     bool IsROSetCarried(Player* player) const; // The form's carried set is on the character: in the form, or out of it on the Ragnarok page
     bool IsStartBagMoveRefused(Player* player, uint8 sourceBag, uint8 sourceSlot, uint8 destinationBag, uint8 destinationSlot) const; // The Adventurer's Bags stay in the bag slots
+    // MW-DEV chunk W1 (MWDevNotes research 19, D581, TODO T127): the core freezes the four carried inventories while a module's set is in the stock
+    // slots, which it asks the module; its stand-in test (any Midgard item in them) is gone.  The answer is CarriedSet == ROWOW_CARRIED_SET_RO, what is
+    // in the slots (in the form, on the Ragnarok page, and a character saved in the form before its arrival enters it).  Until chunk W3b retires the swap
+    void RegisterCarriedSlotsUser(); // At startup (OnAfterConfigLoad), before any session exists
+    void SendCarriedFreezeChange(Player* player, ROWOWIdentity& identity); // The core's 0x547 again if the set went in or out (IsCarriedFreezeMessagePending)
 
     // The character window's Ragnarok page (the RO_Identity addon), out of the form: the identity's look, equipment and bags, making a new identity, and
     // the way into the RO world.  The page tells the client under the ROWOWPAGE prefix (see SendRagnarokPageToClient)
