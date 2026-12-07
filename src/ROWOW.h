@@ -2353,6 +2353,12 @@ struct ROWOWIdentity : public DataMap::Base
     bool IsFormArrivalPending = false;
     bool IsFormDeparturePending = false;
     bool IsNewIdentityPending = false; // The first entry, whose start items are given once in the world
+    // MW-DEV stage 10 chunk 10.11's fix batch (N4): the pet and the followers were put away for a far teleport (OnPlayerBeforeTeleport) on this map and
+    // instance.  A teleport refused after that hook (its delayed re-entry refused by the core or another hook, a map's refusal) brings them back at the
+    // next update on the same map (ROWOW_IdentityPlayerScript::OnPlayerUpdate); an arrival on a map forgets it (CompleteROFormChange)
+    bool AreCompanionsAwayForTeleport = false;
+    uint32 CompanionsAwayMapID = 0;
+    uint32 CompanionsAwayInstanceID = 0;
     // Out of the form, the character window's Ragnarok page has the form's carried set on the character while it's shown, so its equipment and bags
     // can be changed there (StartViewingROSet; Nathan 2026-11-04).  Never saved: anything that isn't the page's ends it first (StopViewingROSet)
     bool IsViewingROSet = false;
@@ -3972,6 +3978,8 @@ public:
     void PetDataInit(ROWOWIdentity& identity, ROWOWPet const& pet); // pet_data_init, without the placing
     void SavePet(ROWOWPet const& pet, CharacterDatabaseTransaction trans) const;
     Creature* GetPetCreature(Player* sd, ROWOWPetData const& pd) const;
+    // MW-DEV stage 10 chunk 10.11's fix batch: the pet, homunculus and mercenary and whether each has its creature on the map, for the log
+    std::string GetCompanionsText(Player* player) const;
     uint32 GetPetLookEntry(uint32 mobID, uint32 equipItemID) const;
     static int32 PetHungryVal(ROWOWPetData const& pd); // pet_hungry_val
     static uint32 GetEggPetID(Item const* item); // The pet an egg holds, 0 for none

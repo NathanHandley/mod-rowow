@@ -306,6 +306,19 @@ int32 ROWOWMod::PetHungryVal(ROWOWPetData const& pd)
     return 0;
 }
 
+std::string ROWOWMod::GetCompanionsText(Player* player) const
+{
+    ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    if (identity == nullptr)
+        return "no identity";
+    auto shown = [](bool isShown) { return isShown == true ? "on the map" : "not on the map"; };
+    std::string text = identity->Pet == nullptr ? std::string("no pet") : Acore::StringFormat("pet {} {}", identity->Pet->Pet.Name, shown(GetPetCreature(player, *identity->Pet) != nullptr));
+    text += identity->Homunculus == nullptr ? std::string(", no homunculus") : Acore::StringFormat(", homunculus {} {}", identity->Homunculus->Name,
+        shown(GetFollowerCreature(player, *identity->Homunculus) != nullptr));
+    text += identity->Mercenary == nullptr ? std::string(", no mercenary") : Acore::StringFormat(", mercenary {}", shown(GetFollowerCreature(player, *identity->Mercenary) != nullptr));
+    return text;
+}
+
 Creature* ROWOWMod::GetPetCreature(Player* sd, ROWOWPetData const& pd) const
 {
     return pd.CreatureGUID.IsEmpty() == true ? nullptr : ObjectAccessor::GetCreature(*sd, pd.CreatureGUID);

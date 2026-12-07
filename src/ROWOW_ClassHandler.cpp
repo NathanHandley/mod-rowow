@@ -60,7 +60,11 @@
 // - MW-DEV chunk 10.10 (research 15a section 4): CanBePrimary says true, so a Ragnarok class may be the Primary through the class switch engine (where it
 //   may be is chunk 10.11's place rule; until then a GM's .mwclass set, in place).  Its level is then the character's: a report (SetClassProgress)
 //   moves the character's own level with it.  A border request (MWClassSwitchRequest::border, the system's own change for the place) is let through on
-//   a Ragnarok map outside the form; the form and the identity's busy states still refuse it.  GetFirstClassFor is chunk 10.11's (not overridden yet).
+//   a Ragnarok map outside the form; the form and the identity's busy states still refuse it.
+// - MW-DEV chunk 10.11 (research 15a section 1.3 step (c), D378): GetFirstClassFor answers the core's border resolver the first time on Midgard's maps:
+//   the class linked to the identity in use, else the first listed class (mw_class.list_order) whose line holds its job.  A border request is also let
+//   through while the world travel spell's request is pending or the character is being teleported (the border's switch runs inside the travel it
+//   starts, on the old map before the transfer).
 //
 // Threads.  Startup: RegisterClassHandler runs once in OnAfterConfigLoad (not on a reload), before BuildClassOwnership; the handler object holds no data,
 // its lookups read the core's registry (frozen at startup) or answer constants, so any thread may call them.  Per player: ROWOWClassLinks (the links)
@@ -158,6 +162,37 @@ namespace
 
         // MW-DEV chunk 10.10: a Ragnarok class may be the Primary (the core's gate asks this; a constant, any thread)
         bool CanBePrimary() const override { return true; }
+
+        // MW-DEV chunk 10.11: the class the character already has a claim to in Midgard (the core's resolver, step (c)): the identity in use's linked class,
+        // else the first listed offered class whose line holds that identity's job (a Novice: every line's first step, so the first listed class).  Memory only:
+        // the core also asks it from packet handlers (GetLevelForMap), so an identity not loaded yet answers none.  The player's own thread, or the world
+        // thread while the maps are idle
+        MWClassId GetFirstClassFor(Player const* player) const override
+        {
+            if (ROWOW->IsEnabled == false || player == nullptr)
+                return MWClassId();
+            ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+            if (identity == nullptr || identity->IsLoaded == false)
+                return MWClassId();
+            if (identity->ClassID != 0)
+                return MWClassId(MW_WORLD_MIDGARD, identity->ClassID);
+            uint16 bestClassID = 0;
+            uint32 bestOrder = 0;
+            for (uint16 classID : GetClassIDsOfJob(identity->JobID))
+            {
+                MWClassId const cls(MW_WORLD_MIDGARD, classID);
+                MWClassInfo const* classInfo = sMWClassMgr->GetClassInfo(cls);
+                if (classInfo == nullptr || sMWClassMgr->IsClassOffered(cls) == false)
+                    continue;
+                uint32 order = classInfo->ListOrder != 0 ? uint32(classInfo->ListOrder) : 0x10000u;
+                if (bestClassID == 0 || order < bestOrder)
+                {
+                    bestClassID = classID;
+                    bestOrder = order;
+                }
+            }
+            return bestClassID != 0 ? MWClassId(MW_WORLD_MIDGARD, bestClassID) : MWClassId();
+        }
 
         // However it ended, the identity in use is looked at again (a class that left: back to the save slot's identity)
         void OnClassSwitchEnded(Player* player, uint8 /*outcome*/) override
@@ -781,7 +816,10 @@ bool ROWOWMod::CanSwitchROClass(Player* player, uint8 /*slot*/, uint16 /*toClass
         reason = "You can't change a Ragnarok Online class in the Ragnarok Online world.";
         return false;
     }
-    if (identity->IsLeavingForReset == true || IsWorldTravelRequested(player) == true || player->IsBeingTeleported() == true || player->GetTradeData() != nullptr)
+    // MW-DEV chunk 10.11: a border's switch runs inside the travel the world travel spell started (on the old map, before the transfer), so a border request
+    // passes the travel's own busy states
+    if (identity->IsLeavingForReset == true || (border == false && (IsWorldTravelRequested(player) == true || player->IsBeingTeleported() == true)) ||
+        player->GetTradeData() != nullptr)
     {
         reason = "You can't change your Ragnarok Online class right now.";
         return false;

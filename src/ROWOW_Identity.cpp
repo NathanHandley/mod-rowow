@@ -2400,7 +2400,15 @@ void ROWOWMod::CompleteROFormChange(Player* player)
     if (isROMap == true && identity->IsInForm == false && identity->IsLeavingForReset == false && player->IsGameFormHeld() == false)
     {
         EnterROForm(player);
-        return;
+        if (identity->IsInForm == true)
+            return;
+        // MW-DEV stage 10 chunk 10.11's fix batch (N3): the core refused the form (Player::BeginGameForm: the Primary is no Midgard class, as for a
+        // character saved in the form before chunk 10.11, or one whose border switch could not run).  The character stays itself, so it goes on below as
+        // one saved in the form off the RO world: its own carried set back on it (the form's set in the stock slots would freeze its inventory and
+        // refuse every class switch, the arrival repair's too) and the form's leftovers off.  The core's arrival repair (Player::_UpdateBorderArrival)
+        // then seats a Midgard class and enters the form (EnterGameFormNow)
+        LOG_INFO("module.ROWOW", "CompleteROFormChange: {} on RO map {}: the form waits for the core (its class set); the character's own carried set is on it until then",
+            player->GetName(), player->GetMapId());
     }
     if (isROMap == false && identity->IsInForm == true)
     {
@@ -2530,9 +2538,12 @@ void ROWOWMod::CompleteROFormChange(Player* player)
         SendCartToClient(player, *identity, true);
         // clif_parse_LoadEndAck: arriving on a map makes the player invincible for a moment (pc_setinvincibletimer), and its pet arrives with it
         PCSetInvincibleTimer(player);
+        identity->AreCompanionsAwayForTeleport = false; // MW-DEV stage 10 chunk 10.11's fix batch (N4): they arrive here, once
         PetArrive(player);
         FollowerArrive(player);
     }
+    else
+        identity->AreCompanionsAwayForTeleport = false;
 }
 
 void ROWOWMod::InitNewIdentity(ROWOWIdentity& identity) const

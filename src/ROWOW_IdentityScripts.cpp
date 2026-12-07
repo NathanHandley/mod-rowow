@@ -455,6 +455,21 @@ public:
         ROWOWIdentity* stowingIdentity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
         if (stowingIdentity != nullptr && stowingIdentity->Exists == true && stowingIdentity->AreStowedItemsChanged == true && player->IsBeingTeleported() == false)
             player->SaveToDB(false, false);
+        // MW-DEV stage 10 chunk 10.11's fix batch (N4): the pet and followers put away for a far teleport that was refused after the hook come back, once
+        // no teleport is under way or waiting (a delayed one keeps its far flag until its re-entry at the end of an update, which clears it when
+        // refused) and the character is still on that map
+        if (stowingIdentity != nullptr && stowingIdentity->AreCompanionsAwayForTeleport == true && player->IsBeingTeleported() == false)
+        {
+            stowingIdentity->AreCompanionsAwayForTeleport = false;
+            if (player->GetMapId() == stowingIdentity->CompanionsAwayMapID && player->GetInstanceId() == stowingIdentity->CompanionsAwayInstanceID &&
+                ROWOW->IsEnabled == true && ROWOW->IsInROForm(player) == true)
+            {
+                ROWOW->PetArrive(player);
+                ROWOW->FollowerArrive(player);
+                LOG_INFO("module.ROWOW", "OnPlayerUpdate: {} on map {}: the teleport did not happen; its pet and followers came back ({})", player->GetName(), player->GetMapId(),
+                    ROWOW->GetCompanionsText(player));
+            }
+        }
 
         ROWOW->UpdateNaturalRegen(player, p_time);
         ROWOW->UpdateDruidForm(player, p_time);
@@ -683,8 +698,17 @@ public:
             {
                 ROWOW->SkillClearUnitGroup(player);
                 ROWOW->SkillClearTimerSkill(player);
+                std::string const companionsBefore = ROWOW->GetCompanionsText(player); // MW-DEV stage 10 chunk 10.11's fix batch, for the log below
                 ROWOW->PetLeaveMap(player);
                 ROWOW->FollowerLeaveMap(player, true);
+                // MW-DEV stage 10 chunk 10.11's fix batch (N4): this hook runs before the core's own refusals and again at a delayed teleport's
+                // re-entry; a teleport refused after it brings them back (OnPlayerUpdate below)
+                ROWOWIdentity* awayIdentity = ROWOW->GetIdentity(player);
+                awayIdentity->AreCompanionsAwayForTeleport = true;
+                awayIdentity->CompanionsAwayMapID = player->GetMapId();
+                awayIdentity->CompanionsAwayInstanceID = player->GetInstanceId();
+                LOG_INFO("module.ROWOW", "OnPlayerBeforeTeleport: {} on map {} to map {}: its pet and followers put away (before: {}; now: {})", player->GetName(),
+                    player->GetMapId(), mapid, companionsBefore, ROWOW->GetCompanionsText(player));
             }
             else
             {
