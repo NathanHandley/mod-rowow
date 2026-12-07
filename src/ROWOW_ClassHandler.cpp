@@ -660,11 +660,15 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     }
     // Chunk 10.5: after a login, every linked class the roles or the alignment close (the core's test in _MailClosedClassEquipment) and that is in no slot is
     // marked again, so a mark a logout dropped is not lost; one line per class
+    // (Only for a character whose roles and alignment are set: with them unset no class is closed, the core's own walk returns there too, and
+    // GetClassClosedReasons would answer ALIGNMENT and ROLE for every class, mailing a character's things it never asked to close)
     if (links->IsClosedCheckPending == true && player->GetClassSet().loaded == true)
     {
         links->IsClosedCheckPending = false;
         for (auto const& linkPair : links->LinksByClassID)
         {
+            if (player->HasClassMatrixAttributes() == false)
+                break;
             MWClassId const cls(MW_WORLD_MIDGARD, linkPair.first);
             uint32 const closedReasons = player->GetClassClosedReasons(cls);
             if (closedReasons == 0 || (closedReasons & MW_CLASS_CLOSED_UNKNOWN) != 0 || (closedReasons & (MW_CLASS_CLOSED_ALIGNMENT | MW_CLASS_CLOSED_ROLE)) == 0)
@@ -689,6 +693,7 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
             if (MailClosedClassIdentity(player, *identity, *links, classID) == false)
                 break; // It waits, and the others with it
             links->ClosedClassIDsToMail.erase(classID);
+            links->ClosedMailSaveRequests = 0; // Done with this class however it ended: the next one gets its own two saves
         }
     }
     if (links->IsIdentitySelectPending == false)
@@ -825,8 +830,9 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     MWClassId const cls(MW_WORLD_MIDGARD, classID);
     std::string const className = GetROClassName(classID);
 
-    // 1.
-    uint32 const closedReasons = player->GetClassClosedReasons(cls);
+    // 1. (Roles or alignment unset: no class is closed; GetClassClosedReasons would answer ALIGNMENT and ROLE for every class then)
+    bool const hasValues = player->HasClassMatrixAttributes();
+    uint32 const closedReasons = hasValues == true ? player->GetClassClosedReasons(cls) : 0;
     bool isActive = false;
     for (MWActiveClass const* slot : { &player->GetPrimaryClass(), &player->GetSecondaryClass(), &player->GetBonusClass() })
         if (slot->IsSet() && slot->cls == cls)
