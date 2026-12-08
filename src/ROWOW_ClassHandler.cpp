@@ -1449,8 +1449,8 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
         return;
     ROWOWClassLinks* links = player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey);
     // W3B-PHASE-B(4.2, S14): IsAdoptionPending joins this early return (the login's adoption pass and the refill run from here; a refused login never)
-    if (links == nullptr || IsLoginRefused(player) == true || (links->IsCheckPending == false && links->IsReportPending == false &&
-        links->IsIdentitySelectPending == false && links->ClosedClassIDsToMail.empty() == true && links->IsClosedCheckPending == false))
+    if (links == nullptr || (links->IsCheckPending == false && links->IsReportPending == false && links->IsIdentitySelectPending == false &&
+        links->ClosedClassIDsToMail.empty() == true && links->IsClosedCheckPending == false) || IsLoginRefused(player) == true)
         return;
     if (player->IsInWorld() == false || player->IsBeingTeleported() == true || player->IsClassSwitchPending() == true || player->IsProfileSwapReloading() == true ||
         player->GetSession() == nullptr || player->GetSession()->PlayerLoading() == true || player->GetSession()->PlayerLogout() == true)

@@ -1666,8 +1666,9 @@ public:
 
     void OnPlayerLogout(Player* player) override
     {
-        // OnPCLogoutEvent, with the player still attached; then its run and queue go, and the OnTouch_ NPCs it held are free
-        if (ROWOW->IsEnabled == false)
+        // OnPCLogoutEvent, with the player still attached; then its run and queue go, and the OnTouch_ NPCs it held are free.  (MW-DEV chunk W3b fix
+        // batch S0: no event for a character refused at login, which ran none at its login either; it held no NPC)
+        if (ROWOW->IsEnabled == false || ROWOW->IsLoginRefused(player) == true)
             return;
         ROWOWIdentity* identity = ROWOW->GetIdentity(player);
         identity->NpcRun.reset();
