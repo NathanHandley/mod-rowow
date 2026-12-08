@@ -654,8 +654,22 @@ public:
 
     bool OnPlayerCanEquipItem(Player* player, uint8 /*slot*/, uint16& /*dest*/, Item* pItem, bool /*swap*/, bool not_loading) override
     {
+        // (A load puts back what is there, whatever these say)
+        if (not_loading == false || pItem == nullptr)
+            return true;
+        // MW-DEV chunk W3b (D586, T252 b): an Adventurer's Bag goes on a stock bag place (the only place a bag is equipped) only while a Ragnarok class's
+        // inventory is selected, in the form or out of it (a bag exchange, a drag, a right click, a store a module asks).  One already in Shared's bag places
+        // (before the cut) stays and may come off.  The class inventory's held bag places are the core's carried moves: W3B-PHASE-B(W2.6
+        // MayCarriedBagPlaceHold, asked by the core for the stock place too; this stays as the belt)
+        if (ROWOW->IsEnabled == true && ROWOW->StartBagItemTemplateID != 0 && pItem->GetEntry() == ROWOW->StartBagItemTemplateID &&
+            ROWOW->IsMidgardClassInventorySelected(player) == false)
+        {
+            if (player->GetSession() != nullptr)
+                ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags go only in a Ragnarok class's bag places or the bank's Ragnarok tab.");
+            return false;
+        }
         // The character's equipment slots aren't the form's (only bags can still go on)
-        if (not_loading == false || pItem == nullptr || ROWOW->IsInROForm(player) == false)
+        if (ROWOW->IsInROForm(player) == false)
             return true;
         if (pItem->GetTemplate()->InventoryType == INVTYPE_BAG)
             return true;

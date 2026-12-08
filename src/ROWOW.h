@@ -4181,6 +4181,7 @@ public:
     // one (plan section 8 items 7 and 14), each with the player as its own banker as AzerothCore's bank command does
     void StorageStorageOpen(Player* player); // storage_storageopen: the bank window, on the Ragnarok tab
     InventoryResult StorageCanAddItem(Player* player, Item const* item, uint8 world); // storage_additem's checks, on a bank tab
+    bool IsAdventurersBagRefusedInBank(Item const* item, uint8 world) const; // MW-DEV W3b (D586): an Adventurer's Bag, at world 0 (Character, Account tab)
     uint32 StorageGetZeny(Player* player);              // In the form or out of it
     std::string StorageCurrencyText(Player* player);    // The Ragnarok tab's corner
     int32 StorageGuildStorageOpen(Player* player); // storage_guild_storageopen: ROWOW_GSTORAGE_*; the guild bank window opens at the next world update

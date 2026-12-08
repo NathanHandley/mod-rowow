@@ -56,6 +56,12 @@ InventoryResult ROWOWMod::StorageCanAddItem(Player* player, Item const* item, ui
     // The character's own bank and the Account tab (both WORLD_BANK_ACCOUNT here) hold any world's items, so itemdb_canstore is the Ragnarok tab's
     // alone (MWDevNotes research 19 D664).  On every tab worn equipment stays out: it sits in the bags with its place in the identity, in the form or
     // not, until it's taken off
+    // MW-DEV chunk W3b (D586, T252 b; W3b review M2; the default until Nathan answers W3b "For Nathan" (b), O-107): an Adventurer's Bag never goes into
+    // the Character or the Account tab, an item slot or a bag slot (both are world 0 here: a world tab's bag slot is asked as world 0 too).  No page is
+    // excepted: the Ragnarok tab's own bags are put in its bag slots by StorageFillBagSlots (Player::StoreItem, never this test) and stay there
+    // (StorageIsFixedBag).  What is in a bank already stays (a load never asks this)
+    if (IsAdventurersBagRefusedInBank(item, world) == true)
+        return EQUIP_ERR_ACCOUNT_BANK_ITEM_NOT_ALLOWED;
     if (IsROItemTemplate(item->GetEntry()) == false)
         return world == WORLD_BANK_RAGNAROK ? EQUIP_ERR_WORLD_BANK_ITEM_NOT_ALLOWED : EQUIP_ERR_OK;
     if (GetIdentityEquipPosition(*GetIdentity(player), item->GetGUID().GetCounter()) != 0)
@@ -63,6 +69,13 @@ InventoryResult ROWOWMod::StorageCanAddItem(Player* player, Item const* item, ui
     if (world == WORLD_BANK_RAGNAROK && (GetROItem(item) == nullptr || ItemDBIsRestricted(item, &ROWOWItem::IsNoStorage) == true))
         return EQUIP_ERR_ACCOUNT_BANK_ITEM_NOT_ALLOWED;
     return EQUIP_ERR_OK;
+}
+
+bool ROWOWMod::IsAdventurersBagRefusedInBank(Item const* item, uint8 world) const
+{
+    // MW-DEV chunk W3b (D586, T252 b, review M2): world 0 is the Character tab and the Account tab, their item slots and bag slots, and a world tab's bag
+    // slot.  Default reading until Nathan answers (W3b "For Nathan" (b)); "bag slots only" would need the core to say which (W2.11 D4)
+    return item != nullptr && StartBagItemTemplateID != 0 && item->GetEntry() == StartBagItemTemplateID && world == WORLD_BANK_ACCOUNT;
 }
 
 uint32 ROWOWMod::StorageGetZeny(Player* player)
@@ -268,6 +281,8 @@ public:
         InventoryResult storageResult = ROWOW->StorageCanAddItem(player, item, world);
         if (world == WORLD_BANK_RAGNAROK || storageResult != EQUIP_ERR_OK)
             result = storageResult;
+        if (ROWOW->IsAdventurersBagRefusedInBank(item, world) == true && player->GetSession() != nullptr) // MW-DEV chunk W3b (D586)
+            ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags go only in a Ragnarok class's bag places or the bank's Ragnarok tab.");
     }
 
     void OnPlayerCanBuyBankSlot(Player* player, bool& result) override
