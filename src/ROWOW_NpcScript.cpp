@@ -1658,8 +1658,8 @@ public:
 
     void OnPlayerLogin(Player* player) override
     {
-        // OnPCLoginEvent (in the form)
-        if (ROWOW->IsEnabled == false)
+        // OnPCLoginEvent (in the form).  (MW-DEV chunk W3b fix batch S0: never for a character refused at login)
+        if (ROWOW->IsEnabled == false || ROWOW->IsLoginRefused(player) == true)
             return;
         ROWOW->RunPlayerEvent(player, ROWOW_NPC_EVENT_LOGIN);
     }

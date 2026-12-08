@@ -1275,6 +1275,9 @@ ROWOWIdentity* ROWOWMod::GetIdentity(Player* player)
         return identity; // One loaded before the core's world equipment has its set put in use by its own update (ROWOW_ItemScripts.cpp)
     identity->IsLoaded = true;
     identity->CharacterGUID = player->GetGUID().GetCounter();
+    // MW-DEV chunk W3b (fix batch S0): the login refusal is decided before the first identity load, whatever hook asks first (a refused character's rows
+    // are still read, for the hooks that ask; nothing of them is put in use, moved or saved: ActivateIdentityEquipment and SaveIdentity ask it too)
+    IsLoginRefused(player);
     // MW-DEV chunk R2 (R2-PLAN A1): the character's row, the save slots' picks (the picker's, until R3), then every made identity's summary, before the
     // login's repair (which may link a class to one of them) and the identity's own rows; then the job history from the summaries
     LoadIdentityCharacter(player, *identity);
@@ -1976,9 +1979,10 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
     identity->Fame = fields[35].Get<int32>();
     // MW-DEV chunk W3b (review M4): the column is a record for EVERY identity, written back unchanged by its saves (no carried set is swapped any more).
     // An identity the cut has not marked (it skipped it, W3a) keeps its put away rows where they are, unread, for the next start's cut, which reads this
-    // column to know their state; a state 2 or unknown one never gets this far (the login refuses its character: OnPlayerLogin)
+    // column to know their state.  A state 2 or unknown one is read here too, but its character is refused at login (IsLoginRefused, decided before
+    // this load: GetIdentity), so nothing of it is put in use, changed or saved (fix batch S0; its line is the refusal's, N7)
     identity->RecordedCarriedSet = fields[36].Get<uint8>();
-    if (identity->IsCarriedSetCut == false && AreCarriedSetCutTablesReady() == true)
+    if (identity->IsCarriedSetCut == false && AreCarriedSetCutTablesReady() == true && IsLoginRefused(player) == false)
         LOG_INFO("module.ROWOW", "ROWOWMod::LoadIdentityRows: {}'s identity {} has no carried-set cut marker (carried_set {}): its old carried rows are left where they "
             "are, unread, for the next start's cut", player->GetName(), guid, uint32(identity->RecordedCarriedSet));
 
@@ -2068,7 +2072,7 @@ void ROWOWMod::DeleteIdentityRows(ObjectGuid::LowType guid, ObjectGuid::LowType 
     // that lives somewhere else since, a mail, an EverQuest class inventory, a bag, keeps its item_instance row; its row here goes, logged):
     // AppendCarriedSetItemsPurge
     bool const isCut = IsIdentityCarriedSetCut(guid);
-    AppendCarriedSetItemsPurge(guid, characterGUID, isCut, trans);
+    AppendCarriedSetItemsPurge(guid, characterGUID, isCut, isCharacterDeleted, trans);
     if (isCut == true && isCharacterDeleted == true)
     {
         trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", guid); // Rows only: never their items (above)
@@ -2094,6 +2098,10 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
 {
     ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
     if (identity == nullptr || identity->Exists == false)
+        return;
+    // MW-DEV chunk W3b (fix batch S0): a character refused at login writes no identity row (its rows stay exactly as they were: the next start's cut reads
+    // them)
+    if (IsLoginRefused(player) == true)
         return;
 
     // In the form, the player's fields are the form's
@@ -2138,13 +2146,15 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
         identity->RecordedCarriedSet, // MW-DEV chunk W3b (review M4): a record for every identity, written back as the load read it
         uint32(GameTime::GetGameTime().count()));
     // MW-DEV chunk W3b (plan 5.2, review S1 and M3): a new identity's marker, outcome 4 (made after the cut), in the same transaction as its row (its first
-    // INSERT included), so the row never exists without it.  INSERT IGNORE: a reused ID keeps its own marker (its reset's, W3b phase B); written again with
-    // each save of the session (a failed transaction is no loss), and the cached marker state is told at once (else a database with no marker before
-    // this one would keep every gate off until the next start)
+    // INSERT included), so the row never exists without it.  INSERT IGNORE: a reused ID keeps its own marker as it was; written again with each save of
+    // the session (a failed transaction is no loss), and the cached marker state is told at once (else a database with no marker before this one would
+    // keep every gate off until the next start).  state_found 0 (plan 5.2; fix batch N6: the identity's old carried_set stays in its own row).
+    // W3B-PHASE-B(G12, S9): the reset's transaction rewrites a kept marker to outcome 4, class_id 0, adopted_at 0 (its class rows were deleted), which
+    // this INSERT IGNORE does not do
     if (identity->IsCarriedSetCutMarkerPending == true && AreCarriedSetCutTablesReady() == true)
     {
         trans->Append("INSERT IGNORE INTO `mod_rowow_identity_carried_migration` (`identity`, `guid`, `state_found`, `outcome`, `migrated_at`) VALUES ({}, {}, {}, {}, {})",
-            guid, player->GetGUID().GetCounter(), uint32(identity->RecordedCarriedSet), uint32(ROWOW_CARRIED_CUT_OUTCOME_MADE_AFTER_CUT),
+            guid, player->GetGUID().GetCounter(), uint32(ROWOW_CARRIED_SET_NONE), uint32(ROWOW_CARRIED_CUT_OUTCOME_MADE_AFTER_CUT),
             uint32(GameTime::GetGameTime().count()));
         NoteCarriedSetCutMarkerWritten();
     }
@@ -2243,7 +2253,7 @@ bool ROWOWMod::IsSoldForZeny(uint32 itemTemplateID) const
 
 void ROWOWMod::EnterROForm(Player* player)
 {
-    if (IsEnabled == false || player == nullptr)
+    if (IsEnabled == false || player == nullptr || IsLoginRefused(player) == true) // (W3b fix batch S0: a refused login gets no form)
         return;
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->IsInForm == true)
@@ -2350,7 +2360,9 @@ void ROWOWMod::EnterROForm(Player* player)
 
 void ROWOWMod::CompleteROFormChange(Player* player)
 {
-    // A safety net for an arrival that didn't come through OnPlayerSendInitialPacketsBeforeAddToMap
+    // A safety net for an arrival that didn't come through OnPlayerSendInitialPacketsBeforeAddToMap.  (W3b fix batch S0: never for a refused login)
+    if (IsLoginRefused(player) == true)
+        return;
     ROWOWIdentity* identity = GetIdentity(player);
     bool isROMap = IsROMap(player->GetMapId());
     // (MW-DEV stage 10 chunk 10.2: nor under the core's hold, the forced leave on this map before a transfer to another world, which goes on to
@@ -2556,7 +2568,7 @@ void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity
 {
     // A new identity's general bags, then its start items, each to be worn put on in its RO equipment position.  Once.  MW-DEV chunk W3b (research 19
     // 3.3 point 7, D666): no carried set is put on the character for it any more, so this no longer waits for one
-    if (identity.IsNewIdentityPending == false)
+    if (identity.IsNewIdentityPending == false || IsLoginRefused(player) == true) // (W3b fix batch S0)
         return;
     GiveStartBags(player, identity);
     // The new identity's own world equipment set, for what it starts wearing (an empty one: a reset destroyed the old)
@@ -2577,6 +2589,7 @@ void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity
         {
             identity.ItemGUIDsByEquipPosition[startItem.EquipPosition] = item->GetGUID().GetCounter();
             SendNewROItem(player, item, item->GetCount()); // Item::CreateItem clamps the count to the stack size
+            player->ItemAddedQuestCheck(item->GetEntry(), item->GetCount()); // (W3b fix batch N8: as a stored one counts)
             continue;
         }
         // Never saved (ITEM_NEW, in no slot or queue; PutWorldEquipmentSetItem's refusals touch only its owner field): gone with the object.  The bags
@@ -2750,7 +2763,7 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
     // The Ragnarok page's character creation (.ro create): a new Novice with the hair picked, given its start items (GiveNewIdentityStartItems: its bags go
     // into its class inventory, W3b), and saved with them.  It goes into the RO world by the page's Enter button, to the training ground
     ROWOWIdentity* identity = GetIdentity(player);
-    if (IsEnabled == false || identity->Exists == true || identity->IsInForm == true || IsROMap(player->GetMapId()) == true)
+    if (IsEnabled == false || IsLoginRefused(player) == true || identity->Exists == true || identity->IsInForm == true || IsROMap(player->GetMapId()) == true)
         return false;
     // One head for every save slot (Nathan 2026-11-09): the hair is picked for the character's first identity only, and one made beside others has theirs
     bool isHairPicked = HasOtherIdentity(player, *identity) == false;
@@ -3140,7 +3153,7 @@ void ROWOWMod::RemoveROFormAuras(Player* player)
 
 void ROWOWMod::LeaveROForm(Player* player)
 {
-    if (player == nullptr)
+    if (player == nullptr || IsLoginRefused(player) == true) // (W3b fix batch S0: a refused login's form is neither begun nor ended)
         return;
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->IsInForm == false)

@@ -26,6 +26,7 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "Timer.h"
 #include "WorldSession.h"
 
 #include "ROWOW.h"
@@ -76,6 +77,22 @@ bool ROWOWMod::IsAdventurersBagRefusedInBank(Item const* item, uint8 world) cons
     // MW-DEV chunk W3b (D586, T252 b, review M2): world 0 is the Character tab and the Account tab, their item slots and bag slots, and a world tab's bag
     // slot.  Default reading until Nathan answers (W3b "For Nathan" (b)); "bag slots only" would need the core to say which (W2.11 D4)
     return item != nullptr && StartBagItemTemplateID != 0 && item->GetEntry() == StartBagItemTemplateID && world == WORLD_BANK_ACCOUNT;
+}
+
+void ROWOWMod::SendAdventurersBagRefusal(Player* player) const
+{
+    // MW-DEV chunk W3b (D586).  Fix batch N1: no player can put one in the Ragnarok tab either (its item slots refuse every bag, its bag slots are asked as
+    // world 0), so the text names only the class's bag places.  N2: the core asks a bank or an equip test more than once per move, so it is sent once a
+    // second at most
+    if (player == nullptr || player->GetSession() == nullptr)
+        return;
+    ROWOWBagRefusalNotice* notice = player->CustomData.GetDefault<ROWOWBagRefusalNotice>("ROWOWBagRefusalNotice");
+    uint32 const now = getMSTime();
+    if (notice->IsSent == true && getMSTimeDiff(notice->SentAtMS, now) < 1000)
+        return;
+    notice->IsSent = true;
+    notice->SentAtMS = now;
+    ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags go only in a Ragnarok class's bag places.");
 }
 
 uint32 ROWOWMod::StorageGetZeny(Player* player)
@@ -244,8 +261,9 @@ public:
 
     void OnPlayerLogin(Player* player) override
     {
-        // The account's Ragnarok tab, loaded with the character: its bought bag slots each get an Adventurer's Bag they lack
-        if (ROWOW->IsEnabled == false)
+        // The account's Ragnarok tab, loaded with the character: its bought bag slots each get an Adventurer's Bag they lack.  (MW-DEV chunk W3b fix batch
+        // S0: not for a character refused at login, which stores nothing)
+        if (ROWOW->IsEnabled == false || ROWOW->IsLoginRefused(player) == true)
             return;
         ROWOW->StorageFillBagSlots(player);
     }
@@ -281,8 +299,8 @@ public:
         InventoryResult storageResult = ROWOW->StorageCanAddItem(player, item, world);
         if (world == WORLD_BANK_RAGNAROK || storageResult != EQUIP_ERR_OK)
             result = storageResult;
-        if (ROWOW->IsAdventurersBagRefusedInBank(item, world) == true && player->GetSession() != nullptr) // MW-DEV chunk W3b (D586)
-            ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags go only in a Ragnarok class's bag places or the bank's Ragnarok tab.");
+        if (ROWOW->IsAdventurersBagRefusedInBank(item, world) == true) // MW-DEV chunk W3b (D586)
+            ROWOW->SendAdventurersBagRefusal(player);
     }
 
     void OnPlayerCanBuyBankSlot(Player* player, bool& result) override

@@ -155,7 +155,10 @@ void ROWOWMod::ActivateIdentityEquipment(Player* player, ROWOWIdentity& identity
 {
     // The identity's set goes in use (the set of the identity before it is put away), then what mod_rowow_identity_equipment had worn from before
     // world equipment is put in it (once: the rows go with the next save of the inventory).  The core loads the sets with the inventory; an
-    // identity loaded before that waits (GetIdentity does this at its next call)
+    // identity loaded before that waits (GetIdentity does this at its next call).  MW-DEV chunk W3b (fix batch S0): never for a character refused at
+    // login (no set put in use, no legacy worn row moved: it is kicked with its rows as they were)
+    if (IsLoginRefused(player) == true)
+        return;
     if (player->IsWorldEquipmentLoaded() == false)
     {
         identity.IsWorldEquipmentActivationPending = true;

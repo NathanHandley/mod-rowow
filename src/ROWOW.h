@@ -2435,9 +2435,25 @@ struct ROWOWClassLinks : public DataMap::Base
     std::set<uint16> ClosedClassIDsToMail;
     uint8 ClosedMailSaveRequests = 0;
     bool IsClosedCheckPending = false; // The links were read (a login): the session update marks every linked class closed and in no slot again
-    // MW-DEV chunk W3b (plan 5.3, review S4): the login refused the character (an identity the cut could not mark in state 2, or an unknown state): it is
-    // kicked, and the session update does nothing more for it (no placement, link, select, mail or adoption) until it is gone
-    bool IsLoginRefused = false;
+};
+// MW-DEV chunk W3b (plan 5.3, review S4; fix batch S0): the login refusal of a character whose identity the carried-set cut could not mark in state 2,
+// or with an unknown state.  Decided once per Player object, at the first identity load (GetIdentity: before anything of the module runs for it), from
+// the database (ROWOWMod::IsLoginRefused).  A refused character is kicked at its arrival (KickRefusedLogin) and nothing of the module runs for it:
+// no form, identity save, start item, placement, link, adoption or login event
+struct ROWOWLoginRefusal : public DataMap::Base
+{
+    bool IsChecked = false;
+    bool IsRefused = false;
+    bool IsKicked = false;
+    ObjectGuid::LowType IdentityID = 0; // The identity that refuses it, and its carried_set
+    uint8 CarriedSet = 0;
+};
+// MW-DEV chunk W3b (fix batch N2): the D586 refusal's notification, sent once a second at most (the core asks a bank or an equip test more than once
+// per move)
+struct ROWOWBagRefusalNotice : public DataMap::Base
+{
+    uint32 SentAtMS = 0;
+    bool IsSent = false;
 };
 
 // MW-DEV chunk R2 (research 15e 5.1, 6.1; R2-PLAN C2): what each made identity of the character is, for the readers that used the save slots' lines (the
@@ -2826,13 +2842,22 @@ public:
     bool IsIdentityCarriedSetCut(ObjectGuid::LowType identityID) const; // Its marker, read from the database (an identity not in use, offline paths)
     void ReadCarriedSetCutMarkers(Player* player, ROWOWIdentity& identity) const; // IsCarriedSetCut and RecordedCarriedSet (a load)
     // MW-DEV chunk W3b (plan 5.3, review S4): an identity of the character the cut has not marked whose carried_set is 2 (its own bags would be only in
-    // its put away rows, which nothing reads any more) or unknown, from the database: its ID (and carried_set), else 0.  The login refuses such a
-    // character (OnPlayerLogin's first step).  The world thread (a login)
+    // its put away rows, which nothing reads any more), or one with an unknown carried_set, from the database (one query): its ID (and carried_set), else
+    // 0.  The login refuses such a character (IsLoginRefused).  Any thread (a lazy identity load)
     uint32 GetLoginRefusingCarriedIdentity(ObjectGuid::LowType guid, uint8& carriedSet) const;
+    // MW-DEV chunk W3b (fix batch S0): the refusal, decided at the first call for this Player object (GetIdentity's first load calls it before reading
+    // any identity row), then cached in ROWOWLoginRefusal.  False with the module off.  Every hook that does the module's work for a character asks it
+    bool IsLoginRefused(Player* player) const;
+    void KickRefusedLogin(Player* player) const; // Its text and the kick, once (the arrival hook, the first the client can be told in)
+    // MW-DEV chunk W3b (fix batch S1): why this start did not cut (a rollover window: another process of the realm still has players), empty when it
+    // ran.  Written by RunCarriedSetCut before any session; read by the refusal's log line
+    std::string CarriedSetCutSkipReason;
     // MW-DEV chunk W3b (review M1): DeleteIdentityRows' purge of the identity's set (a reset, a character delete): a cut identity's pending rows, an
     // unmarked one's put away rows (W3a's two branches), each item deleted only when it is the character's and in no other place, the rest logged and
     // kept; then the rows.  Into the caller's transaction (the reads that log run now, the deletes test again at the commit)
-    void AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCut, CharacterDatabaseTransaction trans) const;
+    // Fix batch S3: an item only an EverQuest profile row names besides the set keeps its item AND (a reset of a cut identity) its pending row
+    void AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCut, bool isCharacterDeleted,
+        CharacterDatabaseTransaction trans) const;
     bool HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText); // .ro carried list <character name or guid> (read only)
     bool HandleCarriedCheckCommand(ChatHandler* handler); // .ro carried check: research 19 3.4's counts and the cut's invariants (read only)
 private:
@@ -4193,6 +4218,7 @@ public:
     void StorageStorageOpen(Player* player); // storage_storageopen: the bank window, on the Ragnarok tab
     InventoryResult StorageCanAddItem(Player* player, Item const* item, uint8 world); // storage_additem's checks, on a bank tab
     bool IsAdventurersBagRefusedInBank(Item const* item, uint8 world) const; // MW-DEV W3b (D586): an Adventurer's Bag, at world 0 (Character, Account tab)
+    void SendAdventurersBagRefusal(Player* player) const; // MW-DEV W3b (D586, fix batch N1/N2): the refusal's text, once a second at most
     uint32 StorageGetZeny(Player* player);              // In the form or out of it
     std::string StorageCurrencyText(Player* player);    // The Ragnarok tab's corner
     int32 StorageGuildStorageOpen(Player* player); // storage_guild_storageopen: ROWOW_GSTORAGE_*; the guild bank window opens at the next world update

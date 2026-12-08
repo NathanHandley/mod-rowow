@@ -309,6 +309,7 @@ namespace
         return true;
     }
 
+    // W3B-PHASE-B(G2, W2.1 D582): BorrowsCarriedSlots overridden false here (the form borrows no carried slot any more)
     class ROWOWGameFormHandler : public MWGameFormHandler
     {
     public:
@@ -410,6 +411,8 @@ namespace
         }
 
         // However it ended, the identity in use is looked at again (a class that left: back to the save slot's identity)
+        // W3B-PHASE-B(G10, G17, 4.2, 5.4): a class switch's end is an adoption trigger (a Ragnarok class seated: its loaded class inventory adopts the
+        // identity's pending set) and, after adoption only, the refill of its empty bag places
         void OnClassSwitchEnded(Player* player, uint8 /*outcome*/) override
         {
             if (ROWOW->IsEnabled == true)
@@ -424,7 +427,7 @@ namespace
         }
 
         uint32 GetEquipmentGroupMask(uint16 /*classId*/) const override { return 0; }     // D368
-        bool UsesClassInventory(uint16 /*classId*/) const override { return false; }        // D369
+        bool UsesClassInventory(uint16 /*classId*/) const override { return false; }        // D369.  W3B-PHASE-B(G1, G20, D580): true (reversed for Midgard)
 
         // Chunk 10.5: a change of roles or alignment closed the class and it is in no slot (the core's _MailClosedClassEquipment).  Only marked here, on
         // the thread that runs the player (its map thread, or the world thread for a GM's change that needed no switch): its identity's things are
@@ -662,7 +665,8 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     // one not made yet (a first-timer's save slot) is the class's new identity, made at its first arrival in Midgard; else (MW-DEV chunk R1, research
     // 15e 3.5's last paragraph, D536) the deepest eligible waiting identity of the character, Babies included (PickAdoptedClassIdentity); else a new
     // identity ID (Q7: no limit of three), the identity made as any other.  The link, the record and the identity's placement row (outcome 2: the
-    // identity -> character index stays whole) in one transaction of their own, waited for (the player's own thread).  0 when it could not be done
+    // identity -> character index stays whole) in one transaction of their own, waited for (the player's own thread).  0 when it could not be done.
+    // W3B-PHASE-B(G17, 4.2, S1): a link is an adoption trigger (after its commit, WaitForQueuedCharacterWrites, the marker present: else wait)
     // (R1's fix batch, R1-REVIEW S3: also when the core refuses the record, a class switch pending: nothing is committed).
     // isInUseRowsLoaded false: the login's repair, before the identity in use's rows are loaded (GetIdentity sets IsLoaded first): its rows are read,
     // after one flush (the world thread).  True (a class taken, the player's map thread): no flush, memory first (PickAdoptedClassIdentity)
@@ -1444,7 +1448,8 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     if (IsEnabled == false)
         return;
     ROWOWClassLinks* links = player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey);
-    if (links == nullptr || links->IsLoginRefused == true || (links->IsCheckPending == false && links->IsReportPending == false &&
+    // W3B-PHASE-B(4.2, S14): IsAdoptionPending joins this early return (the login's adoption pass and the refill run from here; a refused login never)
+    if (links == nullptr || IsLoginRefused(player) == true || (links->IsCheckPending == false && links->IsReportPending == false &&
         links->IsIdentitySelectPending == false && links->ClosedClassIDsToMail.empty() == true && links->IsClosedCheckPending == false))
         return;
     if (player->IsInWorld() == false || player->IsBeingTeleported() == true || player->IsClassSwitchPending() == true || player->IsProfileSwapReloading() == true ||
@@ -2101,7 +2106,8 @@ namespace
 bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType identityID, uint16 classID, uint32 accountID, std::string& reply)
 {
     // GM .ro placement link <identity> <class> (research 15e 4.4): a waiting identity of this character to a class with no link that it may hold
-    // (IsIdentityEligibleForClass).  The link (source 4), the record and the row (outcome 8, changed_by the GM's account) in one transaction, waited for
+    // (IsIdentityEligibleForClass).  The link (source 4), the record and the row (outcome 8, changed_by the GM's account) in one transaction, waited for.
+    // W3B-PHASE-B(G17, G19, 5.5): adoption is triggered after the link commits
     ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
     ROWOWIdentity* identity = GetIdentity(player);
     ROWOWClassLinks* links = GetClassLinks(player);
@@ -2199,6 +2205,8 @@ bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType ide
 
 bool ROWOWMod::UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint32 accountID, std::string& reply)
 {
+    // W3B-PHASE-B(G19, 5.5, S6 a/c, W2.2, W2.7a): refused while the class's inventory is loaded; its class rows re-keyed into the old identity's pending
+    // rows in the link's own transaction, marker class_id 0, adopted_at 0; refused with adopted_at 0 and pending rows
     // GM .ro placement unlink <class> (research 15e 4.4): the link row deleted (the new table only), the identity back to waiting (outcome 9: placed again at a
     // later login unless another identity is linked to the class first, R1-DESIGN-CHECK M4), the class's record left as it is (the identity's last values).
     // Its row is kept (the identity -> character index).  A mail of the class's closed sets still queued is dropped (R1-DESIGN-CHECK S6)
@@ -2265,6 +2273,8 @@ bool ROWOWMod::UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint3
 
 bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectGuid::LowType identityID, uint32 accountID, std::string& reply)
 {
+    // W3B-PHASE-B(G19, 5.5, S6 b/c, S7, W2.7a): the old identity's side as unlink; the new identity's pending rows through adoption's validity test and
+    // translation into the class rows (its marker needed), its marker adopted
     // GM .ro placement swap <class> <identity> (research 15e 4.4): the class's identity unlinked (outcome 9) and the given waiting identity linked (outcome
     // 8, source 4, the record from it) in ONE transaction, waited for; the guards of both
     ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
