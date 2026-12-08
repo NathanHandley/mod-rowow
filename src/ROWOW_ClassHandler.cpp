@@ -137,10 +137,17 @@ namespace
         return false;
     }
 
-    // A job's name as players read it (rAthena's, "_" made spaces)
+    // A job's name as players read it: the owner's name of its step on a line (mw_class_stage.name: "High Mage", not rAthena's Mage_High), else the job
+    // table's with "_" made spaces (a Baby job, Bard and Dancer, Clown and Gypsy, a job on no line)
     std::string GetROJobNameText(uint16 jobID)
     {
         ROWOWJob const* job = ROWOW->GetJob(jobID);
+        if (job != nullptr && job->IsBaby == false)
+            for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+                if (cls.world == MW_WORLD_MIDGARD)
+                    for (MWClassStage const& stage : sMWClassMgr->GetClassStages(cls))
+                        if (stage.StageId == jobID && stage.StageIdFemale == 0 && stage.Name.empty() == false)
+                            return stage.Name;
         std::string name = job != nullptr ? job->Name : Acore::StringFormat("job {}", jobID);
         std::replace(name.begin(), name.end(), '_', ' ');
         return name;
