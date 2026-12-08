@@ -116,8 +116,8 @@ namespace
         return false;
     }
 
-    // RO mail (Nathan 2026-11-13: free, zeny or items attached): a mail sent in the form carries MAIL_CHECK_MASK_MW_ZENY (ROWOW_IdentityMailScript), so
-    // its money is zeny, and comes out only in the form; any other mail's money is the character's own, and comes out only out of it.  An RO item
+    // RO mail (Nathan 2026-11-13: zeny or items attached; the stock postage, paid in zeny in the form, since research 19 D663): a mail sent in the
+    // form carries MAIL_CHECK_MASK_MW_ZENY (ROWOW_IdentityMailScript), so its money is zeny, and comes out only in the form; any other mail's money is the character's own, and comes out only out of it.  An RO item
     // comes out only in the form (into its carried set), anything else only out of it, and a cash-on-delivery mail's items not in the form (its
     // zeny would pay the sender's money).  True when it's refused, which the client is told so its mail window lets go
     bool IsMailTakeRefused(Player* player, WorldPacket const& packet)
@@ -651,14 +651,6 @@ public:
             money = uint32(ROWOW->PCModifySellValue(player, int32(money)));
     }
 
-    void OnPlayerMailPostage(Player* player, uint32& cost) override
-    {
-        // RO mail is free (Nathan 2026-11-13): in the form no postage is taken, whatever's attached (RO's own 2500 zeny an item and 2% of the
-        // zeny sent included).  Out of the form it's the character's own mail, at WoW's postage
-        if (ROWOW->IsEnabled == true && ROWOW->IsInROForm(player) == true)
-            cost = 0;
-    }
-
     bool OnPlayerCanBuybackItem(Player* player, Item* item) override
     {
         // An item comes back for the money it sold for, which never crosses between zeny and the character's money: an RO item (only an RO shop buys
@@ -851,8 +843,10 @@ public:
     {
         // The form's level is the identity's Base level, not the character's: it must not count for the character's "Level 10" to "Level 80"
         // achievements (mod-everquest re-checks the level criteria at every login and class change, and a login in the form at Base level 90 gave a
-        // level 1 character all of them).  The character's own level is checked again out of the form
-        if (ROWOW->IsEnabled == false || criteria == nullptr || criteria->requiredType != ACHIEVEMENT_CRITERIA_TYPE_REACH_LEVEL)
+        // level 1 character all of them).  The character's own level is checked again out of the form.  Postage paid in the form is zeny (research
+        // 19 D663), not the gold the character's "gold spent on postage" counts
+        if (ROWOW->IsEnabled == false || criteria == nullptr ||
+            (criteria->requiredType != ACHIEVEMENT_CRITERIA_TYPE_REACH_LEVEL && criteria->requiredType != ACHIEVEMENT_CRITERIA_TYPE_GOLD_SPENT_FOR_MAIL))
             return true;
         return ROWOW->IsInROForm(player) == false;
     }

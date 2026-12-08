@@ -2568,8 +2568,9 @@ void ROWOWMod::RegisterNpcScriptCommands()
     // openmail and openauction ask for windows an identity has none of, and freeloop only lifts the loop limit of guild castle scripts
     engine->RegisterCommand("openmail", [getNpcUnit](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const&)
     {
-        // openmail: the mailbox (MergedWorlds RO mail, Nathan 2026-11-13: a Kafra's Use Mail, free in the form).  The NPC's creature answers the
-        // mail's packets as a mailbox (UNIT_NPC_FLAG_MAILBOX), from RO's click range on an RO map (OnPlayerCreatureInteractionReach)
+        // openmail: the mailbox (MergedWorlds RO mail, Nathan 2026-11-13: a Kafra's Use Mail; the stock postage in zeny in the form, research 19
+        // D663).  The NPC's creature answers the mail's packets as a mailbox (UNIT_NPC_FLAG_MAILBOX), from RO's click range on an RO map
+        // (OnPlayerCreatureInteractionReach)
         Player* player = GetAttachedPlayer(context, "openmail");
         Unit* npcUnit = getNpcUnit(context, context.Npc);
         Creature* creature = npcUnit != nullptr ? npcUnit->ToCreature() : nullptr;

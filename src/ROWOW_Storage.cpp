@@ -53,13 +53,14 @@ void ROWOWMod::StorageStorageOpen(Player* player)
 InventoryResult ROWOWMod::StorageCanAddItem(Player* player, Item const* item, uint8 world)
 {
     // The Ragnarok tab takes what storage_additem does: an RO item (a companion pet's carrier isn't one) that RO's storage takes (itemdb_canstore).
-    // A Kafra reaches the Character and Account tabs too, so itemdb_canstore holds on them, and on every tab worn equipment stays out: it sits in the
-    // bags with its place in the identity, in the form or not, until it's taken off
+    // The character's own bank and the Account tab (both WORLD_BANK_ACCOUNT here) hold any world's items, so itemdb_canstore is the Ragnarok tab's
+    // alone (MWDevNotes research 19 D664).  On every tab worn equipment stays out: it sits in the bags with its place in the identity, in the form or
+    // not, until it's taken off
     if (IsROItemTemplate(item->GetEntry()) == false)
         return world == WORLD_BANK_RAGNAROK ? EQUIP_ERR_WORLD_BANK_ITEM_NOT_ALLOWED : EQUIP_ERR_OK;
     if (GetIdentityEquipPosition(*GetIdentity(player), item->GetGUID().GetCounter()) != 0)
         return EQUIP_ERR_WORLD_BANK_ITEM_WORN;
-    if (GetROItem(item) == nullptr || ItemDBIsRestricted(item, &ROWOWItem::IsNoStorage) == true)
+    if (world == WORLD_BANK_RAGNAROK && (GetROItem(item) == nullptr || ItemDBIsRestricted(item, &ROWOWItem::IsNoStorage) == true))
         return EQUIP_ERR_ACCOUNT_BANK_ITEM_NOT_ALLOWED;
     return EQUIP_ERR_OK;
 }
