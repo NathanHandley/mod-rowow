@@ -3418,6 +3418,7 @@ void ROWOWMod::LeaveROForm(Player* player)
     SyncIdentitySP(player, *identity); // Before the form power mask comes off and the SP maximum with it
     player->InterruptNonMeleeSpells(false);
     identity->IsInForm = false;
+    ForgetWorldIdentityFight(player); // MW-DEV chunk 18.32 fix batch (1832-REVIEW N1): no RO fight stamp outlasts the form
     player->EndGameForm(MW_WORLD_MIDGARD); // MW-DEV stage 10 chunk 10.2: with the flag; the own values below are the core's
     // (MW-DEV chunk W3b, D665: no bags change at the form's end)
     GrantIdentitySkillSpells(player, *identity); // Out of the form, it knows none of them

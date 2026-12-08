@@ -2157,7 +2157,7 @@ struct ROWOWWorldIdentityState : public DataMap::Base
     // 1832-DESIGN-CHECK S0: what RefreshWorldIdentityLook last showed, for readers on any thread of the map (GetShownWorldIdentity: no create, no query)
     uint8 ShownWorld = ROWOW_WORLD_NONE;
     uint8 ShownIdentity = ROWOW_WORLD_IDENTITY_WARCRAFT;
-    // The last "world identity:" INFO line's facts (mode 1 only): a new line only when one of them changes (1832-DESIGN-CHECK N2, S9)
+    // The last "world identity:" DEBUG line's facts (mode 1 only; INFO before the 18.32 fix batch): a new line only when one of them changes (1832-DESIGN-CHECK N2, S9)
     struct LoggedLookFacts
     {
         uint8 World = ROWOW_WORLD_NONE;
@@ -3065,12 +3065,20 @@ public:
     uint8 GetWorldOwnIdentity(uint8 world) const; // The world's own identity (Warcraft in Azeroth and off the worlds, EverQuest in Norrath, Ragnarok in Midgard, City of Heroes in Primal Earth)
     uint8 GetShownWorldIdentity(Player const* player) const; // The identity shown now (the combat flip and lock B included), as the last look refresh made it: any thread of the player's map, no create, no query; Warcraft with no state.  18.32b, 66g and 29-L4 read this, never the tables
     uint8 GetShownWorldIdentityWorld(Player const* player) const; // ... and the world it was shown for (ROWOW_WORLD_NONE with no state)
-    uint8 ComputeShownWorldIdentity(Player* player); // The identity to show now, worked out (the player's own thread: RefreshWorldIdentityLook)
+    // The identity to show now, worked out (the player's own thread: RefreshWorldIdentityLook).  MW-DEV chunk 18.32 fix batch (1832-REVIEW S2):
+    // isCombatLookApplied, when given, says whether mode 1's flip was applied (false when held back: lock B, or off the worlds)
+    uint8 ComputeShownWorldIdentity(Player* player, bool* isCombatLookApplied = nullptr);
     bool IsWorldIdentityFighting(Player* player); // In Warcraft's combat, or in the RO form attacking a living victim (the RO fight test of UpdateDruidForm)
     bool IsInWorldIdentityCombat(Player* player); // Lock F's combat: fighting, or an RO hit taken or dealt in the last ROWOW_WORLD_IDENTITY_FIGHT_WINDOW_IN_MS
     bool IsWorldIdentityCombatLookShown(Player* player); // Mode 1's flip: in that combat, or out of it for less than the window (the hold)
     void NoteWorldIdentityROFight(Unit* unit); // OnDamage: an RO hit by or on the unit; its player (itself, or a homunculus's or mercenary's master) noted as in an RO fight
-    void LogWorldIdentityLook(Player* player, uint8 world, uint8 worldIdentity, bool isCombatLook); // Mode 1 only: the "world identity:" INFO line, on change
+    void ForgetWorldIdentityFight(Player* player); // MW-DEV chunk 18.32 fix batch (1832-REVIEW N1): LeaveROForm: the fight stamps cleared (memory only, no create)
+    void LogWorldIdentityLook(Player* player, uint8 world, uint8 worldIdentity, bool isCombatLook); // Mode 1 only: the "world identity:" DEBUG line, on change (fix batch S2: was INFO)
+    // MW-DEV chunk 18.32 fix batch (1832-REVIEW M1): mod_rowow_world_identity_mode exists.  A query naming a missing table aborts the server
+    // (ER_NO_SUCH_TABLE), so the mode's read, write and delete ask this first.  Read once (information_schema), cached, any thread, as
+    // AreCarriedSetCutTablesReady; a missing table is one error line at that read
+    bool IsWorldIdentityModeTableReady() const;
+    void CheckWorldIdentityAtStartup() const; // OnStartup: the mode table's state read (its error line, if missing), and one line for the CoH form body call (1832-REVIEW N5)
     char const* GetWorldIdentityLockText(char lock) const;
     bool IsWorldIdentityHeldBack(Player const* player) const; // In a battleground or arena: the Warcraft identity is shown whatever was picked
     bool HasByHandLook(Player const* player) const; // A transform no identity put on (a guise spell, a polymorph): it shows over the identity's look
@@ -3101,6 +3109,12 @@ public:
     void UpdateJobField(Player* player); // Every update: PLAYER_FIELD_MW_RO_JOB, the job every client's unit tooltip names (job + 1 in the form, else 0)
     void SendJobNamesToClient(Player* player); // ROWOWJOBNAMES, at ".ro sync": the jobs' names by ID, which UnitRagnarokJob gives
     void DeleteWorldIdentityRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans);
+private:
+    void ReadWorldIdentityModeTableStateLocked() const; // Under WorldIdentityModeTableStateMutex (MW-DEV chunk 18.32 fix batch, 1832-REVIEW M1)
+    mutable std::mutex WorldIdentityModeTableStateMutex;
+    mutable bool IsWorldIdentityModeTableStateRead = false;
+    mutable bool WorldIdentityModeTableState = false;
+public:
     void DressSpriteCorpse(Corpse* corpse); // A new corpse lying as an RO job sprite: its head and headgear named in its item fields, for the client
 
     // Optional content (ROWOW_Content.cpp): a player whose client hasn't Ragnarok Online's content is never shown an RO model, look or map

@@ -68,6 +68,7 @@ public:
         ROWOW->LoadLastIdentityID();
         ROWOW->CheckCharacterWorkerThreads(); // MW-DEV chunk R3's fix batch (R3-REVIEW S3): the identity swap's flush assumes CharacterDatabase.WorkerThreads = 1
         ROWOW->RunCarriedSetCut(); // MW-DEV chunk W3a: the cut when ROWOW.CarriedSetCut is on, and the markers' state the gates read (no session yet)
+        ROWOW->CheckWorldIdentityAtStartup(); // MW-DEV chunk 18.32 fix batch (1832-REVIEW M1, N5): the mode table's state (one error line if missing), the CoH form body call
         ROWOW->LoadStatusData();
         ROWOW->LoadBattleData();
         ROWOW->LoadMobSpawnData();
