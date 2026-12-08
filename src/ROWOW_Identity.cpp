@@ -3092,7 +3092,7 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
     return true;
 }
 
-char const* ROWOWMod::GetIdentitySlotBlockedText(Player* player, ROWOWIdentity const& identity) const
+char const* ROWOWMod::GetIdentityChangeBlockedText(Player* player, ROWOWIdentity const& identity) const
 {
     // Out of the RO world only (the Ragnarok page), with nothing under way that the identity's things or the character's bags are in
     if (identity.IsInForm == true || IsROMap(player->GetMapId()) == true)
@@ -3102,7 +3102,7 @@ char const* ROWOWMod::GetIdentitySlotBlockedText(Player* player, ROWOWIdentity c
 
 char const* ROWOWMod::GetIdentityBusyBlockedText(Player* player, ROWOWIdentity const& identity) const
 {
-    // GetIdentitySlotBlockedText's tests after the place (MW-DEV chunk R3: split out for the Midgard entry's swap, GetMidgardEntryBlockedText)
+    // GetIdentityChangeBlockedText's tests after the place (MW-DEV chunk R3: split out for the Midgard entry's swap, GetMidgardEntryBlockedText)
     if (player->IsInCombat() == true)
         return "You can't change your Ragnarok Online character in combat.";
     if (player->IsAlive() == false)

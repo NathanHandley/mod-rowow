@@ -1052,7 +1052,7 @@ bool ROWOWMod::IsInUseIdentityOpenForClass(Player const* player, ROWOWIdentity c
 bool ROWOWMod::CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 slot, uint32 mapID, std::string& reason) const
 {
     // MW-DEV chunk 10.12 (research 15b's read at ~356) and its fix batch (review M1): the identity in use changes only out of the Ragnarok world
-    // (GetIdentitySlotBlockedText; the change remakes the identity object on the world thread, SwapIdentityInUse), and the form plays the identity in use.
+    // (GetIdentityChangeBlockedText; the change remakes the identity object on the world thread, SwapIdentityInUse), and the form plays the identity in use.
     // So on a Ragnarok map a Ragnarok class becomes the Primary only when it is played by the identity in use: its link is that identity, or it has no
     // link and the identity in use is open to it (IsInUseIdentityOpenForClass: LinkClassIdentity then links it to that identity).  A class linked to
     // another identity (made or not: the form would play the identity in use under another's level) is refused.  A Secondary never selects an
@@ -1634,7 +1634,7 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     }
     // Out of the form and its world, with nothing under way (as the page's slot change was, an NPC run holding the identity included): else at a later
     // update.  The Midgard entry asks its own guards (GetMidgardEntryBlockedText: from the empty identity only an NPC run)
-    if ((isMidgardEntry == true ? GetMidgardEntryBlockedText(player, *identity) : GetIdentitySlotBlockedText(player, *identity)) != nullptr)
+    if ((isMidgardEntry == true ? GetMidgardEntryBlockedText(player, *identity) : GetIdentityChangeBlockedText(player, *identity)) != nullptr)
         return;
     if (UseClassIdentity(player, wantedID, isMidgardEntry) == true)
     {
@@ -1710,7 +1710,7 @@ bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID, 
         return false;
     if (identity->IdentityID == identityID)
         return true;
-    if ((isMidgardEntry == true ? GetMidgardEntryBlockedText(player, *identity) : GetIdentitySlotBlockedText(player, *identity)) != nullptr)
+    if ((isMidgardEntry == true ? GetMidgardEntryBlockedText(player, *identity) : GetIdentityChangeBlockedText(player, *identity)) != nullptr)
         return false;
     bool wasPageShown = identity->IsPageShown;
     ObjectGuid::LowType oldIdentityID = identity->IdentityID;
@@ -1787,7 +1787,7 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     // pending.  True when this class is done with (mailed, nothing to mail, or refused with a line: the next login or change of roles or alignment offers it again);
     // false to look again at a later update.  The rules (a wait costs no query: every test before the first query is in memory):
     // 1. Only a class still closed by the roles or the alignment and in no slot (a later change may have opened it again), with a linked identity.
-    // 2. Only while nothing the identity's things can be part of is under way (GetIdentitySlotBlockedText's: the RO world or form, combat, death, a trade,
+    // 2. Only while nothing the identity's things can be part of is under way (GetIdentityChangeBlockedText's: the RO world or form, combat, death, a trade,
     //    a loot, a cast, a world travel, an NPC run holding it).
     // 3. MW-DEV chunk W3b (research 19 X12, plan G11): the WORN set only.  The carried half is gone with the carried sets: a Ragnarok class's bags are its
     //    class inventory, which the core mails itself (_MailClosedClassEquipment's candidates, before it hands the class here: W2a's W2.5, D589),
@@ -1830,7 +1830,7 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     bool const isInUse = identity.IdentityID == identityID;
 
     // 2. Waits that cost nothing: every test here is in memory, so a wait runs no query at any update
-    if (GetIdentitySlotBlockedText(player, identity) != nullptr || player->IsWorldEquipmentLoaded() == false ||
+    if (GetIdentityChangeBlockedText(player, identity) != nullptr || player->IsWorldEquipmentLoaded() == false ||
         (isInUse == true && identity.IsWorldEquipmentActivationPending == true))
         return false;
 
@@ -2557,7 +2557,7 @@ namespace
     // no slot).  Null when none
     char const* GetPlacementCommandBlockedText(Player* player, ROWOWIdentity const& identity, uint16 classID)
     {
-        if (char const* blockedText = ROWOW->GetIdentitySlotBlockedText(player, identity))
+        if (char const* blockedText = ROWOW->GetIdentityChangeBlockedText(player, identity))
             return blockedText;
         // R1's fix batch (R1-REVIEW S3): the core refuses a class record between the switch's two commits (SetClassProgress)
         if (player->IsClassSwitchPending() == true)

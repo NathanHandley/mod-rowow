@@ -2875,7 +2875,7 @@ public:
     void LoadIdentitySummaries(Player* player, ROWOWIdentity& identity); // Every made identity's summary (GetCharacterIdentityIDs), and the old zeny of the one picked
     void LoadIdentityRows(Player* player, ROWOWIdentity& identity); // The identity in use (IdentityID), from its rows
     void LoadLastIdentityID();
-    char const* GetIdentitySlotBlockedText(Player* player, ROWOWIdentity const& identity) const; // Why the identity in use can't change now, null when it can
+    char const* GetIdentityChangeBlockedText(Player* player, ROWOWIdentity const& identity) const; // Why the identity in use can't change now, null when it can
     // MW-DEV chunk R3: its tests after the place (combat, death, busy, then an NPC run), the NPC run's alone, and the Midgard entry's (R3-PLAN C5: on a
     // Ragnarok map out of the form; from the empty identity only an NPC run refuses)
     char const* GetIdentityBusyBlockedText(Player* player, ROWOWIdentity const& identity) const;
@@ -3240,7 +3240,7 @@ public:
         ROWOWIdentityFacts* factsOut = nullptr) const;
     // MW-DEV chunk 10.12: the core's CanSeatClassOnMap for a Ragnarok class (ROWOW_ClassHandler.cpp); reason is the player's text
     bool CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 slot, uint32 mapID, std::string& reason) const;
-    // MW-DEV chunk R3: isMidgardEntry asks GetMidgardEntryBlockedText in place of GetIdentitySlotBlockedText (R3-PLAN C5 b)
+    // MW-DEV chunk R3: isMidgardEntry asks GetMidgardEntryBlockedText in place of GetIdentityChangeBlockedText (R3-PLAN C5 b)
     bool UseClassIdentity(Player* player, ObjectGuid::LowType identityID, bool isMidgardEntry = false);
     // MW-DEV chunk R3 (R3-PLAN C5, research 15e D541): the Midgard entry.  GetClassLinkInMemory: a class's link from memory only (0 for none, or the links
     // not read yet), for the map thread and packet handlers.  UseMidgardPrimaryIdentityAtArrival: the arrival (OnPlayerSendInitialPacketsBeforeAddToMap,
@@ -3252,7 +3252,7 @@ public:
     void ClearFormEntryPending(Player* player, char const* why) const;
     // The identity in use saved (W3b: no bags change), its summary written (by identity ID; MW-DEV R2), and the given identity loaded in its place with
     // what the identities share carried over (UseClassIdentity: the one place the identity object is made again).  The caller has asked
-    // GetIdentitySlotBlockedText; appendRows (none when empty) adds the caller's rows to the save's transaction.  MW-DEV chunk R3: no save slot.  The
+    // GetIdentityChangeBlockedText; appendRows (none when empty) adds the caller's rows to the save's transaction.  MW-DEV chunk R3: no save slot.  The
     // world thread, with the maps idle.  The new identity
     ROWOWIdentity* SwapIdentityInUse(Player* player, ObjectGuid::LowType identityID,
         std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)> const& appendRows = std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)>());

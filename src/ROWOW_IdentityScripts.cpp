@@ -3740,7 +3740,7 @@ public:
         if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
             return false;
         // The same guards as a change of the identity in use (the form, Midgard, combat, a trade, travel, an NPC run)
-        if (char const* blockedText = ROWOW->GetIdentitySlotBlockedText(player, *ROWOW->GetIdentity(player)))
+        if (char const* blockedText = ROWOW->GetIdentityChangeBlockedText(player, *ROWOW->GetIdentity(player)))
         {
             handler->SendErrorMessage(blockedText);
             return false;
