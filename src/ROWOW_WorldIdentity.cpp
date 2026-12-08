@@ -137,6 +137,18 @@ ROWOWWorldIdentityState* ROWOWMod::GetWorldIdentityState(Player* player)
                 state->Chosen[world] = worldIdentity;
         } while (result->NextRow());
     }
+    // MW-DEV chunk 18.32 (D748): the override's mode, the character's own like the picks (keyed by its GUID, never by the RO identity in use, so
+    // R3's swap to another identity or to the empty one keeps it).  Its own query after the picks' (1832-DESIGN-CHECK S5): a mode table not yet
+    // made costs only the mode (Always), never the picks.  A value no mode has is an error line, and Always
+    if (QueryResult result = CharacterDatabase.Query("SELECT `mode` FROM `mod_rowow_world_identity_mode` WHERE `guid` = {}", player->GetGUID().GetCounter()))
+    {
+        uint8 mode = result->Fetch()[0].Get<uint8>();
+        if (mode < ROWOW_WORLD_IDENTITY_MODE_COUNT)
+            state->Mode = mode;
+        else
+            LOG_ERROR("module.ROWOW", "ROWOWMod::GetWorldIdentityState: character {} has identity mode {}, which isn't a mode (mod_rowow_world_identity_mode), so it is Always",
+                player->GetGUID().GetCounter(), uint32(mode));
+    }
     return state;
 }
 
@@ -227,8 +239,9 @@ bool ROWOWMod::SetWorldIdentity(Player* player, uint8 world, uint8 worldIdentity
     uint8 worldIdentityCount = HasCityOfHeroes() == true ? ROWOW_WORLD_IDENTITY_COUNT : ROWOW_WORLD_IDENTITY_COUNT_WITHOUT_COH;
     if (IsEnabled == false || world >= worldCount || worldIdentity >= worldIdentityCount)
     {
-        errorOut = HasCityOfHeroes() == true ? "Use .identity <azeroth/norrath/midgard/primal> <warcraft/everquest/ragnarok/city>." :
-            "Use .identity <azeroth/norrath/midgard> <warcraft/everquest/ragnarok>.";
+        // (MW-DEV chunk 18.32: the mode's form too)
+        errorOut = HasCityOfHeroes() == true ? "Use .identity <azeroth/norrath/midgard/primal> <warcraft/everquest/ragnarok/city>, or .identity mode <always/combat>." :
+            "Use .identity <azeroth/norrath/midgard> <warcraft/everquest/ragnarok>, or .identity mode <always/combat>.";
         return false;
     }
     char lock = GetWorldIdentityChangeLock(player, world, worldIdentity);
@@ -246,6 +259,46 @@ bool ROWOWMod::SetWorldIdentity(Player* player, uint8 world, uint8 worldIdentity
             CharacterDatabase.Execute("DELETE FROM `mod_rowow_world_identity` WHERE `guid` = {} AND `world` = {}", player->GetGUID().GetCounter(), world);
         else
             CharacterDatabase.Execute("REPLACE INTO `mod_rowow_world_identity` (`guid`, `world`, `identity`) VALUES ({}, {}, {})", player->GetGUID().GetCounter(), world, worldIdentity);
+    }
+    RefreshWorldIdentityLook(player);
+    SendWorldIdentityToClient(player, true);
+    return true;
+}
+
+uint8 ROWOWMod::GetWorldIdentityMode(Player* player)
+{
+    return GetWorldIdentityState(player)->Mode;
+}
+
+char const* ROWOWMod::GetWorldIdentityModeText(uint8 mode) const
+{
+    // MW-DEV chunk 18.32: what ".identity mode" tells (the console and a client without the mode's control read it)
+    return mode == ROWOW_WORLD_IDENTITY_MODE_OUT_OF_COMBAT ? "Your picked identities show only out of combat. In combat each world shows its own identity." :
+        "Your picked identities show in combat too.";
+}
+
+bool ROWOWMod::SetWorldIdentityMode(Player* player, uint8 mode, std::string& errorOut)
+{
+    // MW-DEV chunk 18.32 (D748, 1832-PLAN W10, Q3): ".identity mode always|combat".  Refused in combat as a pick is (lock F's text): it would change the
+    // look in combat.  Written at once and on its own, as a pick is: mode 1 a row, Always no row
+    if (IsEnabled == false || mode >= ROWOW_WORLD_IDENTITY_MODE_COUNT)
+    {
+        errorOut = "Use .identity mode <always/combat>.";
+        return false;
+    }
+    if (player->IsInCombat() == true)
+    {
+        errorOut = GetWorldIdentityLockText(ROWOW_WORLD_IDENTITY_LOCK_COMBAT);
+        return false;
+    }
+    ROWOWWorldIdentityState* state = GetWorldIdentityState(player);
+    if (state->Mode != mode)
+    {
+        state->Mode = mode;
+        if (mode == ROWOW_WORLD_IDENTITY_MODE_ALWAYS)
+            CharacterDatabase.Execute("DELETE FROM `mod_rowow_world_identity_mode` WHERE `guid` = {}", player->GetGUID().GetCounter());
+        else
+            CharacterDatabase.Execute("REPLACE INTO `mod_rowow_world_identity_mode` (`guid`, `mode`) VALUES ({}, {})", player->GetGUID().GetCounter(), mode);
     }
     RefreshWorldIdentityLook(player);
     SendWorldIdentityToClient(player, true);
@@ -668,8 +721,11 @@ void ROWOWMod::SendWorldIdentityToClient(Player* player, bool isForced)
     // each: 0 Warcraft, 1 EverQuest, 2 Ragnarok><tab><nine lock letters, the three identities of Azeroth, then Norrath's, then Midgard's: 0 may be
     // picked, C needs a Ragnarok Online character, E the character has no EverQuest identity, B not in a battleground or arena, F not in combat
     // (P and W, Midgard Pathfinder's and Wayfarer's, are retired since 18.24c and never reused)><tab><always 0 since 18.24c (was Midgard
-    // Worldwalker's; kept so an older client reads the message as before)>".  Sent when asked for (.identity), each time the client's interface
-    // has loaded (ROWOW_IdentityServerScript), on every arrival and whenever it changes
+    // Worldwalker's; kept so an older client reads the message as before)><tab><the override's mode: 0 Always, 1 only out of combat>".  Sent when
+    // asked for (.identity), each time the client's interface has loaded (ROWOW_IdentityServerScript), on every arrival and whenever it changes.
+    // The mode field is MW-DEV chunk 18.32's (D748): a client before it reads the first three fields alone (strsplit), so it ignores the fifth; a
+    // server before it sends four fields, which a client reads as Always.  The shown digits are the picks, never the combat flip (1832-PLAN Q2):
+    // the client knows the mode, and every lock letter is F in combat
     if (player == nullptr || player->GetSession() == nullptr)
         return;
     // With mod-cityofheroes four worlds (Primal Earth the fourth) and four identities (City of Heroes the fourth): sixteen lock letters, each world's
@@ -688,7 +744,7 @@ void ROWOWMod::SendWorldIdentityToClient(Player* player, bool isForced)
     uint8 worldOfMap = GetWorldOfMap(player->GetMapId());
     if (worldOfMap >= worldCount)
         worldOfMap = worldCount;
-    std::string addonMessage = fmt::format("ROWOWIDENT\t{}\t{}\t{}\t0", worldOfMap, shown, locks);
+    std::string addonMessage = fmt::format("ROWOWIDENT\t{}\t{}\t{}\t0\t{}", worldOfMap, shown, locks, uint32(state->Mode));
     if (isForced == false && addonMessage == state->SentMessage)
         return;
     state->SentMessage = addonMessage;
@@ -700,6 +756,7 @@ void ROWOWMod::SendWorldIdentityToClient(Player* player, bool isForced)
 void ROWOWMod::DeleteWorldIdentityRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans)
 {
     trans->Append("DELETE FROM `mod_rowow_world_identity` WHERE `guid` = {}", guid);
+    trans->Append("DELETE FROM `mod_rowow_world_identity_mode` WHERE `guid` = {}", guid); // MW-DEV chunk 18.32: the override's mode, in the same transaction
 }
 
 void ROWOWMod::DressSpriteCorpse(Corpse* corpse)
@@ -866,13 +923,36 @@ public:
 
     static bool HandleIdentityCommand(ChatHandler* handler, Optional<std::string> worldText, Optional<std::string> identityText)
     {
-        // ".identity": the ROWOWIDENT message again.  ".identity <world> <identity>": by name (or its start) or number
+        // ".identity": the ROWOWIDENT message again.  ".identity <world> <identity>": by name (or its start) or number.  MW-DEV chunk 18.32 (D748):
+        // ".identity mode" tells the override's mode (a line, and ROWOWIDENT again); ".identity mode <always/combat>" (or its start, or 0/1) sets it.
+        // "mode" is read whole, before the world names, so "m" and "mid" are still Midgard (no world's name starts with "mode")
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
         if (player == nullptr || ROWOW->IsEnabled == false)
             return false;
         if (worldText.has_value() == false)
         {
             ROWOW->SendWorldIdentityToClient(player, true);
+            return true;
+        }
+        if (worldText->size() == 4 && IsNameMatch(*worldText, "mode") == true)
+        {
+            std::string error;
+            if (identityText.has_value() == false)
+            {
+                handler->SendSysMessage(ROWOW->GetWorldIdentityModeText(ROWOW->GetWorldIdentityMode(player)));
+                ROWOW->SendWorldIdentityToClient(player, true);
+                return true;
+            }
+            uint8 mode = ROWOW_WORLD_IDENTITY_MODE_COUNT;
+            if (IsNameMatch(*identityText, "always") == true || *identityText == "0")
+                mode = ROWOW_WORLD_IDENTITY_MODE_ALWAYS;
+            else if (IsNameMatch(*identityText, "combat") == true || *identityText == "1")
+                mode = ROWOW_WORLD_IDENTITY_MODE_OUT_OF_COMBAT;
+            if (ROWOW->SetWorldIdentityMode(player, mode, error) == false)
+            {
+                handler->SendSysMessage(error);
+                ROWOW->SendWorldIdentityToClient(player, true); // The options show what's kept again
+            }
             return true;
         }
         uint8 world = ROWOW_WORLD_COUNT;

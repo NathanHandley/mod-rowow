@@ -2115,6 +2115,14 @@ enum ROWOWWorldIdentityType : uint8
 #define ROWOW_WORLD_IDENTITY_LOCK_PRIMAL_EARTH      'O'     // In Primal Earth only the City of Heroes identity is shown (the CoH form's own look)
 #define ROWOW_WORLD_IDENTITY_LOCK_COH_IN_MIDGARD    'M'     // The City of Heroes identity isn't shown in Midgard
 #define ROWOW_WORLD_IDENTITY_CHECK_TIME_IN_MS       1000    // How often a character's look is checked against its identity (UpdateWorldIdentity)
+// MW-DEV chunk 18.32 (research 18 R4.6, D748): the identity override's mode, one per character (mod_rowow_world_identity_mode; no row is Always).  Only
+// out of combat: in combat the world's own identity is shown in place of the pick, which is kept (the pick itself never changes)
+enum ROWOWWorldIdentityMode : uint8
+{
+    ROWOW_WORLD_IDENTITY_MODE_ALWAYS        = 0,    // The pick shows in combat too (no row)
+    ROWOW_WORLD_IDENTITY_MODE_OUT_OF_COMBAT = 1,    // The pick shows only out of combat (a row with mode 1)
+    ROWOW_WORLD_IDENTITY_MODE_COUNT         = 2
+};
 // The mount display of a character shown riding its Peco in place of its WoW mount (RefreshWorldIdentityMount): a display no client or server has, so
 // it stays mounted for both (the field isn't 0) with no mount model made
 #define ROWOW_MOUNT_DISPLAY_ID_NONE                 0x7FFFFFF0
@@ -2135,6 +2143,7 @@ struct ROWOWWorldIdentityState : public DataMap::Base
     bool HasByHandLook = false; // A look put on by hand was over the identity's at the last refresh: the identity's is made right as soon as it ends
     bool IsArrivalCheckPending = false; // The character arrived on a map wearing its look (RefreshWorldIdentityLook's isArriving): checked again in its first update there
     uint32 LookSpellIDBeingAdded = 0; // The look AddWorldIdentityAura is putting on right now: its aura isn't client hidden yet while the core applies it
+    uint8 Mode = ROWOW_WORLD_IDENTITY_MODE_ALWAYS; // MW-DEV chunk 18.32 (D748): ROWOW_WORLD_IDENTITY_MODE_*, the character's (read with the picks, at its first use)
 };
 
 // Optional content (ROWOW_Content.cpp): a player may leave Ragnarok Online's content off its client (the launcher's checklist).  The client tells
@@ -3026,6 +3035,9 @@ public:
     void EndEverQuestMentorshipForROWorld(Player* player); // mod-everquest's mentorship ended before a trip into the RO world
     uint8 GetWorldIdentity(Player* player, uint8 world); // The identity shown in the world: the one picked while it may be shown, else the world's own
     bool SetWorldIdentity(Player* player, uint8 world, uint8 worldIdentity, std::string& errorOut); // .identity
+    uint8 GetWorldIdentityMode(Player* player); // MW-DEV chunk 18.32 (D748): ROWOW_WORLD_IDENTITY_MODE_*, the character's override mode
+    bool SetWorldIdentityMode(Player* player, uint8 mode, std::string& errorOut); // .identity mode: refused out of range and in combat; written at once
+    char const* GetWorldIdentityModeText(uint8 mode) const; // The mode as .identity mode tells it
     uint32 GetWorldIdentityRagnarokLookSpellID(Player* player); // The Ragnarok identity's body: the RO illusion spell of the job sprite shown (or of the outfit on)
     uint32 GetOutfitOption(Player* player); // The outfit options (ROWOW_OPTION_COSTUME's) of the statuses of the save slot in use: on now in the form, kept while out of it
     std::string GetOutfitIllusionJobKey(Player* player); // The mod_rowow_illusion JobKey of the outfit shown (wedding, xmas, summer), "" with none or no body for it
