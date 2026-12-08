@@ -1539,6 +1539,11 @@ void ROWOWMod::LoadLastIdentityID()
     if (QueryResult result = CharacterDatabase.Query("SELECT MAX(`identity`) FROM `mod_rowow_class_identity` WHERE `identity` >= {}", ROWOW_IDENTITY_ID_SLOT_START))
         if (result->Fetch()[0].IsNull() == false)
             LastIdentityID = std::max<uint32>(result->Fetch()[0].Get<uint32>(), LastIdentityID.load());
+    // MW-DEV chunk R1: and the placement rows, the one place an identity a GM unlinked (in no save slot, no link) is still named, so its ID is never given
+    // out again
+    if (QueryResult result = CharacterDatabase.Query("SELECT MAX(`identity`) FROM `mod_rowow_identity_placement` WHERE `identity` >= {}", ROWOW_IDENTITY_ID_SLOT_START))
+        if (result->Fetch()[0].IsNull() == false)
+            LastIdentityID = std::max<uint32>(result->Fetch()[0].Get<uint32>(), LastIdentityID.load());
     // MergedWorlds devops (DevOpsNotes/plan.md section 22): in a rollover window the old release's process still gives out IDs from
     // the number just read, so this process starts a block above it
     if (sMWStandby->BesideOutgoing() == true)
@@ -1606,12 +1611,14 @@ void ROWOWMod::LoadIdentitySlots(Player* player, ROWOWIdentity& identity)
         identity.Slot = 1;
     identity.IdentityID = identity.Slots[identity.Slot - 1].IdentityID;
 
-    // What the slot list shows of each identity
+    // What the slot list shows of each identity.  MW-DEV chunk R1's fix batch (R1-REVIEW S2): with its base exp and the Valkyrie's memo (ADVJOB, kept in
+    // lowercase by SetIdentityVariable), in the same read, for the placement's rule for a class taken (PickAdoptedClassIdentity: memory only)
     std::string identityIDs;
     for (ROWOWIdentitySlot const& identitySlot : identity.Slots)
         if (identitySlot.IdentityID != 0)
             identityIDs += fmt::format("{}{}", identityIDs.empty() == true ? "" : ",", identitySlot.IdentityID);
-    if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `job`, `job_level`, `zeny`, `base_level` FROM `mod_rowow_identity` WHERE `guid` IN ({})", identityIDs))
+    if (QueryResult result = CharacterDatabase.Query("SELECT i.`guid`, i.`job`, i.`job_level`, i.`zeny`, i.`base_level`, i.`base_exp`, v.`value` FROM `mod_rowow_identity` i "
+        "LEFT JOIN `mod_rowow_identity_variable` v ON v.`guid` = i.`guid` AND LOWER(v.`name`) = 'advjob' AND v.`index` = 0 WHERE i.`guid` IN ({})", identityIDs))
     {
         do
         {
@@ -1625,6 +1632,8 @@ void ROWOWMod::LoadIdentitySlots(Player* player, ROWOWIdentity& identity)
                 identitySlot.JobID = fields[1].Get<uint16>();
                 identitySlot.JobLevel = fields[2].Get<uint8>();
                 identitySlot.BaseLevel = fields[4].Get<uint8>();
+                identitySlot.BaseExp = fields[5].Get<uint32>();
+                identitySlot.AdvJobID = fields[6].IsNull() == true ? 0 : uint32(std::clamp<int64>(fields[6].Get<int64>(), 0, int64(0xFFFFFFFF)));
             }
             // From before the shared zeny: the identity's own is the shared zeny
             if (identity.IsZenyShared == false && identityID == identity.IdentityID)
@@ -1945,6 +1954,7 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
         // A new identity shares its account's variables: a # variable set before its first save must not rewrite them from an empty set
         LoadIdentityScriptVariables(player, *identity);
         ActivateIdentityEquipment(player, *identity); // None worn: a slot's before it is put away
+        identity->AreRowsLoaded = true; // MW-DEV chunk R1 batch 2 (N4): read, none there (not made yet)
         return;
     }
     Field* fields = result->Fetch();
@@ -2036,6 +2046,7 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
     // may be in (ROWOW_WorldEquipment.cpp)
     ActivateIdentityEquipment(player, *identity);
     PCCalcSkillTree(*identity);
+    identity->AreRowsLoaded = true; // MW-DEV chunk R1 batch 2 (N4): its values are in memory now
 }
 
 void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans)
@@ -2048,8 +2059,10 @@ void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDa
             identityIDs.push_back(result->Fetch()[0].Get<uint32>());
         while (result->NextRow());
     }
-    // MW-DEV stage 10 chunk 10.3: and its Ragnarok classes' identities in no save slot, with the links
-    if (QueryResult result = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {}", guid))
+    // MW-DEV stage 10 chunk 10.3: and its Ragnarok classes' identities in no save slot, with the links; MW-DEV chunk R1: and every identity of its
+    // placement rows (one a GM unlinked is named nowhere else), with the rows
+    if (QueryResult result = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {} UNION SELECT `identity` FROM "
+        "`mod_rowow_identity_placement` WHERE `guid` = {}", guid, guid))
     {
         do
             if (std::find(identityIDs.begin(), identityIDs.end(), result->Fetch()[0].Get<uint32>()) == identityIDs.end())
@@ -2059,6 +2072,7 @@ void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDa
     for (ObjectGuid::LowType identityID : identityIDs)
         DeleteIdentityRows(identityID, trans);
     trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {}", guid);
+    trans->Append("DELETE FROM `mod_rowow_identity_placement` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_slot` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_job_history` WHERE `guid` = {}", guid);
@@ -3015,6 +3029,9 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
         identitySlot.JobLevel = identity->JobLevel;
         identitySlot.BaseLevel = identity->Exists == true ? identity->BaseLevel : 0;
         identitySlot.HasRiding = identity->Exists == true && PCCheckSkill(*identity, ROWOW_SKILL_KN_RIDING) > 0;
+        // MW-DEV chunk R1's fix batch (R1-REVIEW S2): what PickAdoptedClassIdentity reads from memory on the map thread (this save is queued)
+        identitySlot.BaseExp = identity->Exists == true ? identity->BaseExp : 0;
+        identitySlot.AdvJobID = identity->Exists == true ? uint32(std::clamp<int64>(GetIdentityVariable(*identity, "ADVJOB"), 0, int64(0xFFFFFFFF))) : 0;
     }
     // A character that never had an identity: the zeny its first one starts with is the slots' from now
     if (identity->IsZenyShared == false)

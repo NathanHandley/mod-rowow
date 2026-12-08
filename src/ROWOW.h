@@ -50,7 +50,7 @@ unsigned char ROWOWGetOwnGender(Unit const* unit);
 #include <unordered_set>
 #include <vector>
 
-struct MWClassStage; // MWClasses.h (MW-DEV chunk 10.12: ROWOWMod::PickAdoptedClassIdentity)
+struct MWClassStage; // MWClasses.h (MW-DEV chunk R1: ROWOWMod::GetBabyLineEndStep)
 
 class Aura;
 class Corpse;
@@ -2072,6 +2072,11 @@ struct ROWOWIdentitySlot
     uint32 JobLevel = 0;
     uint32 BaseLevel = 0; // (The Midgard achievements count every slot's: GetHighestBaseLevel)
     bool HasRiding = false; // It has learned Riding (KN_RIDING), as of when it was last the slot in use; the slot in use reads its own skills (HasLearnedPecoRiding)
+    // MW-DEV chunk R1's fix batch (R1-REVIEW S2): what the placement's rule for a class taken (PickAdoptedClassIdentity) reads on the player's map thread,
+    // with the job and levels above, so it needs no read there: the base exp (the class record's) and the Valkyrie's memo (ADVJOB).  Loaded with the
+    // slot list (LoadIdentitySlots) and kept at each put away (SwapIdentityInUse), as the lines above are
+    uint32 BaseExp = 0;
+    uint32 AdvJobID = 0;
 };
 
 // The Midgard achievements (Nathan 2026-11-09): earned on the WoW character by what any of its identities reached (the converter's Ragnarok
@@ -2183,7 +2188,11 @@ struct ROWOWIdentity : public DataMap::Base
     // IdentityID is its own and Slot stays the slot last picked (IsIdentitySlotInUse tells which slot's identity is the one in use)
     uint16 ClassID = 0;
     bool IsZenyShared = false; // Zeny holds the slots' shared zeny (one of them has had an identity), which a new identity keeps rather than start with its own
-    bool IsLoaded = false;
+    bool IsLoaded = false; // Set by GetIdentity BEFORE the slots and rows load (a re-entrant GetIdentity returns this object): not "its values are read"
+    // MW-DEV chunk R1 batch 2 (Lane Core's TODO row from R1-REVIEW N4, T277): its own rows are read (LoadIdentityRows finished; or it is a new identity
+    // after .ro identity reset, with no rows).  Until then Exists, the job, the levels, the memo and ClassID mean nothing: GetFirstClassFor,
+    // CanSeatROClassOnMap, IsInUseIdentityOpenForClass and LinkClassIdentity test it (the login's repair runs before it, SelectActiveClassIdentityAtLoad)
+    bool AreRowsLoaded = false;
     bool Exists = false; // Made on the first entry into the RO world
     uint16 JobID = ROWOW_JOB_NOVICE;
     uint32 BaseLevel = 1;
@@ -2328,7 +2337,7 @@ struct ROWOWIdentity : public DataMap::Base
     std::vector<ROWOWStowedItem> StowedItems; // The other carried set, put away
     bool AreStowedItemsChanged = false; // The sets changed since the last save with the inventory: the next update saves (see OnPlayerUpdate)
     bool IsCarriedFreezeMessagePending = false; // MW-DEV chunk W1: the form's set went into or out of the stock slots (or was found in them at the load)
-                                                // where the client couldn't be told: told at the next arrival (SendCarriedFreezeChange)
+                                                // where the client couldn't be told: told at the player's next update (SendCarriedFreezeChange)
 
     ROWOWStatus BaseStatus; // base_status: from the job, stats, gear and skills (status_calc_pc_sub)
     ROWOWStatus Status; // battle_status: the base status with the statuses' changes (status_calc_bl_main); what the RO rules read
@@ -2393,6 +2402,30 @@ struct ROWOWIdentity : public DataMap::Base
 #define ROWOW_CLASS_LINK_SOURCE_FILL        1   // The fill at a login: an identity whose job is on one class's line only
 #define ROWOW_CLASS_LINK_SOURCE_NEW         2   // A class taken through the class system with no identity on its line: a new identity
 #define ROWOW_CLASS_LINK_SOURCE_ADOPTED     3   // A class taken through the class system: an unaligned identity on its line adopted
+#define ROWOW_CLASS_LINK_SOURCE_PLACEMENT   4   // MW-DEV chunk R1 (research 15e 4.2, D538): the placement at a login, or a GM's .ro placement link or swap
+
+// MW-DEV chunk R1 (research 15e sections 3 and 4; ROWOW_ClassHandler.cpp RunIdentityPlacement): each Ragnarok identity of a character is placed on a
+// class at login while the save slots still exist.  mod_rowow_identity_placement keeps one row per identity: the character it belongs to (the identity ->
+// character index), the last outcome and why.  The outcome codes (the table's outcome column; E:\MW\SHARED.md section 11)
+#define ROWOW_PLACEMENT_OUTCOME_PLACED          1   // Linked by the placement (source 4)
+#define ROWOW_PLACEMENT_OUTCOME_LINKED_BEFORE   2   // Linked by something else (a class taken, the 10.3 fill, the login's repair): untouched
+#define ROWOW_PLACEMENT_OUTCOME_NO_OPEN_LINE    3   // Waits: none of its lines is open to the roles and alignment
+#define ROWOW_PLACEMENT_OUTCOME_NO_ATTRIBUTES   4   // Waits: on more than one line and no roles or alignment yet (D528)
+#define ROWOW_PLACEMENT_OUTCOME_LINES_HELD      5   // Waits: every open line it has is held by another of the character's identities
+#define ROWOW_PLACEMENT_OUTCOME_NO_LINE         6   // Waits: its job is on no class's line
+#define ROWOW_PLACEMENT_OUTCOME_NOT_MADE        7   // A save slot picked whose identity was never made: nothing to place
+#define ROWOW_PLACEMENT_OUTCOME_GM_LINKED       8   // A GM's .ro placement link or swap linked it (frozen while the link exists, as 1 and 2)
+#define ROWOW_PLACEMENT_OUTCOME_GM_UNLINKED     9   // A GM's .ro placement unlink or swap took its link: waiting, placed again at a later login
+// What placement knows of one identity (its row, or the identity in use's memory): the job, its levels and the Valkyrie's memo
+struct ROWOWIdentityFacts
+{
+    bool IsMade = false; // Its mod_rowow_identity row exists (a save slot picked and never played is not made)
+    uint16 JobID = 0; // ROWOW_JOB_NOVICE for one not made
+    uint32 BaseLevel = 1;
+    uint32 BaseExp = 0;
+    uint32 JobLevel = 1;
+    uint32 AdvJobID = 0; // The ADVJOB variable (the Valkyrie's memo of the transcendent second job), 0 for none
+};
 struct ROWOWClassLink
 {
     ObjectGuid::LowType IdentityID = 0;
@@ -2412,6 +2445,11 @@ struct ROWOWClassLinks : public DataMap::Base
     std::set<uint16> ClosedClassIDsToMail;
     uint8 ClosedMailSaveRequests = 0;
     bool IsClosedCheckPending = false; // The links were read (a login): the session update marks every linked class closed and in no slot again
+    // MW-DEV chunk R1's fix batch (R1-REVIEW S2, R1-PLAN C2): the identities a placement row names that are in none of the save slots (a class's new
+    // identity, one a GM unlinked), so PickAdoptedClassIdentity on the map thread needs no read of the placement rows.  Set from the rows read by the
+    // placement pass (RunIdentityPlacement: the login's, a GM's run); added to by the links and the GM unlink and swap
+    std::set<ObjectGuid::LowType> PlacementOnlyIdentityIDs;
+    bool ArePlacementOnlyIdentityIDsRead = false;
 };
 
 // Marriage and adoption (ROWOW_Family.cpp, Nathan 2026-11-11): an RO identity's family, by the other identities' IDs (0 for none)
@@ -2446,6 +2484,7 @@ struct ROWOWAdoptInvite
 #define ROWOW_ADOPT_LEVEL_70                        7
 #define ROWOW_ADOPT_MARRIED                         8
 #define ROWOW_ADOPT_BABY_JOBS_DISABLED              9       // MergedWorlds: ROWOW.BabyJobs is off (not an rAthena answer)
+#define ROWOW_ADOPT_NO_BABY_LINE                    10      // MergedWorlds (MW-DEV R1, research 32 D1504): the child's class line has a next step with no Baby job
 #define ROWOW_ITEM_WEDDING_RING_M                   2634 // Bridegroom_Ring
 #define ROWOW_ITEM_WEDDING_RING_F                   2635 // Bride_Ring
 
@@ -2472,8 +2511,9 @@ public:
     uint32 ConfigGroundSnapCheckIntervalInMS = 1000;
     float ConfigGroundSnapTolerance = 0.15f;
     uint32 ConfigCorpseTimeInMS = 3000; // How long a monster's body stays, as RO's fades
-    bool ConfigIsBabyJobsEnabled = false; // ROWOW.BabyJobs: whether a character can become a Baby (by adoption, the only way to a Baby job).  Off for now (Nathan 2026-12-02,
-                                          // MWDevNotes TODO T75): a Baby job does not fit the class system's job lines.  A character that already is a Baby stays one
+    bool ConfigIsBabyJobsEnabled = true; // ROWOW.BabyJobs: whether a character can become a Baby (by adoption, the only way to a Baby job).  On, and on when the
+                                         // config file has no such line (Nathan's answer 8, MW-DEV research 32 D1512: Baby jobs are on at the release).  A Baby is a
+                                         // state of an identity on its line's class (D1500), its line the Baby job of each step up to the second job (D1501)
     bool ConfigIsWeightLimited = false; // ROWOW.WeightLimit: RO's weight limit (Nathan 2026-11-10: none).  A character has none in any case (nothing
                                         // weighs anything: scripts' Weight is 0, checkweight passes, no overweight status); this is the cart's
     float CellSize = 1.05f; // Yards in an RO cell (from the map grids), for placing skill cells off the RO maps
@@ -2961,23 +3001,49 @@ public:
     bool IsIdentitySlotInUse(ROWOWIdentity const& identity, uint8 slotIndex) const; // The save slot's identity is the one in use
     void SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& identity); // GetIdentity's: the active class's identity is the one loaded
     void ReportClassProgress(Player* player, ROWOWIdentity const& identity); // The linked identity's base level and exp to its class record
-    void RunClassIdentityFill(Player* player); // OnPlayerLogin: links the identities whose job is on one class's line only (section 3.3)
     void UpdateClassIdentity(Player* player); // The player's update: the checks and the identity select a load or a switch left pending
-    bool CanChangeJobOnClassLine(Player* player, ROWOWIdentity const& identity, uint16 jobID) const; // D45: a linked identity's next step only
+    // D45: a linked identity's next step only.  MW-DEV chunk R1 (research 32 D1502, D1503): an adult to the next adult, a Baby to the next Baby (not a
+    // transcendent step), an adult to the Baby job of its own step only when fromAdoption (PCAdoption alone), a Baby to an adult never
+    bool CanChangeJobOnClassLine(Player* player, ROWOWIdentity const& identity, uint16 jobID, bool fromAdoption = false) const;
     bool CanResetLevelOnClassLine(Player* player, ROWOWIdentity const& identity, int32 type) const; // Rebirth only as its line's next step
     std::string GetBabyLineEndText(Player* player, ROWOWIdentity const& identity) const; // D573: the adoption warning's "A Baby can never be reborn" sentence
+    // MW-DEV chunk R1 (research 32 D1501): the last step of a class's line a Baby can reach (each step's job of the gender made Baby, up to a transcendent
+    // step or one with no Baby job), -1 when not even step 0.  D1504: a linked child whose step is that end while its line goes on past it (a Novice on
+    // the Gunslinger, Ninja, Star Gladiator or Soul Linker line) is not adopted (ROWOW_ADOPT_NO_BABY_LINE); className gets its class's name
+    int32 GetBabyLineEndStep(std::vector<MWClassStage> const& stages, bool isMale) const;
+    bool IsBabyLineDeadEnd(Player* baby, ROWOWIdentity const& identity, std::string* className = nullptr) const;
+    // MW-DEV chunk R1 (research 15e sections 3 and 4; ROWOW_ClassHandler.cpp): the placement of a character's Ragnarok identities on classes.  The pass
+    // at every login (OnPlayerLogin; the world thread, before the border's arrival repair) and from GM .ro placement run (changedBy: the GM's account,
+    // 0 for the pass); the GM's outcome lines.  IsIdentityEligibleForClass is the one test of every linker and of the seat gate (memory only, const,
+    // no log): the identity linked to no class, its job (a Baby read as its adult job) on the class's line, the Valkyrie's memo, the class offered, and
+    // open to the roles and alignment when they are set
+    std::vector<std::string> RunIdentityPlacement(Player* player, uint32 changedBy = 0);
+    bool IsIdentityEligibleForClass(Player const* player, ROWOWClassLinks const& links, ObjectGuid::LowType identityID, ROWOWIdentityFacts const& facts, uint16 classID) const;
+    // The classes whose line holds the identity's job (its adult job), narrowed by the Valkyrie's memo for a High Novice or high first job (research 15e
+    // 3.2); step: the job's step on them (-1: on no line); memoClassID: the memo's class when it narrowed, isMemoContradicted: a memo that fits none
+    std::vector<uint16> GetIdentityClassLines(ROWOWIdentityFacts const& facts, int32& step, uint16& memoClassID, bool& isMemoContradicted) const;
+    void ListIdentityPlacement(Player* player, std::vector<std::string>& lines); // GM .ro placement list
+    // GM .ro placement link, unlink and swap (research 15e 4.4): the guards, then one transaction waited for; reply: the GM's text either way
+    bool LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType identityID, uint16 classID, uint32 accountID, std::string& reply);
+    bool UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint32 accountID, std::string& reply);
+    bool SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectGuid::LowType identityID, uint32 accountID, std::string& reply);
     static char const* const ClassLineRefusalText; // "That path is not compatible with your journey."
     // The handler's share (the player's own thread): the link of a class taken (an unaligned identity on its line adopted, else a new identity ID), in
     // its own transaction with the record; the identity in use made the active class's (UseClassIdentity: the slot change's steps, out of the form);
     // the drift guard; a GM's .mwclass level through the identity
-    ObjectGuid::LowType LinkClassIdentity(Player* player, ROWOWIdentity& identity, uint16 classID, char const* why);
-    // MW-DEV chunk 10.12: LinkClassIdentity's choice of an unaligned identity to adopt for a class with no link (0: none, a new identity), memory only
-    ObjectGuid::LowType PickAdoptedClassIdentity(ROWOWIdentity const& identity, ROWOWClassLinks const& links, std::vector<MWClassStage> const& stages, uint32& adoptedLevel,
-        uint16& adoptedJobID) const;
-    // MW-DEV chunk 10.12's fix batch (review M1): whether the identity in use can be the class's (held by no class; not made yet, or a job on the line
-    // that is not a Baby job), which LinkClassIdentity then takes first.  Memory only
-    bool IsInUseIdentityOpenForClass(ROWOWIdentity const& identity, ROWOWClassLinks const& links, std::vector<MWClassStage> const& stages, bool* made = nullptr,
-        uint32* baseLevel = nullptr, uint16* jobIDOut = nullptr) const;
+    // MW-DEV chunk R1: isInUseRowsLoaded false from the login's repair (SelectActiveClassIdentityAtLoad), which runs before the identity in use's rows
+    // are loaded: its job, levels and memo are read from its rows then
+    ObjectGuid::LowType LinkClassIdentity(Player* player, ROWOWIdentity& identity, uint16 classID, char const* why, bool isInUseRowsLoaded = true);
+    // MW-DEV chunk 10.12, re-made by R1 (research 15e 3.5's last paragraph, D536): LinkClassIdentity's choice of a waiting identity of the character (not
+    // the one in use) for a class with no link: the deepest eligible one (IsIdentityEligibleForClass, Babies included), 0 for none.  R1's fix batch
+    // (R1-REVIEW S2): isLoginRepair (the world thread, the caller flushed) reads the rows; else (a class taken: the player's map thread) the save slots'
+    // identities from memory (their slot lines) and only the placement-only identities' rows (ROWOWClassLinks::PlacementOnlyIdentityIDs), never a flush
+    ObjectGuid::LowType PickAdoptedClassIdentity(Player* player, ROWOWIdentity const& identity, ROWOWClassLinks& links, uint16 classID, ROWOWIdentityFacts& adoptedFacts,
+        bool isLoginRepair);
+    // MW-DEV chunk 10.12's fix batch (review M1), re-made by R1: whether the identity in use can be the class's: linked to no class, and eligible
+    // (IsIdentityEligibleForClass) as it is in memory (one not made yet: a Novice with no memo).  made, factsOut (when given): what it is.  Memory only
+    bool IsInUseIdentityOpenForClass(Player const* player, ROWOWIdentity const& identity, ROWOWClassLinks const& links, uint16 classID, bool* made = nullptr,
+        ROWOWIdentityFacts* factsOut = nullptr) const;
     // MW-DEV chunk 10.12: the core's CanSeatClassOnMap for a Ragnarok class (ROWOW_ClassHandler.cpp); reason is the player's text
     bool CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 slot, uint32 mapID, std::string& reason) const;
     bool UseClassIdentity(Player* player, ObjectGuid::LowType identityID);
@@ -3169,7 +3235,9 @@ public:
     void PCRefreshItemSkills(Player* player, ROWOWIdentity& identity); // After a status calculation: the skills equipment grants, to its spells and window
     bool PCCheckSkillIsGranted(ROWOWIdentity const& identity, uint16 skillID) const; // pc_checkskill_flag > SKILL_FLAG_PERMANENT
     bool IsSkillPermGranted(ROWOWIdentity const& identity, uint16 skillID) const; // SKILL_FLAG_PERM_GRANTED: learned off the tree, no skill points
-    void PCJobChange(Player* player, uint16 jobID, bool isGMChange = false); // pc_jobchange (MW-DEV 10.3: a linked identity's line, but for a GM's .ro job)
+    // pc_jobchange (MW-DEV 10.3: a linked identity's line, but for a GM's .ro job).  MW-DEV R1 (research 32 D1503): fromAdoption lets an adult take the
+    // Baby job of its own step; only PCAdoption passes it
+    void PCJobChange(Player* player, uint16 jobID, bool isGMChange = false, bool fromAdoption = false);
     int64 PCJobIDToMapID(int32 jobID) const; // pc_jobid2mapid: the job's class (MAPID, EAJ_), -1 for none
     int32 PCMapIDToJobID(uint64 mapID, bool isMale) const; // pc_mapid2jobid: -1 for none
     int32 PCResetSkill(Player* player); // pc_resetskill (flag 1): the skill points it gave back
