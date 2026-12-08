@@ -962,6 +962,58 @@ bool ROWOWMod::IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid:
     return false;
 }
 
+bool ROWOWMod::ReadAdoptableSet(ObjectGuid::LowType guid, ObjectGuid::LowType identityID, ROWOWAdoptableSet& set) const
+{
+    // MW-DEV chunk W3b phase B (research 19 3.4 step 2; PHASEB-PLAN 5.3 step 2; W3b-BUILD 9.4's rule).  The adoption's validity read, after its flush (the
+    // session update: the world thread, the maps idle).  The places counted are a superset of the core's own ten (CHAR_SEL_MW_IMPORT_ITEM_CHECK, Lane
+    // Core C-6) plus the module's tables, so no listed item can meet the core's per-item ERRORs in Prepare.  The pending table is not a place here (its
+    // key is the item: only this row names it) and neither is a pre-rewrite EverQuest profile row (it does not hold the item: such an item is adopted, one
+    // line names the overlap).  A put away row counts only for an identity with no marker (a cut identity's are a record)
+    set = ROWOWAdoptableSet();
+    if (AreCarriedSetCutTablesReady() == false)
+        return false;
+    if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `class_id`, `adopted_at` FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", identityID))
+    {
+        set.HasMarker = true;
+        set.MarkerGUID = result->Fetch()[0].Get<uint32>();
+        set.ClassID = result->Fetch()[1].Get<uint16>();
+        set.AdoptedAt = result->Fetch()[2].Get<uint32>();
+    }
+    if (set.HasMarker == false || set.AdoptedAt != 0)
+        return true;
+    if (set.MarkerGUID != guid)
+        LOG_ERROR("module.ROWOW", "ReadAdoptableSet: identity {}'s marker names character {}, not {}: its pending items are tested against {} as their owner", identityID,
+            set.MarkerGUID, guid, guid);
+    ROWOWCarriedCutContext const context = ReadCarriedCutContext();
+    if (QueryResult result = CharacterDatabase.Query("SELECT `p`.`item`, `p`.`bag`, `p`.`slot`, IF(`ii`.`guid` IS NULL, 0, 1) AS `has_item`, IFNULL(`ii`.`owner_guid`, 0) AS "
+        "`owner`, IFNULL(`ii`.`itemEntry`, 0) AS `entry`, {} AS `other_places`, {} AS `profile_rows` FROM `mod_rowow_identity_carried_pending` `p` LEFT JOIN `item_instance` `ii` "
+        "ON `ii`.`guid` = `p`.`item` WHERE `p`.`identity` = {} ORDER BY `p`.`bag`, `p`.`slot`, `p`.`item`", context.GetPlaceCountSql("`p`.`item`", { PENDING_TABLE,
+        EVERQUEST_PROFILE_TABLE }), context.GetProfileCountSql("`p`.`item`"), identityID))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            ROWOWAdoptableRow row;
+            row.Item = fields[0].Get<uint32>();
+            row.Bag = fields[1].Get<uint8>();
+            row.Slot = fields[2].Get<uint8>();
+            row.Entry = uint32(fields[5].Get<uint64>()); // Read as W3a's cut reads them (IF, IFNULL: BIGINT)
+            uint64 const otherPlaces = fields[6].Get<uint64>();
+            row.IsInEverQuestProfile = fields[7].Get<uint64>() != 0;
+            if (fields[3].Get<uint64>() == 0)
+                row.Problem = "has no item_instance row";
+            else if (uint32(fields[4].Get<uint64>()) != guid)
+                row.Problem = Acore::StringFormat("is another character's (owner {})", fields[4].Get<uint64>());
+            else if (otherPlaces != 0)
+                row.Problem = Acore::StringFormat("is in {} other place(s)", otherPlaces);
+            else if (sObjectMgr->GetItemTemplate(row.Entry) == nullptr)
+                row.Problem = Acore::StringFormat("has no item template (entry {})", row.Entry);
+            set.Rows.push_back(row);
+        } while (result->NextRow());
+    }
+    return true;
+}
+
 ObjectGuid::LowType ROWOWMod::GetPlayerDumpRefusingCharacter(std::vector<ObjectGuid::LowType> const& characterGuids) const
 {
     // MW-DEV chunk W3b phase B (S12): the first of these characters with pending rows of an identity not adopted yet (marker adopted_at 0), else 0.

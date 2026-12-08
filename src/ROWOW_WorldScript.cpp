@@ -48,6 +48,13 @@ public:
         }
     }
 
+    // MW-DEV chunk W3b phase B (PHASEB-PLAN 5.2): the world tick counter (World::Update runs the sessions' updates, then this), which spends the one
+    // adoption attempt per tick (ROWOWMod::RunAdoptionPass).  The world thread
+    void OnUpdate(uint32 /*diff*/) override
+    {
+        ++ROWOW->WorldTick;
+    }
+
     void OnStartup() override
     {
         // Before the maps start updating, so the creature AIs only ever read it

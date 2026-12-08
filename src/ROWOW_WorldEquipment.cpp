@@ -175,36 +175,60 @@ void ROWOWMod::ActivateIdentityEquipment(Player* player, ROWOWIdentity& identity
     InventoryResult result = player->ActivateWorldEquipmentSet(ROWOW_MAP_WORLD, identity.IdentityID);
     if (result != EQUIP_ERR_OK)
         LOG_ERROR("module.ROWOW", "ActivateIdentityEquipment: {}'s identity {} equipment couldn't be put in use ({})", player->GetName(), identity.IdentityID, uint32(result));
+    MigrateLegacyEquipmentRows(player, identity);
+    RebuildWornEquipment(player, identity);
+}
 
+bool ROWOWMod::MigrateLegacyEquipmentRows(Player* player, ROWOWIdentity& identity)
+{
     // Migration: each item where it is (the bags) into its slot, unless that's taken.  Nothing is ever displaced.  MW-DEV chunk W3b: no identity has a
     // put away list any more (a cut identity's set waits in the pending table, an unmarked one's in its old rows), so an item found nowhere keeps its
-    // legacy rows, for every identity: its class inventory can still bring it (W3B-PHASE-B(G24): found in any carried inventory, ForEachCarriedItem(0xF),
-    // and ActivateIdentityEquipment run again after the adoption's FinishAdoptClassInventoryItems for the identity in use, W2.4, review S13)
-    bool isLegacyItemNotFound = false;
-    for (auto const& legacyRow : identity.LegacyEquipmentRows)
+    // legacy rows, for every identity: its class inventory can still bring it.  MW-DEV chunk W3b phase B (G24, S13, PHASEB-PLAN 5.6; Lane Core C-4
+    // default): WearWorldEquipmentSetItem takes an item only from a stock carried position, so one found in a HELD inventory (ForEachCarriedItem(0xF)) is
+    // not worn either; both kinds stay in memory (this runs again after an adoption of the identity in use: RunAdoption) and their rows stay.  An entry
+    // whose slot is taken, whose item is worn already, or whose item is found but refused, leaves memory (as before).  The rows' DELETE (every row of the
+    // identity) is asked only when no entry is left.  True when an item was put on
+    if (identity.LegacyEquipmentRows.empty() == true)
+        return false;
+    bool isMoved = false;
+    for (auto legacyIter = identity.LegacyEquipmentRows.begin(); legacyIter != identity.LegacyEquipmentRows.end();)
     {
-        uint8 slot = GetWornSlot(legacyRow.first);
-        ObjectGuid itemGUID = ObjectGuid::Create<HighGuid::Item>(legacyRow.second);
-        if (slot >= ROWOW_WORN_SLOT_COUNT || player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, slot) != nullptr || GetWornItem(player, legacyRow.second) != nullptr)
+        uint32 const equipPosition = legacyIter->first;
+        ObjectGuid::LowType const itemLowGUID = legacyIter->second;
+        uint8 slot = GetWornSlot(equipPosition);
+        ObjectGuid itemGUID = ObjectGuid::Create<HighGuid::Item>(itemLowGUID);
+        if (slot >= ROWOW_WORN_SLOT_COUNT || player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, slot) != nullptr || GetWornItem(player, itemLowGUID) != nullptr)
+        {
+            legacyIter = identity.LegacyEquipmentRows.erase(legacyIter);
             continue;
+        }
+        // Held (an inventory that is not selected: Player::GetItemByGuid finds such an item too, and the wear would refuse it) is kept, as not found is
+        bool isHeld = false;
+        player->ForEachCarriedItem(player->GetHeldCarriedInventoryMask(), [&isHeld, itemLowGUID](Item* carriedItem, uint8 /*inventory*/)
+        {
+            if (carriedItem->GetGUID().GetCounter() != itemLowGUID)
+                return true;
+            isHeld = true;
+            return false;
+        });
         InventoryResult migrateResult = EQUIP_ERR_ITEM_NOT_FOUND;
-        if (Item* item = player->GetItemByGuid(itemGUID))
-            migrateResult = player->WearWorldEquipmentItem(ROWOW_MAP_WORLD, slot, item);
-        LOG_INFO("module.ROWOW", "ActivateIdentityEquipment: {}'s identity {}: worn item {} (position {:#x}) {}", player->GetName(), identity.IdentityID,
-            legacyRow.second, legacyRow.first, migrateResult == EQUIP_ERR_OK ? "moved to its equipment slot" : fmt::format("left where it is ({})", uint32(migrateResult)));
+        if (isHeld == false)
+            if (Item* item = player->GetItemByGuid(itemGUID))
+                migrateResult = player->WearWorldEquipmentItem(ROWOW_MAP_WORLD, slot, item);
+        LOG_INFO("module.ROWOW", "MigrateLegacyEquipmentRows: {}'s identity {}: worn item {} (position {:#x}) {}", player->GetName(), identity.IdentityID, itemLowGUID,
+            equipPosition, migrateResult == EQUIP_ERR_OK ? std::string("moved to its equipment slot") : (migrateResult == EQUIP_ERR_ITEM_NOT_FOUND ? (isHeld == true ?
+            std::string("is in a carried inventory that is not selected: kept until it is in the selected one") : std::string("is not in the bags (its set may still "
+            "wait to be adopted): kept")) : fmt::format("left where it is ({})", uint32(migrateResult))));
+        if (migrateResult == EQUIP_ERR_OK)
+            isMoved = true;
         if (migrateResult == EQUIP_ERR_ITEM_NOT_FOUND)
-            isLegacyItemNotFound = true;
-    }
-    if (identity.LegacyEquipmentRows.empty() == false)
-    {
-        identity.LegacyEquipmentRows.clear();
-        if (isLegacyItemNotFound == true)
-            LOG_INFO("module.ROWOW", "ActivateIdentityEquipment: {}'s identity {}: a legacy worn item is not in the bags (its set may still wait to be adopted): its "
-                "legacy rows are kept", player->GetName(), identity.IdentityID);
+            ++legacyIter;
         else
-            identity.IsLegacyEquipmentDeletePending = true;
+            legacyIter = identity.LegacyEquipmentRows.erase(legacyIter);
     }
-    RebuildWornEquipment(player, identity);
+    if (identity.LegacyEquipmentRows.empty() == true)
+        identity.IsLegacyEquipmentDeletePending = true;
+    return isMoved;
 }
 
 void ROWOWMod::MailWornItem(Player* player, uint8 slot)

@@ -2442,7 +2442,49 @@ struct ROWOWClassLinks : public DataMap::Base
     std::set<uint16> ClosedClassIDsToMail;
     uint8 ClosedMailSaveRequests = 0;
     bool IsClosedCheckPending = false; // The links were read (a login): the session update marks every linked class closed and in no slot again
+    // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588; PHASEB-PLAN sections 5 and 6; ROWOW_ClassHandler.cpp RunAdoptionPass): the adoption of a
+    // linked identity's pending set into its class's inventory, and the refill of empty bag places.  Memory only, per session: the triggers (the login,
+    // a link committed, a class switch's end, an identity made) only set these; the session update (the world thread, the maps idle) does the work, at
+    // most one adoption attempt per world tick for the whole server (ROWOWMod::AdoptionTick)
+    std::set<uint16> AdoptionClassIDs; // Classes to look at
+    std::map<uint16, uint32> AdoptionRetryAtMS; // A class waiting (WAIT, a failed commit): not before this getMSTime()
+    std::map<uint16, uint32> AdoptionBackOffMS; // ... and its back-off now (5 s, doubling to 60 s)
+    std::set<uint16> AdoptionStoppedClassIDs; // An ERROR this session (LOG_ERROR once): tried again at the next login
+    std::set<uint16> AdoptedClassIDs; // Classes whose identity's marker reads adopted_at != 0 (the refill's and the start store's gate)
+    bool IsRefillPending = false; // The empty bag places of the adopted classes' loaded inventories get Adventurer's Bags (a login, a switch's end, an adoption)
+    bool IsStartStorePending = false; // The identity in use has a start store waiting (ROWOWIdentity::IsStartStorePending's mirror, for the early return)
+    // A trigger: the class is looked at again at once (its back-off cleared)
+    void RequestAdoption(uint16 classID)
+    {
+        AdoptionClassIDs.insert(classID);
+        AdoptionRetryAtMS.erase(classID);
+        AdoptionBackOffMS.erase(classID);
+    }
 };
+// MW-DEV chunk W3b phase B (PHASEB-PLAN 5.3 step 2; ROWOW_CarriedSetCut.cpp ReadAdoptableSet): an identity's marker and its pending rows, each with why
+// it cannot be adopted (empty: valid)
+struct ROWOWAdoptableRow
+{
+    uint32 Item = 0;
+    uint8 Bag = 0; // 255: the backpack and the bag places (Slot 19-22 a bag place, 23-38 the backpack); 19-22: inside the bag at that place
+    uint8 Slot = 0;
+    uint32 Entry = 0;
+    std::string Problem; // No item_instance row, another owner, in another place, no item template: left out (stays in the pending table)
+    bool IsInEverQuestProfile = false; // Also named by a pre-rewrite EverQuest profile row (not a place: adopted all the same, logged)
+};
+struct ROWOWAdoptableSet
+{
+    bool HasMarker = false;
+    uint32 MarkerGUID = 0;
+    uint16 ClassID = 0;
+    uint32 AdoptedAt = 0;
+    std::vector<ROWOWAdoptableRow> Rows; // Read only when the marker is not adopted yet
+};
+// MW-DEV chunk W3b phase B (PHASEB-PLAN 5.2, Lane Core C-2): the module's own CharacterDatabase.QueueSize() limit for an adoption attempt, the core's
+// W2b MW_CARRIED_ADOPT_QUEUE_LIMIT (PlayerCarriedAdopt.cpp, 200): asked before our own flush, so the flush never defeats the core's guard
+#define ROWOW_ADOPT_QUEUE_LIMIT                     200
+#define ROWOW_ADOPT_BACK_OFF_FIRST_MS               5000
+#define ROWOW_ADOPT_BACK_OFF_MAX_MS                 60000
 // MW-DEV chunk W3b (plan 5.3, review S4; fix batch S0): the login refusal of a character whose identity the carried-set cut could not mark in state 2,
 // or with an unknown state.  Decided once per Player object, at the first identity load (GetIdentity: before anything of the module runs for it), from
 // the database (ROWOWMod::IsLoginRefused).  A refused character is kicked at its arrival (KickRefusedLogin) and nothing of the module runs for it:
@@ -2865,6 +2907,10 @@ public:
     // deletes test again at the commit).  Fix batch S3: an item only an EverQuest profile row names besides the set keeps its item (its row goes, ERROR)
     void AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCut, CharacterDatabaseTransaction trans) const;
     bool HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText); // .ro carried list <character name or guid> (read only)
+    // MW-DEV chunk W3b phase B (PHASEB-PLAN 5.3 step 2): the identity's marker, and (not adopted yet) its pending rows with the validity test: an
+    // item_instance row, the character's, in no other place (GetPlaceCountSql but the pending and the EverQuest profile tables), an item template.  After
+    // the caller's flush; blocking reads.  False: no cut tables
+    bool ReadAdoptableSet(ObjectGuid::LowType guid, ObjectGuid::LowType identityID, ROWOWAdoptableSet& set) const;
     // MW-DEV chunk W3b phase B (W2.7, PHASEB-PLAN 9): the module holds the item (a pending row, or an uncut identity's put away row); where says which.
     // One blocking read, no module memory: any thread
     bool IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const;
@@ -3172,6 +3218,17 @@ public:
     // the core's dormant mail (Player::PrepareClassModuleMail), from the session update once the player is settled (MailClosedClassIdentity: true when
     // it is done with the class, mailed or not; false to try again at a later update).  The identity itself, its link and its record stay
     bool MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links, uint16 classID);
+    // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588; PHASEB-PLAN 5.2 and 5.3; core W2a/W2b PrepareAdoptClassInventoryItems): from the session
+    // update only (the world thread, the maps idle, the player settled).  RunAdoptionPass: the classes in AdoptionClassIDs, free memory tests first, at
+    // most one attempt per world tick (AdoptionTick).  RunAdoption: one attempt (one class of one character)
+    enum ROWOWAdoptionResult : uint8 { ROWOW_ADOPTION_DONE = 0, ROWOW_ADOPTION_WAIT = 1, ROWOW_ADOPTION_STOPPED = 2 };
+    void RunAdoptionPass(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links);
+    ROWOWAdoptionResult RunAdoption(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links, uint16 classID);
+    // Whether the class's linked identity is made: the identity in use by itself, another by its summary (an entry exists only when made)
+    bool IsLinkedIdentityMade(Player* player, ROWOWIdentity const& identity, ObjectGuid::LowType identityID);
+    // The world tick counter (ROWOW_WorldScript::OnUpdate, after the sessions' updates) and the tick of the last adoption attempt.  World thread only
+    uint32 WorldTick = 0;
+    uint32 AdoptionTick = 0;
     static uint8 GetWornSlot(uint32 equipPosition); // The lowest position bit's number (ROWOW_WORN_SLOT_COUNT for none)
     static uint32 GetWornEquipPosition(uint8 slot, ROWOWItem const* roItem); // The positions an item in a slot is worn in
     uint32 GetWornEquipPositionOfSlot(ROWOWIdentity const& identity, uint8 slot) const; // The index entry whose item is in a slot, 0 for none
@@ -3187,6 +3244,9 @@ public:
     std::vector<Item*> GetCarriedItems(Player const* player) const;
     void RebuildWornEquipment(Player* player, ROWOWIdentity& identity) const; // The index, from the container
     void ActivateIdentityEquipment(Player* player, ROWOWIdentity& identity); // The identity's set in use, the old rows moved in
+    // MW-DEV chunk W3b phase B (G24, S13): the legacy worn rows (mod_rowow_identity_equipment) of the identity in use whose items are in the selected
+    // inventory put on; the rest kept in memory for the next try (an adoption of this identity's set).  True when one was put on
+    bool MigrateLegacyEquipmentRows(Player* player, ROWOWIdentity& identity);
     void MailWornItem(Player* player, uint8 slot);
     // Off to the RO bags (a place, a bag, or anywhere), or when forced and there's no room, by mail.  The index isn't changed
     InventoryResult MoveWornItemOff(Player* player, uint8 slot, bool isAsked, uint8 bag = 0 /*NULL_BAG*/, uint8 bagSlot = 255 /*NULL_SLOT*/);

@@ -475,11 +475,15 @@ public:
 
         // MW-DEV chunk R1 (research 15e sections 3 and 4; in the 10.3 fill's place): the placement links the character's waiting identities to classes by
         // depth and list order (held, no slot changes; ROWOW_ClassHandler.cpp RunIdentityPlacement), before the border's arrival repair (the player's first
-        // update); and the identity in use is looked at again by the next update
-        // W3B-PHASE-B(G17, 4.2, S1): the login's adoption pass follows the placement (the session update, IsAdoptionPending; the marker present, the
-        // writes waited for), then the refill (G10, after adoption only)
+        // update); and the identity in use is looked at again by the next update.  MW-DEV chunk W3b phase B (G17, G10, PHASEB-PLAN 5.2 and 6): every
+        // linked class is an adoption trigger (the session update adopts what is not adopted yet, one attempt per world tick, and reads the adopted
+        // ones' markers for the refill), and the refill of the adopted classes' empty bag places follows
         ROWOW->RunIdentityPlacement(player);
-        ROWOW->GetClassLinks(player)->IsIdentitySelectPending = true;
+        ROWOWClassLinks* links = ROWOW->GetClassLinks(player);
+        links->IsIdentitySelectPending = true;
+        for (auto const& linkPair : links->LinksByClassID)
+            links->RequestAdoption(linkPair.first);
+        links->IsRefillPending = true;
 
         // The pet loads after the character is placed on the map, so it's put away again here
         if (ROWOW->IsInROForm(player) == true)
