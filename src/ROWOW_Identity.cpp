@@ -1284,9 +1284,10 @@ ROWOWIdentity* ROWOWMod::GetIdentity(Player* player)
     IsLoginRefused(player);
     // MW-DEV chunk R2 (R2-PLAN A1): the character's row, the old save slots (MW-DEV chunk R3: a read-only record, no picker), then every made identity's
     // summary, before the login's repair (which may link a class to one of them) and the identity's own rows; then the job history from the summaries
+    // MW-DEV chunk R3 (R3-PLAN P5, research 15e D531): no identity is picked here.  IdentityID stays 0 (the empty identity) unless a Ragnarok class is
+    // active (SelectActiveClassIdentityAtLoad: its link, the Primary's first); LoadIdentityRows then reads that identity, or only what the empty one has
     LoadIdentityCharacter(player, *identity);
     LoadIdentitySlotRecord(player);
-    identity->IdentityID = player->CustomData.GetDefault<ROWOWIdentitySummaries>("ROWOWIdentitySummaries")->GetRecordedPickIdentityID(); // (The old pick, as before)
     LoadIdentitySummaries(player, *identity);
     LoadIdentityLook(player, *identity);
     SelectActiveClassIdentityAtLoad(player, *identity); // MW-DEV stage 10 chunk 10.3: with a Ragnarok class active, its identity (ROWOW_ClassHandler.cpp)
@@ -1505,8 +1506,12 @@ void ROWOWMod::LoadIdentitySummaries(Player* player, ROWOWIdentity& identity)
         idList += fmt::format("{}{}", idList.empty() == true ? "" : ",", identityID);
     if (idList.empty() == true)
         return;
-    if (QueryResult result = CharacterDatabase.Query("SELECT i.`guid`, i.`job`, i.`job_level`, i.`zeny`, i.`base_level`, i.`base_exp`, v.`value` FROM `mod_rowow_identity` i "
-        "LEFT JOIN `mod_rowow_identity_variable` v ON v.`guid` = i.`guid` AND LOWER(v.`name`) = 'advjob' AND v.`index` = 0 WHERE i.`guid` IN ({})", idList))
+    // MW-DEV chunk R3 (R3-PLAN C6, N12; R3-DESIGN-CHECK S10): the positions too (save, last, return), and the head of the old pick's identity
+    ObjectGuid::LowType const recordedPickID = summaries->GetRecordedPickIdentityID();
+    if (QueryResult result = CharacterDatabase.Query("SELECT i.`guid`, i.`job`, i.`job_level`, i.`zeny`, i.`base_level`, i.`base_exp`, v.`value`, i.`hair_style`, i.`hair_color`, "
+        "i.`save_map`, i.`save_x`, i.`save_y`, i.`save_z`, i.`save_o`, i.`last_map`, i.`last_x`, i.`last_y`, i.`last_z`, i.`last_o`, i.`return_map`, i.`return_x`, i.`return_y`, "
+        "i.`return_z`, i.`return_o` FROM `mod_rowow_identity` i LEFT JOIN `mod_rowow_identity_variable` v ON v.`guid` = i.`guid` AND LOWER(v.`name`) = 'advjob' AND "
+        "v.`index` = 0 WHERE i.`guid` IN ({})", idList))
     {
         do
         {
@@ -1520,11 +1525,28 @@ void ROWOWMod::LoadIdentitySummaries(Player* player, ROWOWIdentity& identity)
             summary.Facts.BaseLevel = fields[4].Get<uint8>();
             summary.Facts.BaseExp = fields[5].Get<uint32>();
             summary.Facts.AdvJobID = fields[6].IsNull() == true ? 0 : uint32(std::clamp<int64>(fields[6].Get<int64>(), 0, int64(0xFFFFFFFF)));
-            // From before the shared zeny: the identity's own is the shared zeny
-            if (identity.IsZenyShared == false && identityID == identity.IdentityID)
+            ReadPosition(fields, 9, summary.SavePoint);
+            ReadPosition(fields, 14, summary.LastPosition);
+            ReadPosition(fields, 19, summary.ReturnPosition);
+            // From before the shared zeny and head (a character with no mod_rowow_identity_character row, or one with no head in it): the identity's own
+            // are the shared ones.  MW-DEV chunk R3 (R3-PLAN N12; R3-DESIGN-CHECK S7): the old pick's identity (the record's, normalised), which is the
+            // identity the old rule had in use at this point (the zeny was read here before R3 too, before the active class's link was chosen).  The head
+            // was its row's only while no Ragnarok class is active (else LoadIdentityRows reads the link's own row, as before), so it is taken here only
+            // then.  Marked shared, so the first swap carries them (SwapIdentityInUse) and the first save writes them to the character's row.  (Head style
+            // 0 is no head: nothing is taken)
+            if (identityID == recordedPickID)
             {
-                identity.Zeny = fields[3].Get<uint32>();
-                identity.IsZenyShared = true;
+                if (identity.IsZenyShared == false)
+                {
+                    identity.Zeny = fields[3].Get<uint32>();
+                    identity.IsZenyShared = true;
+                }
+                if (identity.IsHairShared == false && fields[7].Get<uint8>() != 0 && GetActiveROClassID(player) == 0)
+                {
+                    identity.HairStyle = fields[7].Get<uint8>();
+                    identity.HairColor = fields[8].Get<uint8>();
+                    identity.IsHairShared = true;
+                }
             }
         } while (result->NextRow());
     }
@@ -1626,6 +1648,9 @@ void ROWOWMod::UpdateIdentitySummary(Player* player, ROWOWIdentity const& identi
     summary.Facts.JobLevel = identity.JobLevel;
     summary.Facts.AdvJobID = uint32(std::clamp<int64>(GetIdentityVariable(identity, "ADVJOB"), 0, int64(0xFFFFFFFF)));
     summary.HasRiding = PCCheckSkill(identity, ROWOW_SKILL_KN_RIDING) > 0;
+    summary.SavePoint = identity.SavePoint; // MW-DEV chunk R3 (R3-PLAN C6, R3-DESIGN-CHECK S10)
+    summary.LastPosition = identity.LastPosition;
+    summary.ReturnPosition = identity.ReturnPosition;
 }
 
 void ROWOWMod::SaveIdentityCharacterColumns(ROWOWIdentity& identity, char const* updateClause)
@@ -1926,7 +1951,10 @@ void ROWOWMod::SendSpriteJobsToClient(Player* player)
 
 void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
 {
-    // The identity of the slot picked, keyed by its ID.  Its zeny is the slots' shared zeny (LoadIdentityCharacter, LoadIdentitySummaries), not its row's
+    // The identity in use, keyed by its ID.  Its zeny is the identities' shared zeny (LoadIdentityCharacter, LoadIdentitySummaries), not its row's.
+    // MW-DEV chunk R3 (R3-PLAN N8; R3-DESIGN-CHECK S2): the empty identity (ID 0, D531) reads no row (none is keyed by 0), but still gets the account's
+    // variables (LoadIdentityScriptVariables reads no identity's for 0), which the next identity takes over, and ActivateIdentityEquipment's "not made"
+    // answer: the world equipment set the core put in use at load is put away, so no set is worn under the empty identity
     ROWOWIdentity* identity = &slotIdentity;
     uint32 guid = identity->IdentityID;
     // MW-DEV stage 10 chunk 10.3: the Ragnarok class it is linked to, and its record compared with it by the player's own next update (the drift guard:
@@ -1936,14 +1964,16 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
         GetClassLinks(player)->IsCheckPending = true;
     // MW-DEV chunk W3a (review M1): its marker, read before the row (a reset deletes the row but keeps the marker)
     ReadCarriedSetCutMarkers(player, *identity);
-    QueryResult result = CharacterDatabase.Query("SELECT `job`, `base_level`, `base_exp`, `job_level`, `job_exp`, `status_points`, `skill_points`, `str`, `agi`, `vit`, `int`, `dex`, `luk`, "
-        "`hp`, `sp`, `zeny`, `save_map`, `save_x`, `save_y`, `save_z`, `save_o`, `last_map`, `last_x`, `last_y`, `last_z`, `last_o`, `return_map`, `return_x`, `return_y`, "
-        "`return_z`, `return_o`, `hair_style`, `hair_color`, `in_form`, `option`, `fame`, `carried_set` FROM `mod_rowow_identity` WHERE `guid` = {}", guid);
+    QueryResult result;
+    if (guid != 0)
+        result = CharacterDatabase.Query("SELECT `job`, `base_level`, `base_exp`, `job_level`, `job_exp`, `status_points`, `skill_points`, `str`, `agi`, `vit`, `int`, `dex`, `luk`, "
+            "`hp`, `sp`, `zeny`, `save_map`, `save_x`, `save_y`, `save_z`, `save_o`, `last_map`, `last_x`, `last_y`, `last_z`, `last_o`, `return_map`, `return_x`, `return_y`, "
+            "`return_z`, `return_o`, `hair_style`, `hair_color`, `in_form`, `option`, `fame`, `carried_set` FROM `mod_rowow_identity` WHERE `guid` = {}", guid);
     if (!result)
     {
-        // A new identity shares its account's variables: a # variable set before its first save must not rewrite them from an empty set
+        // A new identity (or the empty one) shares its account's variables: a # variable set before its first save must not rewrite them from an empty set
         LoadIdentityScriptVariables(player, *identity);
-        ActivateIdentityEquipment(player, *identity); // None worn: a slot's before it is put away
+        ActivateIdentityEquipment(player, *identity); // None worn: the set in use before it is put away
         identity->AreRowsLoaded = true; // MW-DEV chunk R1 batch 2 (N4): read, none there (not made yet)
         return;
     }
@@ -2105,7 +2135,7 @@ void ROWOWMod::DeleteIdentityProgressRows(ObjectGuid::LowType guid, CharacterDat
 void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, bool isInventorySaved)
 {
     ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-    if (identity == nullptr || identity->Exists == false)
+    if (identity == nullptr || identity->Exists == false || identity->IdentityID == 0) // (MW-DEV chunk R3, K1: no row is ever keyed by the empty identity's 0)
         return;
     // MW-DEV chunk W3b (fix batch S0): a character refused at login writes no identity row (its rows stay exactly as they were: the next start's cut reads
     // them)
@@ -2280,6 +2310,17 @@ void ROWOWMod::EnterROForm(Player* player)
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->IsInForm == true)
         return;
+    // MW-DEV chunk R3 (R3-PLAN N3; research 15e K12): the form plays a Ragnarok class's identity, never the empty one (its rows would be made and saved
+    // under ID 0) nor an unlinked one.  Asked before anything changes (no spell interrupted, no BeginGameForm).  The arrival puts the Primary's identity
+    // in use first (ROWOW_IdentityScripts.cpp, R3-PLAN C5), so this is a guard: a character standing on a Ragnarok map with no Midgard Primary (the core
+    // refuses the form then too, and its arrival repair seats one)
+    if (identity->IdentityID == 0 || identity->ClassID == 0)
+    {
+        LOG_INFO("module.ROWOW", "EnterROForm refused: {} ({}) on map {}: the identity in use is {} (the form plays a Ragnarok class's identity)", player->GetName(),
+            player->GetGUID().GetCounter(), player->GetMapId(), identity->IdentityID == 0 ? std::string("the empty one") : Acore::StringFormat("{}, linked to no class",
+            identity->IdentityID));
+        return;
+    }
     // MW-DEV stage 10 chunk 10.2 (T24): the character's own values (level, experience, money, health, powers, power type) are the core's: it takes
     // them from the unit here, once, before anything of the identity changes, and refuses the form while another world's is on, during a transfer
     // to another world, or off a Ragnarok map (a form that must end at once loses the character's action bar)
@@ -2939,7 +2980,11 @@ void ROWOWMod::SendRagnarokPageToClient(Player* player)
     // W3b: "V" (the form's carried set on the character) and "B" (its bags couldn't be opened) are retired with the carried sets: never sent
     ROWOWIdentity* identity = GetIdentity(player);
     std::string addonMessage;
-    if (identity->Exists == false && HasOtherIdentity(player, *identity) == true)
+    // MW-DEV chunk R3 (R3-PLAN C7; until R5 removes the page): with the empty identity in use the page has no character to show or make.  "B" with its text
+    // (the addon shows a "B" answer as a message with Try Again, never Create Character; W3b retired "B" for the bags, so no binary sends it for that)
+    if (identity->IdentityID == 0)
+        addonMessage = "ROWOWPAGE\tB\tTake a Ragnarok Online class to play one of your Ragnarok Online characters.";
+    else if (identity->Exists == false && HasOtherIdentity(player, *identity) == true)
         addonMessage = fmt::format("ROWOWPAGE\tM\t{}\t{}", identity->HairStyle, identity->HairColor);
     else if (identity->Exists == false)
         addonMessage = "ROWOWPAGE\tN";
@@ -2980,6 +3025,13 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
     ROWOWIdentity* identity = GetIdentity(player);
     if (IsEnabled == false || IsLoginRefused(player) == true || identity->Exists == true || identity->IsInForm == true || IsROMap(player->GetMapId()) == true)
         return false;
+    // MW-DEV chunk R3 (R3-PLAN N7; K1): never for the empty identity (its rows would be made and saved under ID 0).  An identity is a Ragnarok class's
+    if (identity->IdentityID == 0)
+    {
+        ChatHandler(player->GetSession()).SendNotification("Take a Ragnarok Online class to play one of your Ragnarok Online characters.");
+        SendRagnarokPageToClient(player);
+        return false;
+    }
     // One head for every save slot (Nathan 2026-11-09): the hair is picked for the character's first identity only, and one made beside others has theirs
     bool isHairPicked = HasOtherIdentity(player, *identity) == false;
     if (isHairPicked == true && HeadSpellIDsByKey.find(GetHeadKey(hairStyle, hairColor, ROWOWGetOwnGender(player) == GENDER_MALE)) == HeadSpellIDsByKey.end())
@@ -3034,7 +3086,9 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
 {
     // MW-DEV stage 10 chunk 10.3: the save slot change's steps, for a Ragnarok class's identity (UseClassIdentity).  MW-DEV chunk W3b (research 19 3.6): no
     // bags are put away or set apart any more (a Ragnarok class's bags are its class inventory): an identity change touches no item.  MW-DEV chunk R3
-    // (R3-PLAN P14): the save-slot picker is gone, so no slot is written or carried over
+    // (R3-PLAN P14): the save-slot picker is gone, so no slot is written or carried over.  R3 (R3-PLAN C3, research 15e D531): either side may be the empty
+    // identity (ID 0).  From the empty one nothing is saved (nothing of it exists; every R3 caller's appendRows is empty), so this also runs on the world
+    // thread at a Midgard arrival before the character is added to its map (ROWOW_IdentityScripts.cpp, C5 a).  To it, no row is read (LoadIdentityRows)
     ROWOWIdentity* identity = GetIdentity(player);
     // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): the identity put away has a start store waiting: its unworn items by mail first (the flag is the
     // identity in use's, and this object goes)
@@ -3042,24 +3096,23 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
         MailStartStoreItems(player, *identity, "the identity in use changed first");
 
     // The summary of the identity put away, by its ID, in a save slot or not (MW-DEV chunk R2, R2-PLAN A13; before, only a save slot's line was kept):
-    // upserted when made, erased when not.  What PickAdoptedClassIdentity reads from memory on the map thread (this save is queued; R1's fix batch)
+    // upserted when made, erased when not.  What PickAdoptedClassIdentity reads from memory on the map thread (this save is queued; R1's fix batch).
+    // (The empty identity has none: UpdateIdentitySummary skips 0)
     ObjectGuid::LowType guid = player->GetGUID().GetCounter();
     UpdateIdentitySummary(player, *identity);
-    // A character that never had an identity: the zeny its first one starts with is the slots' from now
-    if (identity->IsZenyShared == false)
-    {
-        identity->Zeny = StartZeny;
-        identity->IsZenyShared = true;
-    }
 
     // One transaction saves the character as it is now (this identity's rows and the bags') and the caller's rows.  It's queued (a save can't be
-    // committed directly), so the next identity is read from its own rows, which this doesn't write, and gets the account's variables and the zeny
-    // from this one
-    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
-    player->SaveToDB(trans, false, false);
-    if (appendRows)
-        appendRows(trans, *identity);
-    CharacterDatabase.CommitTransaction(trans);
+    // committed directly), so the next identity is read from its own rows after a flush (below), and gets the account's variables and the zeny from
+    // this one.  MW-DEV chunk R3: none from the empty identity
+    bool const isFromEmpty = identity->IdentityID == 0;
+    if (isFromEmpty == false)
+    {
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        player->SaveToDB(trans, false, false);
+        if (appendRows)
+            appendRows(trans, *identity);
+        CharacterDatabase.CommitTransaction(trans);
+    }
 
     // The identity in this one's place, with what the identities share: the head (the identity's own rows keep only a copy), the job history, the job
     // sprite picked and the options
@@ -3068,6 +3121,11 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     uint8 hairColor = identity->HairColor;
     ROWOWScriptVariables accountVariables = identity->AccountVariables;
     uint32 zeny = identity->Zeny;
+    bool isZenyShared = identity->IsZenyShared;
+    // MW-DEV chunk R3 (R3-DESIGN-CHECK M1): the way back of this trip.  Into Midgard the departure (OnPlayerBeforeTeleport) wrote it to the identity in
+    // use then, the empty one; the Primary's identity comes into use only at the arrival or the next session update (C5), so it takes it over here,
+    // on a Ragnarok map only (a refused trip's leftover is never given to an identity coming into use elsewhere).  Its next save writes it
+    ROWOWPosition const tripReturnPosition = isFromEmpty == true && IsROMap(player->GetMapId()) == true ? identity->ReturnPosition : ROWOWPosition();
     uint32 mapKey = identity->MapKey;
     std::set<uint16> jobHistoryJobIDs = identity->JobHistoryJobIDs;
     int32 spriteJobID = identity->SpriteJobID;
@@ -3082,7 +3140,7 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     identity->CharacterGUID = guid;
     identity->IdentityID = identityID;
     identity->Zeny = zeny;
-    identity->IsZenyShared = true;
+    identity->IsZenyShared = isZenyShared;
     identity->MapKey = mapKey;
     if (isHairShared == true)
     {
@@ -3097,8 +3155,23 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     identity->IsWarcraftHPRegen = isWarcraftHPRegen;
     identity->IsFiveSecondRuleSPRegen = isFiveSecondRuleSPRegen;
     identity->HiddenLookMask = hiddenLookMask;
+    // MW-DEV chunk R3 (R3-PLAN N13; R3-DESIGN-CHECK M2, S1): before a made identity's rows are read, everything queued for the character is written (the
+    // save above when this identity was just put away, a shared head's UPDATE, a GM placement commit): one waited commit (FlushCharacterWrites, not a
+    // drain of the whole queue).  A Midgard round trip puts the same identity away and reads it back within seconds
+    if (identityID != 0)
+        FlushCharacterWrites(guid);
     LoadIdentityRows(player, *identity); // (Its Ragnarok class, and the check of its record: LoadIdentityRows)
     identity->AccountVariables = accountVariables; // Its rows may not have the save above yet
+    if (tripReturnPosition.IsSet == true && identityID != 0)
+        identity->ReturnPosition = tripReturnPosition;
+    // A character that never had a made identity in use: the zeny its first one starts with is the identities' from now.  MW-DEV chunk R3
+    // (R3-DESIGN-CHECK S7, a lane decision): only after the new identity's rows are read, so one from before the shared zeny with no character row (a
+    // converter import) keeps its own zeny (LoadIdentityRows' fallback, as a login with its class active read it before R3); StartZeny otherwise
+    if (identity->IsZenyShared == false)
+    {
+        identity->Zeny = StartZeny;
+        identity->IsZenyShared = true;
+    }
     return identity;
 }
 

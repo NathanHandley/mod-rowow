@@ -297,7 +297,7 @@ void ROWOWMod::HomDelete(Player* sd)
     }
     // hom_delete and unit_free: it's gone for good, its row with it, and the next Call Homunculus makes a new one
     ROWOWIdentity* identity = GetIdentity(sd);
-    if (identity->Homunculus == nullptr)
+    if (identity->Homunculus == nullptr || identity->IdentityID == 0) // (MW-DEV chunk R3, K1: never a row keyed by the empty identity's 0)
         return;
     FollowerUnspawn(sd, *identity->Homunculus);
     CharacterDatabase.Execute("DELETE FROM `mod_rowow_homunculus` WHERE `CharacterGUID` = {}", identity->IdentityID);

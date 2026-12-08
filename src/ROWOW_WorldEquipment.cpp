@@ -165,9 +165,10 @@ void ROWOWMod::ActivateIdentityEquipment(Player* player, ROWOWIdentity& identity
         return;
     }
     identity.IsWorldEquipmentActivationPending = false;
-    if (identity.Exists == false)
+    // MW-DEV chunk R3 (R3-DESIGN-CHECK S2; K1): the empty identity (ID 0) takes this branch too, and never puts a set keyed by 0 in use
+    if (identity.Exists == false || identity.IdentityID == 0)
     {
-        // A save slot with no identity yet wears nothing: the slot before it keeps its set, put away
+        // An identity not made yet (or the empty one) wears nothing: the identity before it keeps its set, put away
         player->DeactivateWorldEquipmentSet(ROWOW_MAP_WORLD);
         identity.ItemGUIDsByEquipPosition.clear();
         return;

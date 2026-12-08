@@ -2162,7 +2162,11 @@ struct ROWOWContentState : public DataMap::Base
 struct ROWOWIdentity : public DataMap::Base
 {
     ObjectGuid::LowType CharacterGUID = 0; // The WoW character's GUID (fame's lists and forged items name the character)
-    ObjectGuid::LowType IdentityID = 0; // status.char_id: the key of the identity's rows (MW-DEV chunk R3: no save slot is kept with it)
+    // status.char_id: the key of the identity's rows.  MW-DEV chunk R3 (research 15e D531): 0 is the empty identity, in use while no Ragnarok class is
+    // active (the Primary's, else the Secondary's link is in use otherwise): nothing of it is made, it holds only what the identities share (the zeny,
+    // the head, the options, the job history, the account's variables), and no row is ever keyed by 0 (SaveIdentity, EnterROForm, CreateIdentity, the
+    // reset and every identity-keyed writer refuse it: K1)
+    ObjectGuid::LowType IdentityID = 0;
     // MW-DEV stage 10 chunk 10.3 (ROWOW_ClassHandler.cpp): the Ragnarok class (mw_class.class_id of world 1) this identity belongs to
     // (mod_rowow_class_identity), 0 for an unaligned identity, which plays as before
     uint16 ClassID = 0;
@@ -2527,6 +2531,11 @@ struct ROWOWIdentitySummary
     ObjectGuid::LowType IdentityID = 0;
     ROWOWIdentityFacts Facts; // IsMade is always true: job, base level, base exp, job level, the memo (ADVJOB)
     bool HasRiding = false; // It has learned Riding (KN_RIDING, a job with Riding on its tree), as of its row (its last save)
+    // MW-DEV chunk R3 (R3-PLAN C6, R3-DESIGN-CHECK S10): its positions, as of its row (loaded with the summaries) or its put away (UpdateIdentitySummary),
+    // so the world travel spell's destination (the map thread's CheckCast) and the empty identity's way out (GetContentWayOut, the map thread) read no row
+    ROWOWPosition SavePoint;
+    ROWOWPosition LastPosition;
+    ROWOWPosition ReturnPosition;
 };
 struct ROWOWIdentitySummaries : public DataMap::Base
 {
@@ -2848,6 +2857,11 @@ public:
     // MW-DEV chunk R2's fix batch (R2-REVIEW S1, 15e 5.1): the option writers' and SaveSharedHair's upsert of mod_rowow_identity_character (never the slot):
     // updateClause on an existing row, a whole row (what the character shares now) when it has none
     void SaveIdentityCharacterColumns(ROWOWIdentity& identity, char const* updateClause);
+    // Everything queued for the character before this is written (a save, the commit of an identity put away), so its identities' rows read after it
+    // are current: ONE waited commit behind what was queued before it (MW-DEV chunk R3, R3-DESIGN-CHECK M2: a ROWOWMod member, was ROWOW_ClassHandler.cpp's
+    // own; SwapIdentityInUse flushes before every load of a made identity, S1).  It assumes CharacterDatabase.WorkerThreads = 1 (this env's and the dist
+    // default): one connection runs the queue in order.  With more workers the flush must wait per connection.  The caller's thread blocks
+    void FlushCharacterWrites(ObjectGuid::LowType guid) const;
 
     // The identity's load (GetIdentity, in this order).  MW-DEV chunk R3: the save-slot picker is gone; its tables are a read-only record (see
     // ROWOWIdentitySummaries::RecordedSlotIdentityIDs), read here and never written

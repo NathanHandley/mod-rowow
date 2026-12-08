@@ -336,7 +336,7 @@ bool ROWOWMod::PCDivorce(Player* sd)
     if (sd == nullptr)
         return false;
     ROWOWIdentity* identity = GetIdentity(sd);
-    if (identity->Exists == false)
+    if (identity->Exists == false || identity->IdentityID == 0) // (MW-DEV chunk R3, K1: never the empty identity)
         return false;
     ObjectGuid::LowType partnerID = 0;
     {

@@ -256,15 +256,25 @@ bool ROWOWMod::GetContentWayOut(Player* player, uint32& mapIDOut, float& xOut, f
     // else where its race and class start.  Before the identity's rows are loaded (a login, OnPlayerLoadFromDB) the return point is read from its rows.
     // MW-DEV chunk R2 (R2-PLAN B5, R2-DESIGN-CHECK N4): memory only once the rows are loaded (AreRowsLoaded, R1 batch 2; was IsLoaded, which GetIdentity
     // sets before them: in that window the rows are read now, where an unset return point sent it home before, a deliberate change)
+    // MW-DEV chunk R3 (R3-PLAN N9; R3-DESIGN-CHECK S10): with the empty identity in use (no Ragnarok class active, D531), its own return point when this
+    // trip wrote one (OnPlayerBeforeTeleport), else the old pick's (the record's identity, as the old rule had it in use), from its summary: memory
+    // only, as this runs on the map thread (OnPlayerUpdate).  The rows are read only before the identity's are loaded, as before
     ROWOWPosition returnPosition;
     ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
     if (identity != nullptr && identity->AreRowsLoaded == true)
+    {
         returnPosition = identity->ReturnPosition;
+        if (identity->IdentityID == 0 && returnPosition.IsSet == false)
+            if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"))
+                if (auto summaryIter = summaries->ByID.find(summaries->GetRecordedPickIdentityID()); summaryIter != summaries->ByID.end())
+                    returnPosition = summaryIter->second.ReturnPosition;
+    }
     else
     {
         // The identity the load will put in use: with a Ragnarok class active, that class's link (MW-DEV stage 10 chunk 10.3: SelectActiveClassIdentityAtLoad);
-        // else the slot picked as recorded (mod_rowow_identity_character.slot and its slot row: a read-only record, the picker's until R3; slot 1's
-        // identity is the character's own GUID).  The same answer as before (the slot read first, the link over it), one read fewer with a class
+        // else (MW-DEV chunk R3: the empty identity, whose way out is) the old pick as recorded (mod_rowow_identity_character.slot and its slot row: a
+        // read-only record; slot 1's identity is the character's own GUID, and a pick whose row is missing is slot 1's, as the record normalises it).
+        // The same answer as before R3 (the slot read first, the link over it), one read fewer with a class
         ObjectGuid::LowType guid = player->GetGUID().GetCounter();
         uint32 identityID = guid;
         bool isLinked = false;

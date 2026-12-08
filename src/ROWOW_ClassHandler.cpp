@@ -228,17 +228,6 @@ namespace
             row.AdvJobID, reason, row.UpdatedAt, row.ChangedBy);
     }
 
-    // Everything queued for the character before this is written (a save, the commit of an identity put away), so its identities' rows read after it
-    // are current (as MailClosedClassIdentity does).  Waited for: the caller's thread may block
-    void FlushCharacterWrites(ObjectGuid::LowType guid)
-    {
-        CharacterDatabaseTransaction flushTrans = CharacterDatabase.BeginTransaction();
-        CharacterDatabasePreparedStatement* lockStmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
-        lockStmt->SetData(0, guid);
-        flushTrans->Append(lockStmt);
-        CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
-    }
-
     // The identities' rows as placement reads them (research 15e 3.1): job, levels, and the Valkyrie's memo (ADVJOB, stored lowercase by
     // SetIdentityVariable; matched without case).  One not in the map is not made.  Blocking reads
     std::map<ObjectGuid::LowType, ROWOWIdentityFacts> ReadIdentityFacts(std::vector<ObjectGuid::LowType> const& identityIDs)
@@ -619,6 +608,20 @@ void ROWOWMod::RegisterClassHandler()
     for (uint32 spellID : { uint32(ROWOW_SPELL_WORLD_TRAVEL), uint32(ROWOW_SPELL_WORLD_RETURN), uint32(ROWOW_SPELL_FOLLOWER_ORDER) })
         sMWClassMgr->RegisterCharacterWideSpell(spellID);
     sMWClassMgr->RegisterInfoLineProvider(AddROClassInfoLines);
+}
+
+void ROWOWMod::FlushCharacterWrites(ObjectGuid::LowType guid) const
+{
+    // Everything queued for the character before this is written (a save, the commit of an identity put away), so its identities' rows read after it
+    // are current (as MailClosedClassIdentity does).  Waited for: the caller's thread may block.  MW-DEV chunk R3 (R3-DESIGN-CHECK M2): a member now, so
+    // SwapIdentityInUse flushes with it.  ONE waited commit, never a loop until the whole queue is empty (a world-thread stall on a loaded server).  It
+    // relies on CharacterDatabase.WorkerThreads = 1 (this env's worldserver.conf and the dist default): the one connection runs the async queue in
+    // order, so this commit returns only after everything queued before it.  With more worker threads it would have to wait on each connection
+    CharacterDatabaseTransaction flushTrans = CharacterDatabase.BeginTransaction();
+    CharacterDatabasePreparedStatement* lockStmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
+    lockStmt->SetData(0, guid);
+    flushTrans->Append(lockStmt);
+    CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
 }
 
 ROWOWClassLinks* ROWOWMod::GetClassLinks(Player* player)
@@ -1561,9 +1564,10 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     }
     if (links->IsIdentitySelectPending == false)
         return;
-    // The identity in use: the active Ragnarok class's, else the old pick's (the record's)
+    // The identity in use: the active Ragnarok class's, else (MW-DEV chunk R3, R3-PLAN P22, research 15e D531) the empty identity, 0: no save slot is
+    // picked any more
     uint16 classID = GetActiveROClassID(player);
-    ObjectGuid::LowType wantedID = GetIdentitySummaries(player)->GetRecordedPickIdentityID();
+    ObjectGuid::LowType wantedID = 0;
     if (classID != 0)
     {
         auto linkIter = links->LinksByClassID.find(classID);
@@ -1574,7 +1578,7 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
         }
         wantedID = linkIter->second.IdentityID;
     }
-    if (wantedID == 0 || wantedID == identity->IdentityID)
+    if (wantedID == identity->IdentityID) // (R3: a swap to 0 is one too; the early return was "wantedID == 0 ||" before)
     {
         links->IsIdentitySelectPending = false;
         identity->ClassID = GetIdentityClassID(player, identity->IdentityID);

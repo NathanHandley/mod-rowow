@@ -3602,6 +3602,13 @@ public:
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || player->IsBeingTeleportedFar() == true)
             return false;
+        // MW-DEV chunk R3 (R3-PLAN P18; research 15e 5.1, K1): never the empty identity: nothing of it exists, and its rows and world equipment set would be
+        // keyed by 0 (DestroyWorldEquipmentSet below)
+        if (ROWOW->GetIdentity(player)->IdentityID == 0)
+        {
+            handler->SendSysMessage("No Ragnarok Online character is in use.");
+            return false;
+        }
         bool wasInForm = ROWOW->IsInROForm(player);
         // Asked before anything changes (the form is left below).  MW-DEV chunk W3b phase B (15.2, I-8): EVERY identity the cut has not marked is refused.
         // The new identity is told from a new one by its kept marker (MakeNewIdentity: IsCarriedSetCut with no row), so an uncut one would come back as

@@ -1570,7 +1570,9 @@ void ROWOWMod::LoadIdentityScriptVariables(Player* player, ROWOWIdentity& identi
     // The character's variables (char_reg_num and char_reg_str, with the C++ rules' own like jobchange_level) and its account's
     identity.Variables.Clear();
     identity.AccountVariables.Clear();
-    if (QueryResult result = CharacterDatabase.Query("SELECT `name`, `index`, `value`, `text` FROM `mod_rowow_identity_variable` WHERE `guid` = {}", identity.IdentityID))
+    // (MW-DEV chunk R3, R3-DESIGN-CHECK S2: the empty identity, ID 0, has no variables of its own; its account's are read below)
+    if (QueryResult result = identity.IdentityID != 0 ? CharacterDatabase.Query("SELECT `name`, `index`, `value`, `text` FROM `mod_rowow_identity_variable` WHERE `guid` = {}",
+        identity.IdentityID) : QueryResult())
     {
         do
         {
