@@ -2171,6 +2171,20 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
             uint32(GameTime::GetGameTime().count()));
         NoteCarriedSetCutMarkerWritten();
     }
+    // MW-DEV chunk W3b phase B fix batch (review S2, B-2): the first save of an identity made again after a reset deletes the rows that are written only
+    // when something is there (the script variables, the homunculus, the mercenary), before this save writes any of them: if the reset's unwaited commit
+    // failed, the old ones would come back at the next login.  Progress rows only, keyed by the identity's ID (never 0); nothing item-side.  The other
+    // progress rows are written whole by this save (InitNewIdentity marks them changed)
+    if (identity->IsResetCleanupPending == true)
+    {
+        if (guid != 0)
+        {
+            trans->Append("DELETE FROM `mod_rowow_identity_variable` WHERE `guid` = {}", guid);
+            trans->Append("DELETE FROM `mod_rowow_homunculus` WHERE `CharacterGUID` = {}", guid);
+            trans->Append("DELETE FROM `mod_rowow_mercenary` WHERE `CharacterGUID` = {}", guid);
+        }
+        identity->IsResetCleanupPending = false;
+    }
 
     if (identity->AreActionsChanged == true)
     {
@@ -2595,6 +2609,7 @@ void ROWOWMod::MakeNewIdentity(Player* player, ROWOWIdentity& identity)
         GetClassLinks(player)->RequestAdoption(identity.ClassID);
     if (identity.IsRemadeByReset == true)
     {
+        identity.IsResetCleanupPending = true; // MW-DEV chunk W3b phase B fix batch (review S2): SaveIdentity's first save deletes the old progress rows
         // The cart: copied by the reset in this session (the reset's commit is queued, unwaited: a read now could see the rows from before it), else read
         // now (a relog since: the commit has run).  Only its weight is worked out for the copy
         if (identity.IsCartKeptByReset == true)
@@ -2730,7 +2745,7 @@ void ROWOWMod::RunStartStore(Player* player, ROWOWIdentity& identity, ROWOWClass
             // No room (EQUIP_ERR_INVENTORY_FULL), or a lasting refusal (the world rule, the unique count, no template): by mail, never tried every update
             LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} x{}: not stored in its class inventory ({}: {}): sent by mail", player->GetName(),
                 player->GetGUID().GetCounter(), identity.IdentityID, startItem.first, startItem.second, uint32(result), refusal);
-            MailStartItem(player, startItem.first, startItem.second);
+            MailStartItem(player, startItem.first, startItem.second, "your Ragnarok bags could not take it");
         }
         identity.StartStoreItems.erase(identity.StartStoreItems.begin());
     }
@@ -2745,7 +2760,7 @@ void ROWOWMod::MailStartStoreItems(Player* player, ROWOWIdentity& identity, char
 {
     // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): the start store given up: its unworn items by mail, never a bag (S2: the refill gives the bags)
     for (std::pair<uint32, uint32> const& startItem : identity.StartStoreItems)
-        MailStartItem(player, startItem.first, startItem.second);
+        MailStartItem(player, startItem.first, startItem.second, why);
     LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start store is given up ({}): {} start items sent by mail, no bag (the refill gives them later)", player->GetName(),
         player->GetGUID().GetCounter(), identity.IdentityID, why, identity.StartStoreItems.size());
     identity.StartStoreItems.clear();
@@ -2754,11 +2769,12 @@ void ROWOWMod::MailStartStoreItems(Player* player, ROWOWIdentity& identity, char
         links->IsStartStorePending = false;
 }
 
-void ROWOWMod::MailStartItem(Player* player, uint32 itemTemplateID, uint32 amount)
+void ROWOWMod::MailStartItem(Player* player, uint32 itemTemplateID, uint32 amount, char const* why)
 {
-    // A start item by mail (the mail is the character's, taken out of the form), in a transaction of its own
+    // A start item by mail (the mail is the character's, taken out of the form), in a transaction of its own.  MW-DEV chunk W3b phase B fix batch (review
+    // N5): the body says why (the store's own words: no room, no class, 30 s, a logout, a reset, the identity in use changing)
     CharacterDatabaseTransaction mailTrans = CharacterDatabase.BeginTransaction();
-    MailDraft draft("Ragnarok Online", "Your bags were too full for this, so it was sent to you here.");
+    MailDraft draft("Ragnarok Online", Acore::StringFormat("A start item of your Ragnarok identity was sent to you here ({}).", why));
     if (Item* mailItem = Item::CreateItem(itemTemplateID, amount, player))
     {
         mailItem->SaveToDB(mailTrans);

@@ -3648,8 +3648,10 @@ public:
         ROWOW->LeaveROForm(player);
         // One transaction saves the character as it is now, then deletes the identity's progress rows (DeleteIdentityProgressRows).  It's queued (a save
         // can't be committed directly), so the new identity isn't read from the database, where the old rows may still be: it starts as a new one does,
-        // with the account's variables as the old one had them.  It writes no item, bag or class row, so it needs no row lock and no waited commit: a
-        // failed commit leaves the old progress rows, which the new identity's first save writes over
+        // with the account's variables as the old one had them.  MW-DEV chunk W3b phase B fix batch (review N4): the save in it writes the character's
+        // items and carried rows as any save does; its own statements touch no item, bag or class row, so it needs no row lock and no waited commit
+        // (an ordinary save).  A failed commit leaves the old progress rows: the new identity's first save writes over them, and deletes the old
+        // script variables, homunculus and mercenary rows first (IsResetCleanupPending, review S2)
         // Only the save slot in use is reset: the new identity keeps its slot, and what the slots share (the zeny, the head, the job history, which
         // keeps the reset one's jobs, and the job sprite picked)
         ROWOWIdentity* oldIdentity = ROWOW->GetIdentity(player);

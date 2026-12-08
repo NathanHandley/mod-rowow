@@ -2051,7 +2051,7 @@ ROWOWMod::ROWOWAdoptionResult ROWOWMod::RunAdoption(Player* player, ROWOWIdentit
             if (proto != nullptr && proto->InventoryType == INVTYPE_BAG)
             {
                 item.slot = row.Slot;
-                bagByPlace[row.Slot] = { row.Item, proto->ContainerSlots };
+                bagByPlace.emplace(row.Slot, std::make_pair(row.Item, proto->ContainerSlots)); // First wins, as the core's rule (D2; fix batch N1)
             }
             else
                 noHomeCount++;
@@ -2792,9 +2792,12 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     oldRow.UpdatedAt = now;
     oldRow.ChangedBy = accountID;
     ROWOWAdoptableSet newSet;
-    if (ReadAdoptableSet(guid, identityID, newSet) == false || newSet.HasMarker == false || newSet.AdoptedAt != 0)
+    bool const newSetRead = ReadAdoptableSet(guid, identityID, newSet);
+    if (newSetRead == false || newSet.HasMarker == false || newSet.AdoptedAt != 0)
     {
-        reply = newSet.HasMarker == false ? Acore::StringFormat("Identity {} has no carried-set marker (it waits for the next start's cut): nothing changed.", identityID) :
+        // MW-DEV chunk W3b phase B fix batch (review N2): a false read means the cut's tables are missing
+        reply = newSetRead == false ? Acore::StringFormat("The carried-set cut's tables are missing: identity {}'s set can't be read, so nothing changed.", identityID) :
+            newSet.HasMarker == false ? Acore::StringFormat("Identity {} has no carried-set marker (it waits for the next start's cut): nothing changed.", identityID) :
             Acore::StringFormat("Identity {}'s set reads as adopted by class {} already: nothing changed.", identityID, newSet.ClassID);
         return false;
     }

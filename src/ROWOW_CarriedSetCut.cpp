@@ -28,6 +28,7 @@
 #include "Player.h"
 #include "QueryResult.h"
 #include "ScriptMgr.h"
+#include "StringConvert.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "World.h"
@@ -754,9 +755,13 @@ namespace
                 outcomeCounts[plan.Outcome]++;
             }
         }
-        LOG_INFO("module.ROWOW", "Carried-set cut: {} identities found with no marker: {} cut (outcome 1: {}, 2: {}, 3: {}; {} rows left out), {} skipped, {} failed to commit "
+        // MW-DEV chunk W3b phase B fix batch (Integrator): a clean run's lines never hold the word "failed"; a separate error line says it only when a
+        // commit really failed
+        LOG_INFO("module.ROWOW", "Carried-set cut done: {} identities with no marker found, {} cut (outcome 1: {}, 2: {}, 3: {}; {} rows left out), {} skipped, {} errors "
             "({} ms)", identities.size(), cutCount, outcomeCounts[1], outcomeCounts[2], outcomeCounts[3], leftOutCount, skipCount, failCount, getMSTimeDiff(startMSTime,
             getMSTime()));
+        if (failCount != 0)
+            LOG_ERROR("module.ROWOW", "Carried-set cut: {} identities failed to commit: nothing of theirs changed, and the next start tries them again", failCount);
     }
 
     void SendLine(ChatHandler* handler, std::string const& line)
@@ -1015,20 +1020,27 @@ bool ROWOWMod::ReadAdoptableSet(ObjectGuid::LowType guid, ObjectGuid::LowType id
     return true;
 }
 
-ObjectGuid::LowType ROWOWMod::GetPlayerDumpRefusingCharacter(std::vector<ObjectGuid::LowType> const& characterGuids) const
+bool ROWOWMod::GetPlayerDumpRefusingCharacter(std::vector<ObjectGuid::LowType> const& characterGuids, ObjectGuid::LowType& refusedGuid) const
 {
-    // MW-DEV chunk W3b phase B (S12): the first of these characters with pending rows of an identity not adopted yet (marker adopted_at 0), else 0.
-    // One blocking read (the command's thread).  No cut tables: none
+    // MW-DEV chunk W3b phase B (S12): true when the dump is refused.  refusedGuid: the first of these characters with pending rows of an identity not
+    // adopted yet (marker adopted_at 0); 0 with true: the read failed.  One blocking read (the command's thread).  No cut tables: none.  MW-DEV chunk W3b
+    // phase B fix batch (review N3): fails closed.  An aggregate with no GROUP BY always gives one row, so no row means a database error
+    refusedGuid = 0;
     std::vector<uint32> ids;
     for (ObjectGuid::LowType guid : characterGuids)
         if (guid != 0)
             ids.push_back(guid);
     if (ids.empty() == true || AreCarriedSetCutTablesReady() == false)
-        return 0;
-    if (QueryResult result = CharacterDatabase.Query("SELECT `m`.`guid` FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`guid` IN ({}) AND `m`.`adopted_at` = 0 AND "
-        "EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_pending` `p` WHERE `p`.`identity` = `m`.`identity`) ORDER BY `m`.`guid` LIMIT 1", JoinIDs(ids)))
-        return result->Fetch()[0].Get<uint32>();
-    return 0;
+        return false;
+    QueryResult result = CharacterDatabase.Query("SELECT COUNT(*) AS `n`, MIN(`m`.`guid`) AS `first` FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`guid` IN ({}) "
+        "AND `m`.`adopted_at` = 0 AND EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_pending` `p` WHERE `p`.`identity` = `m`.`identity`)", JoinIDs(ids));
+    if (!result)
+        return true;
+    Field* fields = result->Fetch();
+    if (fields[0].Get<uint64>() == 0)
+        return false;
+    refusedGuid = fields[1].Get<uint32>();
+    return true;
 }
 
 void ROWOWMod::AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCut, CharacterDatabaseTransaction trans) const
@@ -1365,10 +1377,12 @@ bool ROWOWMod::HandleCarriedCheckCommand(ChatHandler* handler)
 
 // MW-DEV chunk W3b phase B (S12; Integrator I-2; Lane Core's MUST: P-S12b): .pdump write and .pdump copy refused for a character whose Ragnarok set waits
 // for adoption.  The core asks this after it parsed the command and before it runs it, for chat, the console and SOAP alike.  The console and SOAP
-// have no session: the session is never dereferenced but to read an in-game invoker's security.  The command matches as the core matches it (each word
-// a prefix of a command's name, case ignored: "pd wr" is .pdump write).  The target is read from the arguments as PlayerIdentifier reads them (a name,
-// a guid, or a player link); every argument is tried (write's file name, copy's account and new name included), so a word that names another
-// character with an unadopted set refuses too: it fails closed.  Nothing else is changed
+// have no session: the session is never read.  MW-DEV chunk W3b phase B fix batch (review S1): every invoker is checked, whatever its security (the
+// command's level comes from the command table, which a realm may lower).  The command matches as the core matches it (each word a prefix of a
+// command's name, case ignored: "pd wr" is .pdump write).  The target is read from the arguments as PlayerIdentifier reads them (a name, a guid, or a
+// player link); every argument is tried (write's file name, copy's account and new name included), so a word that names another character with an
+// unadopted set refuses too: it fails closed.  Fix batch (review M1): a guid is parsed as the core parses it (StringTo base 0: decimal, 0x hex, 0b
+// binary), and the same word is tried as a name too.  Fix batch (review N3): a failed read refuses.  Nothing else is changed
 class ROWOW_PlayerDumpCommandScript : public AllCommandScript
 {
 public:
@@ -1377,9 +1391,6 @@ public:
     bool OnTryExecuteCommand(ChatHandler& handler, std::string_view cmdStr) override
     {
         if (ROWOW->IsEnabled == false)
-            return true;
-        // A player typing it has no such command (the core refuses it after this): no read for it
-        if (handler.IsConsole() == false && (handler.GetSession() == nullptr || handler.GetSession()->GetSecurity() < SEC_GAMEMASTER))
             return true;
         std::vector<std::string> words;
         std::string word;
@@ -1423,11 +1434,11 @@ public:
                 if (size_t barIndex = argument.find('|'); barIndex != std::string::npos)
                     argument = argument.substr(0, barIndex);
             }
-            if (argument.empty() == false && std::all_of(argument.begin(), argument.end(), [](char c) { return c >= '0' && c <= '9'; }))
+            // As ChatCommandArgs.h reads a numeric PlayerIdentifier (StringTo<T>(token, 0)); then as a name as well
+            if (Optional<ObjectGuid::LowType> value = Acore::StringTo<ObjectGuid::LowType>(argument, 0))
             {
-                guids.push_back(ObjectGuid::LowType(std::strtoul(argument.c_str(), nullptr, 10)));
+                guids.push_back(*value);
                 names.push_back(argument);
-                continue;
             }
             if (normalizePlayerName(argument) == false)
                 continue;
@@ -1437,9 +1448,16 @@ public:
                 names.push_back(argument);
             }
         }
-        ObjectGuid::LowType const refusedGuid = ROWOW->GetPlayerDumpRefusingCharacter(guids);
-        if (refusedGuid == 0)
+        ObjectGuid::LowType refusedGuid = 0;
+        if (ROWOW->GetPlayerDumpRefusingCharacter(guids, refusedGuid) == false)
             return true;
+        if (refusedGuid == 0)
+        {
+            handler.SendSysMessage("Refused: the Ragnarok Online adoption state could not be read (a database error), so the player dump is not run. Try again.");
+            LOG_ERROR("module.ROWOW", "A player dump was refused: the Ragnarok Online adoption state could not be read ({}: {})", handler.IsConsole() == true ?
+                "the console or SOAP" : "in game", std::string(cmdStr));
+            return false;
+        }
         std::string refusedName = std::to_string(refusedGuid);
         for (size_t index = 0; index < guids.size(); index++)
             if (guids[index] == refusedGuid)
@@ -1447,7 +1465,7 @@ public:
         handler.SendSysMessage(Acore::StringFormat("Refused: {}'s Ragnarok Online bags are not adopted yet (a player dump would leave them out). Log the character in "
             "once so its class adopts them, then dump it.", refusedName));
         LOG_INFO("module.ROWOW", "A player dump of character {} ({}) was refused: its Ragnarok Online bags are not adopted yet ({}: {})", refusedName, refusedGuid,
-            handler.IsConsole() == true ? "the console or SOAP" : "a Game Master in game", std::string(cmdStr));
+            handler.IsConsole() == true ? "the console or SOAP" : "in game", std::string(cmdStr));
         return false;
     }
 };

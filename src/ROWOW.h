@@ -2362,6 +2362,10 @@ struct ROWOWIdentity : public DataMap::Base
     // creation reads the kept cart rows (LoadIdentityCart)
     bool IsRemadeByReset = false;
     bool IsCartKeptByReset = false;
+    // MW-DEV chunk W3b phase B fix batch (review S2, B-2): made again after a reset, and not saved since (MakeNewIdentity).  Its first save deletes the
+    // old script variables, homunculus and mercenary rows in its own transaction (SaveIdentity): the reset's commit is not waited, and those three are
+    // written only when something is there, so a failed reset commit would bring them back
+    bool IsResetCleanupPending = false;
     // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): the start store of a new identity (its Adventurer's Bags and the start items not worn), done by the
     // session update once its class's set is adopted and its inventory loaded (RunStartStore); else mailed (no class, 30 s, a logout, the identity in use
     // changing first).  StartStoreItems: (entry, amount) still owed; StartStoreWaitStartMS: when the 30 s wait for the inventory began (0: not yet)
@@ -2920,9 +2924,10 @@ public:
     // MW-DEV chunk W3b phase B (W2.7, PHASEB-PLAN 9): the module holds the item (a pending row, or an uncut identity's put away row); where says which.
     // One blocking read, no module memory: any thread
     bool IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const;
-    // MW-DEV chunk W3b phase B (S12): the first of these characters whose Ragnarok set waits for adoption (pending rows, marker adopted_at 0), else 0:
-    // .pdump write and copy refuse it (ROWOW_PlayerDumpCommandScript, ROWOW_CarriedSetCut.cpp).  One blocking read
-    ObjectGuid::LowType GetPlayerDumpRefusingCharacter(std::vector<ObjectGuid::LowType> const& characterGuids) const;
+    // MW-DEV chunk W3b phase B (S12): true when .pdump write or copy is refused (ROWOW_PlayerDumpCommandScript, ROWOW_CarriedSetCut.cpp): refusedGuid is
+    // the first of these characters whose Ragnarok set waits for adoption (pending rows, marker adopted_at 0), or 0 when the read failed (fix batch N3:
+    // fails closed).  One blocking read
+    bool GetPlayerDumpRefusingCharacter(std::vector<ObjectGuid::LowType> const& characterGuids, ObjectGuid::LowType& refusedGuid) const;
     bool HandleCarriedCheckCommand(ChatHandler* handler); // .ro carried check: research 19 3.4's counts and the cut's invariants (read only)
 private:
     void ReadCarriedSetCutStateLocked() const; // Under CarriedSetCutStateMutex
@@ -3035,7 +3040,7 @@ public:
     // a bag), one start item by mail, the Adventurer's Bags into a loaded class inventory's empty bag places (the bags given), and the refill
     void RunStartStore(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links);
     void MailStartStoreItems(Player* player, ROWOWIdentity& identity, char const* why);
-    void MailStartItem(Player* player, uint32 itemTemplateID, uint32 amount);
+    void MailStartItem(Player* player, uint32 itemTemplateID, uint32 amount, char const* why);
     uint32 FillEmptyBagPlaces(Player* player, uint8 inventory, char const* why);
     void RunBagRefill(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links);
     void RestoreWoWShapeshift(Player* player, ROWOWIdentity& identity); // Leaving the form: the stance or form the character came in with
