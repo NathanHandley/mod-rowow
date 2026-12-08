@@ -396,6 +396,22 @@ public:
         if (ROWOW->IsEnabled == false)
             return;
 
+        // MW-DEV chunk W3b (plan 5.3, review S4): FIRST, before any placement, link, adoption or start item is queued: a character with an identity the
+        // carried-set cut could not mark in state 2 (its own bags are only in that identity's old put away rows, which nothing reads any more) or in an
+        // unknown state is refused, from the database.  A Game Master repairs the data (.ro carried list names the skip) and the next start cuts it.  Its
+        // logout save writes every row as loaded (RecordedCarriedSet: the column unchanged)
+        uint8 refusedCarriedSet = ROWOW_CARRIED_SET_NONE;
+        if (uint32 refusedIdentityID = ROWOW->GetLoginRefusingCarriedIdentity(player->GetGUID().GetCounter(), refusedCarriedSet))
+        {
+            LOG_ERROR("module.ROWOW", "{} ({}) is refused at login: its Ragnarok identity {} has no carried-set cut marker and carried_set {} (its own bags would be "
+                "unreachable): a Game Master repairs it (.ro carried list) and the next start cuts it", player->GetName(), player->GetGUID().GetCounter(),
+                refusedIdentityID, uint32(refusedCarriedSet));
+            ROWOW->GetClassLinks(player)->IsLoginRefused = true;
+            ChatHandler(player->GetSession()).SendSysMessage("Your character's Ragnarok Online bags need a Game Master before you can play.");
+            player->GetSession()->KickPlayer("ROWOW: an identity the carried-set cut could not mark");
+            return;
+        }
+
         // Every character has the world travel spells (new ones start with the first).  The travel spell is in the spell book in every world (R4,
         // research 15e W.4, D643); World Return and Order only in the RO world.  Added without learnSpell's learn packet: the client puts a spell it's
         // told was learned on an empty action bar button (up to level 10), and World Return and Order are never the character's own buttons (the form's

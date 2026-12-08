@@ -1444,8 +1444,8 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     if (IsEnabled == false)
         return;
     ROWOWClassLinks* links = player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey);
-    if (links == nullptr || (links->IsCheckPending == false && links->IsReportPending == false && links->IsIdentitySelectPending == false &&
-        links->ClosedClassIDsToMail.empty() == true && links->IsClosedCheckPending == false))
+    if (links == nullptr || links->IsLoginRefused == true || (links->IsCheckPending == false && links->IsReportPending == false &&
+        links->IsIdentitySelectPending == false && links->ClosedClassIDsToMail.empty() == true && links->IsClosedCheckPending == false))
         return;
     if (player->IsInWorld() == false || player->IsBeingTeleported() == true || player->IsClassSwitchPending() == true || player->IsProfileSwapReloading() == true ||
         player->GetSession() == nullptr || player->GetSession()->PlayerLoading() == true || player->GetSession()->PlayerLogout() == true)

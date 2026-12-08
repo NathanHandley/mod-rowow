@@ -2061,8 +2061,9 @@ void ROWOWMod::DeleteIdentityRows(ObjectGuid::LowType guid, ObjectGuid::LowType 
     // MW-DEV chunk W3a (research 19 section 3.5, X3): a cut identity's put away rows are a record that may name items traded, mailed or given back to
     // the character since, so they never delete an item.  Its set is its pending rows: their items go by the rows' own item guids, only those still
     // the character's.  A reset (the ID is used again) keeps the record rows and the marker, so the new identity is cut too and never swaps; a deleted
-    // character's go with it, so a later identity given the ID never meets them.  Markers are written only at a start and deleted only here, so the
-    // query at this append cannot race one
+    // character's go with it, so a later identity given the ID never meets them.  Markers are written at a start and (W3b, plan 5.2) with a new
+    // identity's saves, and deleted only here.  A new identity's marker may still be queued at this append (the query then says not cut): such an
+    // identity has no put away or pending rows yet, so either branch deletes nothing of a set
     if (IsIdentityCarriedSetCut(guid) == true)
     {
         trans->Append("DELETE `instance` FROM `item_instance` `instance` JOIN `mod_rowow_identity_carried_pending` `pending` ON `pending`.`item` = `instance`.`guid` "
@@ -2142,6 +2143,17 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
         identity->HairStyle, identity->HairColor, identity->IsInForm == true ? 1 : 0, identity->Option, identity->Fame,
         identity->RecordedCarriedSet, // MW-DEV chunk W3b (review M4): a record for every identity, written back as the load read it
         uint32(GameTime::GetGameTime().count()));
+    // MW-DEV chunk W3b (plan 5.2, review S1 and M3): a new identity's marker, outcome 4 (made after the cut), in the same transaction as its row (its first
+    // INSERT included), so the row never exists without it.  INSERT IGNORE: a reused ID keeps its own marker (its reset's, W3b phase B); written again with
+    // each save of the session (a failed transaction is no loss), and the cached marker state is told at once (else a database with no marker before
+    // this one would keep every gate off until the next start)
+    if (identity->IsCarriedSetCutMarkerPending == true && AreCarriedSetCutTablesReady() == true)
+    {
+        trans->Append("INSERT IGNORE INTO `mod_rowow_identity_carried_migration` (`identity`, `guid`, `state_found`, `outcome`, `migrated_at`) VALUES ({}, {}, {}, {}, {})",
+            guid, player->GetGUID().GetCounter(), uint32(identity->RecordedCarriedSet), uint32(ROWOW_CARRIED_CUT_OUTCOME_MADE_AFTER_CUT),
+            uint32(GameTime::GetGameTime().count()));
+        NoteCarriedSetCutMarkerWritten();
+    }
 
     if (identity->AreActionsChanged == true)
     {
@@ -2536,6 +2548,14 @@ void ROWOWMod::InitNewIdentity(ROWOWIdentity& identity) const
     identity.Quests.clear();
     identity.AreQuestsChanged = true;
     identity.Option = 0;
+    // MW-DEV chunk W3b (plan 5.2, D-W3a-11): made after the cut, it is cut from the start (no old carried rows of it exist: a reused ID's are a record, or
+    // were deleted by its reset), and its saves write its marker (SaveIdentity).  Only when the cut's tables are there (else no gate reads markers).
+    // RecordedCarriedSet is left as it is: NONE, or the reset identity's record (its saves write it back).  Never for an identity that was loaded made
+    if (AreCarriedSetCutTablesReady() == true)
+    {
+        identity.IsCarriedSetCut = true;
+        identity.IsCarriedSetCutMarkerPending = true;
+    }
 }
 
 void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity)

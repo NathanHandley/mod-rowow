@@ -40,9 +40,10 @@
 #include <string>
 #include <vector>
 
-// MW-DEV chunk W3a (MWDevNotes research 19 sections 3.4 and 3.5, D588; W3a-PLAN.md D-W3a-1 to D-W3a-11): the carried-set cut, dark.
+// MW-DEV chunk W3a (MWDevNotes research 19 sections 3.4 and 3.5, D588; W3a-PLAN.md D-W3a-1 to D-W3a-11): the carried-set cut.
 //
-// Step 1 of the migration: at a start with ROWOW.CarriedSetCut on, with no session, every identity with no marker row
+// Step 1 of the migration: at every start (MW-DEV chunk W3b, plan 5.1: always on, ROWOW.CarriedSetCut retired), with no session, every identity with no
+// marker row
 // (mod_rowow_identity_carried_migration) has its old carried set taken out of the old tables, in ONE transaction of its own:
 // - carried_set 1 (its set put away): each valid put away row is copied into mod_rowow_identity_carried_pending (INSERT ... SELECT);
 // - carried_set 0 (never set apart): nothing moves (its things are in the main bags); put away rows it still has are copied as for 1 (outcome 3);
@@ -54,10 +55,10 @@
 // again at the next start.  An identity that cannot be cut safely is skipped whole (no marker, nothing written, an error line, and .ro carried check
 // names it); a put away row that is not valid (no item, another owner's item, an item in another place) is left out and logged (outcome 2).
 //
-// The MARKER, never the switch, gates the readers and writers (ROWOW_Identity.cpp, ROWOW_ClassHandler.cpp, ROWOW_WorldEquipment.cpp,
-// ROWOW_Illusion.cpp), so a switch turned off after a cut never brings the old rows back.  With no marker row at all every gate is a no-op and runs no
-// query (HasCarriedSetCutMarkers: read on first use, whatever ROWOW.Enabled says, because the purge of deleted characters runs before OnStartup, and read
-// again after the cut writes; markers are only ever written by the cut).
+// The MARKER gates the readers and writers (ROWOW_Identity.cpp, ROWOW_ClassHandler.cpp, ROWOW_WorldEquipment.cpp).  With no marker row at all every
+// gate is a no-op and runs no query (HasCarriedSetCutMarkers: read on first use, whatever ROWOW.Enabled says, because the purge of deleted characters
+// runs before OnStartup, and read again after the cut writes).  Markers are written by the cut and (W3b, plan 5.2) by a new identity's saves, which tell
+// the cached state at once (NoteCarriedSetCutMarkerWritten, W3b review M3).
 //
 // A character is cut whole or not at all (review S2): every identity of it with no marker is planned first, and if any of them cannot be cut, none is;
 // the ones that can go in ONE transaction.
@@ -781,46 +782,49 @@ bool ROWOWMod::HasCarriedSetCutMarkers() const
     return CarriedSetCutTablesState == true && CarriedSetCutMarkersState == true;
 }
 
+void ROWOWMod::NoteCarriedSetCutMarkerWritten() const
+{
+    // MW-DEV chunk W3b (review M3): SaveIdentity appended a new identity's marker.  From now the gates ask the database (a query that finds nothing until
+    // the transaction commits answers "not cut", which for a new identity is the same: it has no old rows).  The state is read first when it was not yet,
+    // so a later first read cannot put it back to "no markers" before the commit
+    std::lock_guard<std::mutex> guard(CarriedSetCutStateMutex);
+    if (IsCarriedSetCutStateRead == false)
+        ReadCarriedSetCutStateLocked();
+    if (CarriedSetCutTablesState == true)
+        CarriedSetCutMarkersState = true;
+}
+
 void ROWOWMod::RunCarriedSetCut()
 {
     // OnStartup, after LoadLastIdentityID: Main.cpp starts the network before OnStartup, but sessions are only added and logins handled in the world loop,
     // after it; a standby process waits inside SetInitialWorldSettings, before it.  So no character is loaded while this runs (the world thread).  Only
-    // the cut needs ROWOW.Enabled: the gates' state is read whatever it says (review S1)
+    // the cut needs ROWOW.Enabled: the gates' state is read whatever it says (review S1).  MW-DEV chunk W3b (plan 5.1): the cut runs at every start (the
+    // switch ROWOW.CarriedSetCut is retired); after the first start that cut everything it plans nothing (one read finds no unmarked identity)
     if (IsEnabled == false)
         return;
     if (AreCarriedSetCutTablesReady() == false)
     {
-        // Review N2: an error only when the cut was asked for
-        if (ConfigIsCarriedSetCutEnabled == true)
-            LOG_ERROR("module.ROWOW", "ROWOWMod::RunCarriedSetCut found no {} or {} table (the module's character database updates), so no identity is cut although "
-                "ROWOW.CarriedSetCut is on", MIGRATION_TABLE, PENDING_TABLE);
-        else
-            LOG_INFO("module.ROWOW", "ROWOWMod::RunCarriedSetCut found no {} or {} table (the module's character database updates): nothing is cut", MIGRATION_TABLE,
-                PENDING_TABLE);
+        LOG_ERROR("module.ROWOW", "ROWOWMod::RunCarriedSetCut found no {} or {} table (the module's character database updates), so no identity is cut: an "
+            "identity's old carried set is not read either, and a character with an unmarked identity in state 2 cannot log in", MIGRATION_TABLE, PENDING_TABLE);
         return;
     }
-    if (ConfigIsCarriedSetCutEnabled == true)
-    {
-        LOG_ERROR("module.ROWOW", "W3a: the carried-set cut is on but class inventories (W3b) are not: a cut identity's Ragnarok set waits in "
-            "mod_rowow_identity_carried_pending, and its character swaps no carried set and cannot wear Ragnarok gear; for data proofs only");
-        if (sMWStandby->BesideOutgoing() == true || sMWStandby->Deferring() == true)
-            LOG_ERROR("module.ROWOW", "Carried-set cut: skipped at this start: another process of the realm still has players (a rollover window), and the cut rewrites "
-                "character rows (SHARED.md section 9): a stop-and-start activation runs it");
-        else
-            CutCarriedSets(ReadCarriedCutContext());
-    }
+    if (sMWStandby->BesideOutgoing() == true || sMWStandby->Deferring() == true)
+        LOG_ERROR("module.ROWOW", "Carried-set cut: skipped at this start: another process of the realm still has players (a rollover window), and the cut rewrites "
+            "character rows (SHARED.md section 9): a stop-and-start activation runs it");
+    else
+        CutCarriedSets(ReadCarriedCutContext());
     {
         // The cut wrote markers: the gates read the state again (before any session)
         std::lock_guard<std::mutex> guard(CarriedSetCutStateMutex);
         ReadCarriedSetCutStateLocked();
     }
-    LOG_INFO("module.ROWOW", "Carried-set cut: {} (ROWOW.CarriedSetCut {})", HasCarriedSetCutMarkers() == true ? "identities are cut: the markers gate the old carried rows" :
-        "no identity is cut", ConfigIsCarriedSetCutEnabled == true ? 1 : 0);
+    LOG_INFO("module.ROWOW", "Carried-set cut: {}", HasCarriedSetCutMarkers() == true ? "identities are cut: the markers gate the old carried rows" :
+        "no identity is cut");
 }
 
 bool ROWOWMod::IsIdentityCarriedSetCut(ObjectGuid::LowType identityID) const
 {
-    // Any thread (a load, a save, the mail's update, the purge): a plain read.  No query at all while no marker exists (markers are only written by the cut)
+    // Any thread (a load, a save, the mail's update, the purge): a plain read.  No query at all while no marker exists (HasCarriedSetCutMarkers)
     if (identityID == 0 || HasCarriedSetCutMarkers() == false)
         return false;
     return bool(CharacterDatabase.Query("SELECT 1 FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", identityID));
@@ -847,6 +851,29 @@ void ROWOWMod::ReadCarriedSetCutMarkers(Player* player, ROWOWIdentity& identity)
         identity.IsCarriedSetCut = true;
         identity.RecordedCarriedSet = fields[1].Get<uint8>();
     }
+}
+
+uint32 ROWOWMod::GetLoginRefusingCarriedIdentity(ObjectGuid::LowType guid, uint8& carriedSet) const
+{
+    // MW-DEV chunk W3b (plan 5.3, review S4): the cut skipped an identity (W3a's reasons: .ro carried list names it) and the next start has not cut it
+    // yet.  In state 2 the stock places held its Ragnarok set and its put away rows the character's own bags, which nothing reads any more (the swap is
+    // gone): the character would play without its own bags, and its saves would make the next cut's state 2 wrong.  An unknown carried_set is refused
+    // too (fail closed).  States 0 and 1 log in (their old rows wait, unread, for the next cut).  Every identity of the character, by the planner's own
+    // list (GetCharacterIdentityIDs: its guid, save slots, class links, placement rows, markers).  A database without the cut's tables: none is marked
+    carriedSet = ROWOW_CARRIED_SET_NONE;
+    if (guid == 0)
+        return 0;
+    ROWOWCarriedCutContext const context = ReadCarriedCutContext();
+    std::vector<uint32> const identityIDs = GetCharacterIdentityIDs(context, guid);
+    std::string const unmarkedSql = context.Has(MIGRATION_TABLE) == true ? " AND NOT EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_migration` `m` WHERE "
+        "`m`.`identity` = `i`.`guid`)" : "";
+    if (QueryResult result = CharacterDatabase.Query("SELECT `i`.`guid`, `i`.`carried_set` FROM `mod_rowow_identity` `i` WHERE `i`.`guid` IN ({}) AND `i`.`carried_set` NOT "
+        "IN ({}, {}){} ORDER BY `i`.`guid` LIMIT 1", JoinIDs(identityIDs), uint32(ROWOW_CARRIED_SET_NONE), uint32(ROWOW_CARRIED_SET_WOW), unmarkedSql))
+    {
+        carriedSet = result->Fetch()[1].Get<uint8>();
+        return result->Fetch()[0].Get<uint32>();
+    }
+    return 0;
 }
 
 bool ROWOWMod::HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText)
@@ -883,8 +910,8 @@ bool ROWOWMod::HandleCarriedListCommand(ChatHandler* handler, std::string const&
     if (context.Has("mw_character") == true)
         if (QueryResult result = CharacterDatabase.Query("SELECT `active_inventory` FROM `mw_character` WHERE `guid` = {}", guid))
             activeInventory = result->Fetch()[0].Get<uint8>();
-    SendLine(handler, Acore::StringFormat("character={} name={} in_use={} active_inventory={} switch={} markers={}", guid, name, FindIdentityInUse(context, guid),
-        activeInventory, ConfigIsCarriedSetCutEnabled == true ? 1 : 0, HasCarriedSetCutMarkers() == true ? 1 : 0));
+    SendLine(handler, Acore::StringFormat("character={} name={} in_use={} active_inventory={} markers={}", guid, name, FindIdentityInUse(context, guid),
+        activeInventory, HasCarriedSetCutMarkers() == true ? 1 : 0));
     std::vector<std::pair<uint32, uint8>> unmarkedIdentities;
     for (uint32 identityID : ReadCutCharacterIdentityIDs(context, guid))
     {
@@ -945,8 +972,7 @@ bool ROWOWMod::HandleCarriedCheckCommand(ChatHandler* handler)
     }
     ROWOWCarriedCutContext context = ReadCarriedCutContext();
     uint32 const startMSTime = getMSTime();
-    SendLine(handler, Acore::StringFormat("carried.tables_ready=1 switch={} markers={}", ConfigIsCarriedSetCutEnabled == true ? 1 : 0,
-        HasCarriedSetCutMarkers() == true ? 1 : 0));
+    SendLine(handler, Acore::StringFormat("carried.tables_ready=1 markers={}", HasCarriedSetCutMarkers() == true ? 1 : 0));
     SendLine(handler, "carried.note=whole-table reads on the world thread: run on a copy or a quiet realm");
     if (QueryResult result = CharacterDatabase.Query("SELECT `carried_set`, `in_form`, COUNT(*) AS `n` FROM `mod_rowow_identity` GROUP BY `carried_set`, `in_form` ORDER BY "
         "`carried_set`, `in_form`"))

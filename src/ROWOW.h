@@ -391,6 +391,9 @@ struct ROWOWDataTable
 #define ROWOW_CARRIED_SET_NONE                      0       // None set apart yet: an identity from before the sets were, its RO items mixed in
 #define ROWOW_CARRIED_SET_WOW                       1       // The character's own, the form's put away
 #define ROWOW_CARRIED_SET_RO                        2       // The RO form's, the character's own put away
+// mod_rowow_identity_carried_migration.outcome: 1 cut whole, 2 cut with rows left out, 3 state 0 with put away rows copied (the cut, W3a), and
+// MW-DEV chunk W3b (plan 5.2): 4 made after the cut (a new identity's marker, written with its first save; a reset's, W3b phase B)
+#define ROWOW_CARRIED_CUT_OUTCOME_MADE_AFTER_CUT    4
 
 // The items the skills make or use by ID (rAthena's ITEMID_*)
 #define ROWOW_ITEMID_HOLY_WATER                     523
@@ -2324,6 +2327,9 @@ struct ROWOWIdentity : public DataMap::Base
     // start's cut); a new identity's is NONE, and a reset's new identity keeps the old one's
     bool IsCarriedSetCut = false;
     uint8 RecordedCarriedSet = ROWOW_CARRIED_SET_NONE;
+    // MW-DEV chunk W3b (plan 5.2, review S1): a new identity (InitNewIdentity) is made after the cut: its marker (outcome 4) goes into the transaction of
+    // its saves (SaveIdentity: INSERT IGNORE, so a reused ID's marker stays as it is) for the rest of the session, beside its row's REPLACE
+    bool IsCarriedSetCutMarkerPending = false;
 
     ROWOWStatus BaseStatus; // base_status: from the job, stats, gear and skills (status_calc_pc_sub)
     ROWOWStatus Status; // battle_status: the base status with the statuses' changes (status_calc_bl_main); what the RO rules read
@@ -2429,6 +2435,9 @@ struct ROWOWClassLinks : public DataMap::Base
     std::set<uint16> ClosedClassIDsToMail;
     uint8 ClosedMailSaveRequests = 0;
     bool IsClosedCheckPending = false; // The links were read (a login): the session update marks every linked class closed and in no slot again
+    // MW-DEV chunk W3b (plan 5.3, review S4): the login refused the character (an identity the cut could not mark in state 2, or an unknown state): it is
+    // kicked, and the session update does nothing more for it (no placement, link, select, mail or adoption) until it is gone
+    bool IsLoginRefused = false;
 };
 
 // MW-DEV chunk R2 (research 15e 5.1, 6.1; R2-PLAN C2): what each made identity of the character is, for the readers that used the save slots' lines (the
@@ -2806,14 +2815,20 @@ public:
     // marker has its put away set moved into mod_rowow_identity_carried_pending (a character saved in the form gets its own set back into
     // character_inventory) and a marker row (mod_rowow_identity_carried_migration), in one transaction.  The MARKER gates every reader and writer of the
     // old column and rows.  MW-DEV chunk W3b (5.1): always on; the switch ROWOW.CarriedSetCut is retired (a conf still holding it is not read)
-    bool ConfigIsCarriedSetCutEnabled = false; // ROWOW.CarriedSetCut (default off): the cut runs at a start
     // The gates' state, read on first use (review M1: the purge of deleted characters, Player::DeleteOldCharacters, runs inside SetInitialWorldSettings,
     // before OnStartup), whatever ROWOW.Enabled says (review S1), and read again by RunCarriedSetCut after it writes markers.  Any thread
     bool AreCarriedSetCutTablesReady() const; // The new tables exist: every query naming them asks this first (a missing table aborts the server)
-    bool HasCarriedSetCutMarkers() const; // Any marker row (markers are written only by RunCarriedSetCut): false, and every gate is a no-op with no query
-    void RunCarriedSetCut(); // OnStartup, after LoadLastIdentityID, before any session: the cut when on, then the gates' state read again
+    // Any marker row: false, and every gate is a no-op with no query.  Markers are written by RunCarriedSetCut and, since W3b, by a new identity's first
+    // save (SaveIdentity, plan 5.2), which tells the cached state at once (NoteCarriedSetCutMarkerWritten, W3b review M3)
+    bool HasCarriedSetCutMarkers() const;
+    void NoteCarriedSetCutMarkerWritten() const; // A marker was appended (a new identity's): the cached state says markers exist from now
+    void RunCarriedSetCut(); // OnStartup, after LoadLastIdentityID, before any session: the cut, then the gates' state read again
     bool IsIdentityCarriedSetCut(ObjectGuid::LowType identityID) const; // Its marker, read from the database (an identity not in use, offline paths)
     void ReadCarriedSetCutMarkers(Player* player, ROWOWIdentity& identity) const; // IsCarriedSetCut and RecordedCarriedSet (a load)
+    // MW-DEV chunk W3b (plan 5.3, review S4): an identity of the character the cut has not marked whose carried_set is 2 (its own bags would be only in
+    // its put away rows, which nothing reads any more) or unknown, from the database: its ID (and carried_set), else 0.  The login refuses such a
+    // character (OnPlayerLogin's first step).  The world thread (a login)
+    uint32 GetLoginRefusingCarriedIdentity(ObjectGuid::LowType guid, uint8& carriedSet) const;
     bool HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText); // .ro carried list <character name or guid> (read only)
     bool HandleCarriedCheckCommand(ChatHandler* handler); // .ro carried check: research 19 3.4's counts and the cut's invariants (read only)
 private:
