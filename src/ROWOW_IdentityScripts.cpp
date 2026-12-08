@@ -692,9 +692,10 @@ public:
         // MW-DEV chunk W3b (D586, T252 b): an Adventurer's Bag goes on a stock bag place (the only place a bag is equipped) only while a Ragnarok class's
         // inventory is selected, in the form or out of it (a bag exchange, a drag, a right click, a store a module asks).  One already in Shared's bag places
         // (before the cut) stays and may come off into the bags; it may not change places with another of Shared's bag places either (the core asks this
-        // for the destination: fix batch N3).  The class inventory's held bag places are the core's carried moves: W3B-PHASE-B(W2.6
-        // MayCarriedBagPlaceHold, asked by the core for the stock place too; this stays as the belt.  Phase B checks that the core's selection exchange, a
-        // class inventory's load and a W2.3 store into bag place n never reach here with not_loading true while Shared is selected: P-D2, P-R1b)
+        // for the destination: fix batch N3).  MW-DEV chunk W3b phase B (W2.6, W2a notes 6 and 7): the class inventory's held bag places are the core's
+        // carried moves, which ask the class handler's MayCarriedBagPlaceHold (the core asks it for a stock bag place in CanEquipItem too); this stays as
+        // the belt.  The core's selection exchange, a class inventory's load and a W2.3 store into bag place n never reach CanEquipItem (Lane Core item
+        // 6; P-D2 and P-R1b confirm it)
         if (ROWOW->IsEnabled == true && ROWOW->StartBagItemTemplateID != 0 && pItem->GetEntry() == ROWOW->StartBagItemTemplateID &&
             ROWOW->IsMidgardClassInventorySelected(player) == false)
         {

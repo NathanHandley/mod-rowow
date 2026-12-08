@@ -309,7 +309,6 @@ namespace
         return true;
     }
 
-    // W3B-PHASE-B(G2, W2.1 D582): BorrowsCarriedSlots overridden false here (the form borrows no carried slot any more)
     class ROWOWGameFormHandler : public MWGameFormHandler
     {
     public:
@@ -330,6 +329,11 @@ namespace
         {
             ROWOW->LeaveROForm(player);
         }
+
+        // MW-DEV chunk W3b phase B (W2.1, D582, G2; core W2a MWGameFormHandler::BorrowsCarriedSlots): the RO form borrows no carried slot (the stock
+        // slots hold the selected inventory, a Ragnarok class's own bags among them), so the four inventories are not frozen while it is on.  A constant:
+        // any thread.  (The moment between EndGameForm and the module's own form flag going off reads as borrowed, as before: harmless, plan N7)
+        bool BorrowsCarriedSlots() const override { return false; }
     };
 
     ROWOWGameFormHandler GameFormHandler;
@@ -427,7 +431,40 @@ namespace
         }
 
         uint32 GetEquipmentGroupMask(uint16 /*classId*/) const override { return 0; }     // D368
-        bool UsesClassInventory(uint16 /*classId*/) const override { return false; }        // D369.  W3B-PHASE-B(G1, G20, D580): true (reversed for Midgard)
+        // MW-DEV chunk W3b phase B (research 19 D580, G1, G20; D369 reversed for Midgard): a Ragnarok class has its own carried class inventory (its
+        // bags: the identity's Adventurer's Bags and its Ragnarok items).  The core's closed-class mail takes it (D589, W2a W2.5)
+        bool UsesClassInventory(uint16 /*classId*/) const override { return true; }
+
+        // MW-DEV chunk W3b phase B (W2.6, D586, G7, G8 b; PHASEB-PLAN section 8).  Asked of the BAG's world, so of this handler for an Adventurer's
+        // Bag.  An Adventurer's Bag enters only a Ragnarok class's bag place (inventoryWorld Midgard); Shared (254) and another world's class refuse it.
+        // The core sends the reason at its action sites (never from CanEquipItem, which passes no reason).  Memory only (StartBagItemTemplateID, set at
+        // startup): any thread
+        bool MayCarriedBagPlaceHold(Player const* /*player*/, ItemTemplate const* bag, uint8 /*inventory*/, uint8 inventoryWorld, std::string* reason) const override
+        {
+            if (bag == nullptr || ROWOW->StartBagItemTemplateID == 0 || bag->ItemId != ROWOW->StartBagItemTemplateID || inventoryWorld == MW_WORLD_MIDGARD)
+                return true;
+            if (reason != nullptr)
+                *reason = "The Adventurer's Bags go only in a Ragnarok class's bag places.";
+            return false;
+        }
+
+        // An Adventurer's Bag held at a Ragnarok class inventory's bag place never leaves it by the core's carried move (it can't be taken off).  One at a
+        // Shared held bag place (from before the cut) may leave, so it can be cleaned up.  The stock opcodes stay with IsStartBagMoveRefused
+        bool MayBagLeaveCarriedBagPlace(Player const* /*player*/, Item const* bag, uint8 /*inventory*/, uint8 inventoryWorld, std::string* reason) const override
+        {
+            if (bag == nullptr || ROWOW->StartBagItemTemplateID == 0 || bag->GetEntry() != ROWOW->StartBagItemTemplateID || inventoryWorld != MW_WORLD_MIDGARD)
+                return true;
+            if (reason != nullptr)
+                *reason = "The Adventurer's Bags can't be taken off.";
+            return false;
+        }
+
+        // MW-DEV chunk W3b phase B (W2.7, PHASEB-PLAN 9): the legacy import's check, for an item the core found in no place of its own: a pending row (a
+        // set waiting for its class) or an uncut identity's put away row holds it.  One blocking read; no module memory (the switch's map thread)
+        bool IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const override
+        {
+            return ROWOW->IsItemHeldByModule(characterGuid, itemGuid, where);
+        }
 
         // Chunk 10.5: a change of roles or alignment closed the class and it is in no slot (the core's _MailClosedClassEquipment).  Only marked here, on
         // the thread that runs the player (its map thread, or the world thread for a GM's change that needed no switch): its identity's things are

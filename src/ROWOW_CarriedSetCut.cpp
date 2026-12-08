@@ -15,6 +15,7 @@
 //  along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "Bag.h"
+#include "CharacterCache.h"
 #include "Chat.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
@@ -25,13 +26,16 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "QueryResult.h"
+#include "ScriptMgr.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "World.h"
+#include "WorldSession.h"
 
 #include "ROWOW.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -67,9 +71,13 @@
 // Never start an older binary on a cut database: it would read the old rows again (a character saved in the form would have its own items twice).  The
 // way back is the backup.
 //
-// W3B-PHASE-B(S12, plan section 6, go-live blocker): PlayerDump knows no mod_rowow_* table, so a cut character with pending rows would dump without its
-// set: .pdump write is refused for a character with any mod_rowow_identity_carried_pending row ("its Ragnarok Online bags are not adopted yet"),
-// through a module check where the core allows one, else Lane Core's hook.  After adoption the set is in mw_character_inventory, which dumps
+// MW-DEV chunk W3b phase B (S12, go-live blocker; PHASEB-PLAN 9, Integrator I-2, Lane Core's MUST and case P-S12b): PlayerDump knows no mod_rowow_*
+// table, so a character with a set still waiting for adoption would dump without it.  .pdump write and .pdump copy are refused for a character with
+// pending rows of an identity whose marker has adopted_at 0 ("its Ragnarok Online bags are not adopted yet"), by the stock
+// AllCommandScript::OnTryExecuteCommand (ROWOW_PlayerDumpCommandScript below): chat, the console and SOAP all pass it (ChatCommand.cpp).  The target is
+// read from the command's own arguments, never from the session (a console or SOAP command has none).  Left-out rows of an adopted identity do not
+// block (they would block for ever).  After adoption the set is in mw_character_inventory, which dumps.  A tool that calls PlayerDumpWriter itself is not
+// covered (DevOps: none does)
 
 namespace
 {
@@ -932,6 +940,44 @@ void ROWOWMod::KickRefusedLogin(Player* player) const
     player->GetSession()->KickPlayer("ROWOW: an identity the carried-set cut could not mark");
 }
 
+bool ROWOWMod::IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const
+{
+    // MW-DEV chunk W3b phase B (W2.7, PHASEB-PLAN 9; core W2a MWClassWorldHandler::IsItemHeldByModule).  The legacy import asks this for an item its own
+    // SQL found in no core place: a pending row (any identity's: the table's key is the item) holds it, and so does a put away row of an identity the
+    // cut has not marked (its set is still read from there by the next start's cut).  A cut identity's put away rows are a record, not a place.  One
+    // blocking read; no module memory (the switch runs on the player's map thread).  No cut tables: nothing is held
+    if (itemGuid == 0 || AreCarriedSetCutTablesReady() == false)
+        return false;
+    if (QueryResult result = CharacterDatabase.Query("SELECT 'pending' AS `kind`, `identity` FROM `mod_rowow_identity_carried_pending` WHERE `item` = {} UNION ALL SELECT "
+        "'stowed' AS `kind`, `s`.`guid` AS `identity` FROM `mod_rowow_identity_stowed_item` `s` WHERE `s`.`item_guid` = {} AND NOT EXISTS (SELECT 1 FROM "
+        "`mod_rowow_identity_carried_migration` `m` WHERE `m`.`identity` = `s`.`guid`) LIMIT 1", itemGuid, itemGuid))
+    {
+        bool const isPending = result->Fetch()[0].Get<std::string>() == "pending";
+        uint32 const identityID = result->Fetch()[1].Get<uint32>();
+        where = isPending == true ? Acore::StringFormat("a Ragnarok identity's set waiting for its class: identity {}", identityID) :
+            Acore::StringFormat("an uncut Ragnarok put-away set: identity {}", identityID);
+        LOG_INFO("module.ROWOW", "IsItemHeldByModule: character {}'s item {} is held by mod-rowow ({}): the legacy import leaves it", characterGuid, itemGuid, where);
+        return true;
+    }
+    return false;
+}
+
+ObjectGuid::LowType ROWOWMod::GetPlayerDumpRefusingCharacter(std::vector<ObjectGuid::LowType> const& characterGuids) const
+{
+    // MW-DEV chunk W3b phase B (S12): the first of these characters with pending rows of an identity not adopted yet (marker adopted_at 0), else 0.
+    // One blocking read (the command's thread).  No cut tables: none
+    std::vector<uint32> ids;
+    for (ObjectGuid::LowType guid : characterGuids)
+        if (guid != 0)
+            ids.push_back(guid);
+    if (ids.empty() == true || AreCarriedSetCutTablesReady() == false)
+        return 0;
+    if (QueryResult result = CharacterDatabase.Query("SELECT `m`.`guid` FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`guid` IN ({}) AND `m`.`adopted_at` = 0 AND "
+        "EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_pending` `p` WHERE `p`.`identity` = `m`.`identity`) ORDER BY `m`.`guid` LIMIT 1", JoinIDs(ids)))
+        return result->Fetch()[0].Get<uint32>();
+    return 0;
+}
+
 void ROWOWMod::AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCut, CharacterDatabaseTransaction trans) const
 {
     // MW-DEV chunk W3b (review M1).  A character delete's purge of an identity's set.  A cut identity's set is its pending rows; adoption leaves an
@@ -1219,4 +1265,98 @@ bool ROWOWMod::HandleCarriedCheckCommand(ChatHandler* handler)
         wouldOutcomes[3], wouldSkip));
     SendLine(handler, Acore::StringFormat("carried.check_ms={}", getMSTimeDiff(startMSTime, getMSTime())));
     return true;
+}
+
+// MW-DEV chunk W3b phase B (S12; Integrator I-2; Lane Core's MUST: P-S12b): .pdump write and .pdump copy refused for a character whose Ragnarok set waits
+// for adoption.  The core asks this after it parsed the command and before it runs it, for chat, the console and SOAP alike.  The console and SOAP
+// have no session: the session is never dereferenced but to read an in-game invoker's security.  The command matches as the core matches it (each word
+// a prefix of a command's name, case ignored: "pd wr" is .pdump write).  The target is read from the arguments as PlayerIdentifier reads them (a name,
+// a guid, or a player link); every argument is tried (write's file name, copy's account and new name included), so a word that names another
+// character with an unadopted set refuses too: it fails closed.  Nothing else is changed
+class ROWOW_PlayerDumpCommandScript : public AllCommandScript
+{
+public:
+    ROWOW_PlayerDumpCommandScript() : AllCommandScript("ROWOW_PlayerDumpCommandScript", { ALLCOMMANDHOOK_ON_TRY_EXECUTE_COMMAND }) {}
+
+    bool OnTryExecuteCommand(ChatHandler& handler, std::string_view cmdStr) override
+    {
+        if (ROWOW->IsEnabled == false)
+            return true;
+        // A player typing it has no such command (the core refuses it after this): no read for it
+        if (handler.IsConsole() == false && (handler.GetSession() == nullptr || handler.GetSession()->GetSecurity() < SEC_GAMEMASTER))
+            return true;
+        std::vector<std::string> words;
+        std::string word;
+        for (char c : cmdStr)
+        {
+            if (c == ' ')
+            {
+                if (word.empty() == false)
+                    words.push_back(word);
+                word.clear();
+            }
+            else
+                word += c;
+        }
+        if (word.empty() == false)
+            words.push_back(word);
+        if (words.size() < 3)
+            return true;
+        if (words[0].empty() == false && words[0][0] == '.')
+            words[0].erase(0, 1);
+        auto isPrefixOf = [](std::string const& text, char const* name)
+        {
+            if (text.empty() == true || text.size() > strlen(name))
+                return false;
+            for (size_t i = 0; i < text.size(); i++)
+                if (std::tolower(static_cast<unsigned char>(text[i])) != name[i])
+                    return false;
+            return true;
+        };
+        if (isPrefixOf(words[0], "pdump") == false || (isPrefixOf(words[1], "write") == false && isPrefixOf(words[1], "copy") == false))
+            return true;
+        std::vector<ObjectGuid::LowType> guids;
+        std::vector<std::string> names;
+        for (size_t index = 2; index < words.size(); index++)
+        {
+            std::string argument = words[index];
+            // A player link: |Hplayer:Name|h[Name]|h
+            if (size_t linkIndex = argument.find("Hplayer:"); linkIndex != std::string::npos)
+            {
+                argument = argument.substr(linkIndex + 8);
+                if (size_t barIndex = argument.find('|'); barIndex != std::string::npos)
+                    argument = argument.substr(0, barIndex);
+            }
+            if (argument.empty() == false && std::all_of(argument.begin(), argument.end(), [](char c) { return c >= '0' && c <= '9'; }))
+            {
+                guids.push_back(ObjectGuid::LowType(std::strtoul(argument.c_str(), nullptr, 10)));
+                names.push_back(argument);
+                continue;
+            }
+            if (normalizePlayerName(argument) == false)
+                continue;
+            if (ObjectGuid guid = sCharacterCache->GetCharacterGuidByName(argument))
+            {
+                guids.push_back(guid.GetCounter());
+                names.push_back(argument);
+            }
+        }
+        ObjectGuid::LowType const refusedGuid = ROWOW->GetPlayerDumpRefusingCharacter(guids);
+        if (refusedGuid == 0)
+            return true;
+        std::string refusedName = std::to_string(refusedGuid);
+        for (size_t index = 0; index < guids.size(); index++)
+            if (guids[index] == refusedGuid)
+                refusedName = names[index];
+        handler.SendSysMessage(Acore::StringFormat("Refused: {}'s Ragnarok Online bags are not adopted yet (a player dump would leave them out). Log the character in "
+            "once so its class adopts them, then dump it.", refusedName));
+        LOG_INFO("module.ROWOW", "A player dump of character {} ({}) was refused: its Ragnarok Online bags are not adopted yet ({}: {})", refusedName, refusedGuid,
+            handler.IsConsole() == true ? "the console or SOAP" : "a Game Master in game", std::string(cmdStr));
+        return false;
+    }
+};
+
+void AddROWOWCarriedSetCutScripts()
+{
+    new ROWOW_PlayerDumpCommandScript();
 }

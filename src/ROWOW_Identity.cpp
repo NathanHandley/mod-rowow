@@ -490,20 +490,23 @@ void ROWOWMod::LoadIdentityData()
         }
     }
 
-    // The general bag a new identity is given: the converter's one container in its RO item range (none from an older convert)
+    // The general bag a new identity is given: the converter's one container in its RO item range (none from an older convert).  MW-DEV chunk W3b
+    // phase B (W2a note 10, plan A3): a bag place takes INVTYPE_BAG only (W2.3 refuses "not a bag"), and the convert has a container with slots that
+    // is no bag (entry 98870, InventoryType 0), so the pick asks for it
     for (auto const& itemTemplateByEntry : *sObjectMgr->GetItemTemplateStore())
     {
         ItemTemplate const& itemTemplate = itemTemplateByEntry.second;
         if (itemTemplate.World != MW_WORLD_MIDGARD || itemTemplate.Class != ITEM_CLASS_CONTAINER ||
-            itemTemplate.ContainerSlots == 0)
+            itemTemplate.ContainerSlots == 0 || itemTemplate.InventoryType != INVTYPE_BAG)
             continue;
         if (StartBagItemTemplateID == 0 || itemTemplate.ItemId < StartBagItemTemplateID)
             StartBagItemTemplateID = itemTemplate.ItemId;
     }
     if (StartBagItemTemplateID == 0)
         LOG_ERROR("module.ROWOW", "ROWOWMod::LoadIdentityData found no start bag in the RO item range, so new RO identities get no bags");
-    LOG_INFO("module.ROWOW", "ROWOWMod::LoadIdentityData loaded {} jobs, {} map names, {} items and {} start items (start map {} cell {},{}), start bag {}", JobsByID.size(),
-        MapIDsByMapName.size(), ItemTemplateIDs.size(), StartItems.size(), StartMapID, StartCellX, StartCellY, StartBagItemTemplateID);
+    LOG_INFO("module.ROWOW", "ROWOWMod::LoadIdentityData loaded {} jobs, {} map names, {} items and {} start items (start map {} cell {},{}), start bag {} (InventoryType {})",
+        JobsByID.size(), MapIDsByMapName.size(), ItemTemplateIDs.size(), StartItems.size(), StartMapID, StartCellX, StartCellY, StartBagItemTemplateID,
+        StartBagItemTemplateID != 0 ? uint32(sObjectMgr->GetItemTemplate(StartBagItemTemplateID)->InventoryType) : 0);
     MoveSavedSpotsOffStitchedMaps();
     MoveSavedSpotsOnMovedParts();
 }
@@ -2732,9 +2735,10 @@ bool ROWOWMod::IsStartBagMoveRefused(Player* player, uint8 sourceBag, uint8 sour
 {
     // MW-DEV chunk W3b (RB3 re-expressed, D586): with a Midgard class inventory selected, its Adventurer's Bags can't be taken off: one only changes places
     // with another bag place.  A move puts each of its two places' items in the other, so a bag place holding one may only meet another bag place (a
-    // destroy, or a move to anywhere in the bags, has no bag place on its other side).  Any character, in the form or out of it.  The class inventory's
-    // held bag places (not selected) are the core's carried moves: W3B-PHASE-B(W2.6 MayBagLeaveCarriedBagPlace; fallback: refuse CMSG_MW_INVENTORY_MOVE
-    // 0x549 for an Adventurer's Bag here)
+    // destroy, or a move to anywhere in the bags, has no bag place on its other side).  Any character, in the form or out of it.  MW-DEV chunk W3b phase
+    // B (W2.6, W2a note 7, plan A5): the class inventory's held bag places (not selected) are the core's carried moves, which ask the class handler's
+    // MayBagLeaveCarriedBagPlace and MayCarriedBagPlaceHold (ROWOW_ClassHandler.cpp); a selected stock bag place leaving by the core's move is refused by
+    // the core before any destination, so the 0x549 move needs nothing here.  This packet filter stays for the stock item opcodes (the sale included)
     if (StartBagItemTemplateID == 0 || IsMidgardClassInventorySelected(player) == false)
         return false;
     auto isStartBagAt = [player, this](uint8 bag, uint8 slot)

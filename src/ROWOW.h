@@ -2865,6 +2865,12 @@ public:
     // deletes test again at the commit).  Fix batch S3: an item only an EverQuest profile row names besides the set keeps its item (its row goes, ERROR)
     void AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCut, CharacterDatabaseTransaction trans) const;
     bool HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText); // .ro carried list <character name or guid> (read only)
+    // MW-DEV chunk W3b phase B (W2.7, PHASEB-PLAN 9): the module holds the item (a pending row, or an uncut identity's put away row); where says which.
+    // One blocking read, no module memory: any thread
+    bool IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const;
+    // MW-DEV chunk W3b phase B (S12): the first of these characters whose Ragnarok set waits for adoption (pending rows, marker adopted_at 0), else 0:
+    // .pdump write and copy refuse it (ROWOW_PlayerDumpCommandScript, ROWOW_CarriedSetCut.cpp).  One blocking read
+    ObjectGuid::LowType GetPlayerDumpRefusingCharacter(std::vector<ObjectGuid::LowType> const& characterGuids) const;
     bool HandleCarriedCheckCommand(ChatHandler* handler); // .ro carried check: research 19 3.4's counts and the cut's invariants (read only)
 private:
     void ReadCarriedSetCutStateLocked() const; // Under CarriedSetCutStateMutex

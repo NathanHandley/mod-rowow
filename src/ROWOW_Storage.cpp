@@ -57,7 +57,7 @@ InventoryResult ROWOWMod::StorageCanAddItem(Player* player, Item const* item, ui
     // The character's own bank and the Account tab (both WORLD_BANK_ACCOUNT here) hold any world's items, so itemdb_canstore is the Ragnarok tab's
     // alone (MWDevNotes research 19 D664).  On every tab worn equipment stays out: it sits in the bags with its place in the identity, in the form or
     // not, until it's taken off
-    // MW-DEV chunk W3b (D586, T252 b; W3b review M2; the default until Nathan answers W3b "For Nathan" (b), O-107): an Adventurer's Bag never goes into
+    // MW-DEV chunk W3b (D586, T252 b; W3b review M2; Nathan's decision O-107 a, T316): an Adventurer's Bag never goes into
     // the Character or the Account tab, an item slot or a bag slot (both are world 0 here: a world tab's bag slot is asked as world 0 too).  No page is
     // excepted: the Ragnarok tab's own bags are put in its bag slots by StorageFillBagSlots (Player::StoreItem, never this test) and stay there
     // (StorageIsFixedBag).  What is in a bank already stays (a load never asks this)
@@ -75,7 +75,7 @@ InventoryResult ROWOWMod::StorageCanAddItem(Player* player, Item const* item, ui
 bool ROWOWMod::IsAdventurersBagRefusedInBank(Item const* item, uint8 world) const
 {
     // MW-DEV chunk W3b (D586, T252 b, review M2): world 0 is the Character tab and the Account tab, their item slots and bag slots, and a world tab's bag
-    // slot.  Default reading until Nathan answers (W3b "For Nathan" (b)); "bag slots only" would need the core to say which (W2.11 D4)
+    // slot.  Nathan's decision (O-107 a, TODO T316, 2026-12-08): an Adventurer's Bag goes nowhere in the Character and Account tabs (W2.11 D4 not needed)
     return item != nullptr && StartBagItemTemplateID != 0 && item->GetEntry() == StartBagItemTemplateID && world == WORLD_BANK_ACCOUNT;
 }
 
