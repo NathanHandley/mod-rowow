@@ -2123,6 +2123,10 @@ enum ROWOWWorldIdentityMode : uint8
     ROWOW_WORLD_IDENTITY_MODE_OUT_OF_COMBAT = 1,    // The pick shows only out of combat (a row with mode 1)
     ROWOW_WORLD_IDENTITY_MODE_COUNT         = 2
 };
+// MW-DEV chunk 18.32 (1832-PLAN Q1, 1832-DESIGN-CHECK S1): the one window of the override's combat, so it can be changed in one place.  An RO fight
+// doesn't put the character in Warcraft's combat, so an RO hit taken or dealt in the RO form counts as combat this long (lock F, every character);
+// and the look of combat (mode 1) is held this long after the last moment of combat, so a slow fighter's look doesn't flap between hits
+#define ROWOW_WORLD_IDENTITY_FIGHT_WINDOW_IN_MS     5000
 // The mount display of a character shown riding its Peco in place of its WoW mount (RefreshWorldIdentityMount): a display no client or server has, so
 // it stays mounted for both (the field isn't 0) with no mount model made
 #define ROWOW_MOUNT_DISPLAY_ID_NONE                 0x7FFFFFF0
@@ -2144,6 +2148,31 @@ struct ROWOWWorldIdentityState : public DataMap::Base
     bool IsArrivalCheckPending = false; // The character arrived on a map wearing its look (RefreshWorldIdentityLook's isArriving): checked again in its first update there
     uint32 LookSpellIDBeingAdded = 0; // The look AddWorldIdentityAura is putting on right now: its aura isn't client hidden yet while the core applies it
     uint8 Mode = ROWOW_WORLD_IDENTITY_MODE_ALWAYS; // MW-DEV chunk 18.32 (D748): ROWOW_WORLD_IDENTITY_MODE_*, the character's (read with the picks, at its first use)
+    // MW-DEV chunk 18.32: the combat flip (mode 1).  Times are GameTime ms, 0 for never (1832-DESIGN-CHECK S4)
+    uint64 LastROHitMS = 0; // The last RO hit taken or dealt in the RO form, by the character or its homunculus or mercenary (OnDamage; every character: lock F)
+    uint64 LastFightMS = 0; // Mode 1 only: the last update in Warcraft's combat or attacking a living victim in the RO form (the look's hold)
+    bool WasCombatLookShown = false; // Mode 1 only: the look of combat was due at the last update (UpdateWorldIdentity: a change makes the check due)
+    // 1832-DESIGN-CHECK S0: what RefreshWorldIdentityLook last showed, for readers on any thread of the map (GetShownWorldIdentity: no create, no query)
+    uint8 ShownWorld = ROWOW_WORLD_NONE;
+    uint8 ShownIdentity = ROWOW_WORLD_IDENTITY_WARCRAFT;
+    // The last "world identity:" INFO line's facts (mode 1 only): a new line only when one of them changes (1832-DESIGN-CHECK N2, S9)
+    struct LoggedLookFacts
+    {
+        uint8 World = ROWOW_WORLD_NONE;
+        uint8 Shown = ROWOW_WORLD_IDENTITY_WARCRAFT;
+        uint8 Pick = ROWOW_WORLD_IDENTITY_WARCRAFT;
+        bool IsCombatLook = false;
+        uint32 DisplayID = 0;
+        uint32 NativeDisplayID = 0;
+        uint32 TransformSpellID = 0;
+        bool operator==(LoggedLookFacts const& other) const
+        {
+            return World == other.World && Shown == other.Shown && Pick == other.Pick && IsCombatLook == other.IsCombatLook && DisplayID == other.DisplayID
+                && NativeDisplayID == other.NativeDisplayID && TransformSpellID == other.TransformSpellID;
+        }
+    };
+    bool HasLoggedLook = false;
+    LoggedLookFacts LoggedLook;
 };
 
 // Optional content (ROWOW_Content.cpp): a player may leave Ragnarok Online's content off its client (the launcher's checklist).  The client tells
@@ -3027,13 +3056,24 @@ public:
     ROWOWWorldIdentityState* GetWorldIdentityState(Player* player);
     char GetWorldIdentityLock(Player* player, uint8 world, uint8 worldIdentity); // ROWOW_WORLD_IDENTITY_LOCK_*: why it can't be shown there now
     char GetWorldIdentityChangeLock(Player* player, uint8 world, uint8 worldIdentity); // ... and why it can't be picked now: in combat, in a battleground, or that
+    char GetWorldIdentityChangeLock(Player* player, uint8 world, uint8 worldIdentity, bool isInCombat); // ... with IsInWorldIdentityCombat asked once (a message's sixteen letters)
+    // MW-DEV chunk 18.32 (research 18 R4.6, D747, D748): the override
+    uint8 GetWorldOwnIdentity(uint8 world) const; // The world's own identity (Warcraft in Azeroth and off the worlds, EverQuest in Norrath, Ragnarok in Midgard, City of Heroes in Primal Earth)
+    uint8 GetShownWorldIdentity(Player const* player) const; // The identity shown now (the combat flip and lock B included), as the last look refresh made it: any thread of the player's map, no create, no query; Warcraft with no state.  18.32b, 66g and 29-L4 read this, never the tables
+    uint8 GetShownWorldIdentityWorld(Player const* player) const; // ... and the world it was shown for (ROWOW_WORLD_NONE with no state)
+    uint8 ComputeShownWorldIdentity(Player* player); // The identity to show now, worked out (the player's own thread: RefreshWorldIdentityLook)
+    bool IsWorldIdentityFighting(Player* player); // In Warcraft's combat, or in the RO form attacking a living victim (the RO fight test of UpdateDruidForm)
+    bool IsInWorldIdentityCombat(Player* player); // Lock F's combat: fighting, or an RO hit taken or dealt in the last ROWOW_WORLD_IDENTITY_FIGHT_WINDOW_IN_MS
+    bool IsWorldIdentityCombatLookShown(Player* player); // Mode 1's flip: in that combat, or out of it for less than the window (the hold)
+    void NoteWorldIdentityROFight(Unit* unit); // OnDamage: an RO hit by or on the unit; its player (itself, or a homunculus's or mercenary's master) noted as in an RO fight
+    void LogWorldIdentityLook(Player* player, uint8 world, uint8 worldIdentity, bool isCombatLook); // Mode 1 only: the "world identity:" INFO line, on change
     char const* GetWorldIdentityLockText(char lock) const;
     bool IsWorldIdentityHeldBack(Player const* player) const; // In a battleground or arena: the Warcraft identity is shown whatever was picked
     bool HasByHandLook(Player const* player) const; // A transform no identity put on (a guise spell, a polymorph): it shows over the identity's look
     void OnEverQuestIdentityLookHidden(Player* player); // The identity's EverQuest look was put on: mod-everquest's faction reactions made right again
     void RefreshEverQuestIdentityLookDisplay(Player* player); // The EverQuest look's display taken back from whatever set another under it (the core, at every arrival)
     void EndEverQuestMentorshipForROWorld(Player* player); // mod-everquest's mentorship ended before a trip into the RO world
-    uint8 GetWorldIdentity(Player* player, uint8 world); // The identity shown in the world: the one picked while it may be shown, else the world's own
+    uint8 GetWorldIdentity(Player* player, uint8 world); // The pick as the client is told it: the one picked while it may be shown, else the world's own (never the combat flip: GetShownWorldIdentity)
     bool SetWorldIdentity(Player* player, uint8 world, uint8 worldIdentity, std::string& errorOut); // .identity
     uint8 GetWorldIdentityMode(Player* player); // MW-DEV chunk 18.32 (D748): ROWOW_WORLD_IDENTITY_MODE_*, the character's override mode
     bool SetWorldIdentityMode(Player* player, uint8 mode, std::string& errorOut); // .identity mode: refused out of range and in combat; written at once

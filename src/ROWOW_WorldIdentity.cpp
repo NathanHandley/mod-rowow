@@ -19,6 +19,7 @@
 #include "CommandScript.h"
 #include "Corpse.h"
 #include "DatabaseEnv.h"
+#include "GameTime.h"
 #include "Item.h"
 #include "Log.h"
 #include "Map.h"
@@ -78,18 +79,6 @@ namespace
     char const* const WorldNames[ROWOW_WORLD_COUNT] = { "Azeroth", "Norrath", "Midgard", "Primal Earth" };
     char const* const WorldIdentityNames[ROWOW_WORLD_IDENTITY_COUNT] = { "Warcraft", "EverQuest", "Ragnarok", "City of Heroes" };
 
-    // The world's own identity: what a character shows there until it picks another
-    uint8 GetWorldDefaultIdentity(uint8 world)
-    {
-        switch (world)
-        {
-            case ROWOW_WORLD_NORRATH: return ROWOW_WORLD_IDENTITY_EVERQUEST;
-            case ROWOW_WORLD_MIDGARD: return ROWOW_WORLD_IDENTITY_RAGNAROK;
-            case ROWOW_WORLD_PRIMAL_EARTH: return ROWOW_WORLD_IDENTITY_CITY_OF_HEROES;
-            default: return ROWOW_WORLD_IDENTITY_WARCRAFT;
-        }
-    }
-
     bool IsNameMatch(std::string const& text, char const* name)
     {
         // The whole name or its start, any case ("mid", "RAGNAROK")
@@ -99,6 +88,19 @@ namespace
             if (std::tolower(static_cast<unsigned char>(text[i])) != std::tolower(static_cast<unsigned char>(name[i])))
                 return false;
         return true;
+    }
+}
+
+uint8 ROWOWMod::GetWorldOwnIdentity(uint8 world) const
+{
+    // The world's own identity: what a character shows there until it picks another, and (MW-DEV chunk 18.32, D748) what it shows in combat in
+    // mode 1.  Stateless (was the file's GetWorldDefaultIdentity; a member since 18.32 for 18.32b's viewers)
+    switch (world)
+    {
+        case ROWOW_WORLD_NORRATH: return ROWOW_WORLD_IDENTITY_EVERQUEST;
+        case ROWOW_WORLD_MIDGARD: return ROWOW_WORLD_IDENTITY_RAGNAROK;
+        case ROWOW_WORLD_PRIMAL_EARTH: return ROWOW_WORLD_IDENTITY_CITY_OF_HEROES;
+        default: return ROWOW_WORLD_IDENTITY_WARCRAFT;
     }
 }
 
@@ -125,7 +127,7 @@ ROWOWWorldIdentityState* ROWOWMod::GetWorldIdentityState(Player* player)
         return state;
     state->IsLoaded = true;
     for (uint8 world = 0; world < ROWOW_WORLD_COUNT; world++)
-        state->Chosen[world] = GetWorldDefaultIdentity(world);
+        state->Chosen[world] = GetWorldOwnIdentity(world);
     if (QueryResult result = CharacterDatabase.Query("SELECT `world`, `identity` FROM `mod_rowow_world_identity` WHERE `guid` = {}", player->GetGUID().GetCounter()))
     {
         do
@@ -193,9 +195,17 @@ bool ROWOWMod::IsWorldIdentityHeldBack(Player const* player) const
 
 char ROWOWMod::GetWorldIdentityChangeLock(Player* player, uint8 world, uint8 worldIdentity)
 {
+    return GetWorldIdentityChangeLock(player, world, worldIdentity, IsInWorldIdentityCombat(player));
+}
+
+char ROWOWMod::GetWorldIdentityChangeLock(Player* player, uint8 world, uint8 worldIdentity, bool isInCombat)
+{
     // Why the identity can't be picked for the world now: what the client shows beside it, and what .identity refuses with.  No change in combat, none
-    // for the world of a battleground or arena while in it, and otherwise what keeps it from being shown at all
-    if (player->IsInCombat() == true)
+    // for the world of a battleground or arena while in it, and otherwise what keeps it from being shown at all.
+    // MW-DEV chunk 18.32 (1832-PLAN Q1, 1832-DESIGN-CHECK M1): combat is IsInWorldIdentityCombat, so an RO fight counts too (it never puts the
+    // character in Warcraft's combat).  This is for every character in the RO form, whatever its mode: for the window after an RO hit, or while it
+    // attacks a living victim, every letter is F and a pick is refused.  isInCombat: asked once by the caller (SendWorldIdentityToClient's sixteen)
+    if (isInCombat == true)
         return ROWOW_WORLD_IDENTITY_LOCK_COMBAT;
     if (IsWorldIdentityHeldBack(player) == true && world == GetWorldOfMap(player->GetMapId()))
         return ROWOW_WORLD_IDENTITY_LOCK_BATTLEGROUND;
@@ -219,7 +229,9 @@ char const* ROWOWMod::GetWorldIdentityLockText(char lock) const
 
 uint8 ROWOWMod::GetWorldIdentity(Player* player, uint8 world)
 {
-    // The one picked while it may be shown, else the world's own, else Warcraft (a pick stays kept while it's locked, and shows again once it isn't)
+    // The one picked while it may be shown, else the world's own, else Warcraft (a pick stays kept while it's locked, and shows again once it isn't).
+    // MW-DEV chunk 18.32 (1832-PLAN Q2): this is the pick as the client is told it (ROWOWIDENT's shown digits), never the combat flip: the look
+    // shown now is ComputeShownWorldIdentity's
     if (world >= ROWOW_WORLD_COUNT)
         return ROWOW_WORLD_IDENTITY_WARCRAFT;
     if (IsWorldIdentityHeldBack(player) == true && world == GetWorldOfMap(player->GetMapId()))
@@ -227,7 +239,7 @@ uint8 ROWOWMod::GetWorldIdentity(Player* player, uint8 world)
     uint8 chosen = GetWorldIdentityState(player)->Chosen[world];
     if (GetWorldIdentityLock(player, world, chosen) == ROWOW_WORLD_IDENTITY_LOCK_NONE)
         return chosen;
-    uint8 defaultIdentity = GetWorldDefaultIdentity(world);
+    uint8 defaultIdentity = GetWorldOwnIdentity(world);
     if (GetWorldIdentityLock(player, world, defaultIdentity) == ROWOW_WORLD_IDENTITY_LOCK_NONE)
         return defaultIdentity;
     return ROWOW_WORLD_IDENTITY_WARCRAFT;
@@ -255,7 +267,7 @@ bool ROWOWMod::SetWorldIdentity(Player* player, uint8 world, uint8 worldIdentity
     {
         // Written at once, on its own: it is the character's whatever its next save does
         state->Chosen[world] = worldIdentity;
-        if (worldIdentity == GetWorldDefaultIdentity(world))
+        if (worldIdentity == GetWorldOwnIdentity(world))
             CharacterDatabase.Execute("DELETE FROM `mod_rowow_world_identity` WHERE `guid` = {} AND `world` = {}", player->GetGUID().GetCounter(), world);
         else
             CharacterDatabase.Execute("REPLACE INTO `mod_rowow_world_identity` (`guid`, `world`, `identity`) VALUES ({}, {}, {})", player->GetGUID().GetCounter(), world, worldIdentity);
@@ -286,7 +298,7 @@ bool ROWOWMod::SetWorldIdentityMode(Player* player, uint8 mode, std::string& err
         errorOut = "Use .identity mode <always/combat>.";
         return false;
     }
-    if (player->IsInCombat() == true)
+    if (IsInWorldIdentityCombat(player) == true)
     {
         errorOut = GetWorldIdentityLockText(ROWOW_WORLD_IDENTITY_LOCK_COMBAT);
         return false;
@@ -295,14 +307,135 @@ bool ROWOWMod::SetWorldIdentityMode(Player* player, uint8 mode, std::string& err
     if (state->Mode != mode)
     {
         state->Mode = mode;
+        // The flip's memory is mode 1's alone (UpdateWorldIdentity skips it in mode 0): started afresh, so nothing stale from before is held
+        // (1832-DESIGN-CHECK N1).  The INFO line too: a new mode 1 logs its first look again
+        state->LastFightMS = 0;
+        state->WasCombatLookShown = false;
+        state->HasLoggedLook = false;
         if (mode == ROWOW_WORLD_IDENTITY_MODE_ALWAYS)
             CharacterDatabase.Execute("DELETE FROM `mod_rowow_world_identity_mode` WHERE `guid` = {}", player->GetGUID().GetCounter());
         else
-            CharacterDatabase.Execute("REPLACE INTO `mod_rowow_world_identity_mode` (`guid`, `mode`) VALUES ({}, {})", player->GetGUID().GetCounter(), mode);
+            CharacterDatabase.Execute("REPLACE INTO `mod_rowow_world_identity_mode` (`guid`, `mode`) VALUES ({}, {})", player->GetGUID().GetCounter(), uint32(mode));
     }
     RefreshWorldIdentityLook(player);
     SendWorldIdentityToClient(player, true);
     return true;
+}
+
+bool ROWOWMod::IsWorldIdentityFighting(Player* player)
+{
+    // MW-DEV chunk 18.32 (1832-PLAN Q1, W8): fighting right now.  Warcraft's combat (the CoH form's fights are in it: the CoH lane's G3), or in the RO
+    // form attacking a victim, the RO fight test of UpdateDruidForm (an RO fight doesn't put the character in Warcraft's combat).  The victim must
+    // be alive (1832-DESIGN-CHECK S3): the core's death handling stops every attacker of the dead (Unit::setDeathState, CombatStop,
+    // RemoveAllAttackers), and this keeps a victim that lingers from counting
+    if (player->IsInCombat() == true)
+        return true;
+    if (IsInROForm(player) == false)
+        return false;
+    Unit const* victim = player->GetVictim();
+    return victim != nullptr && victim->IsAlive() == true;
+}
+
+bool ROWOWMod::IsInWorldIdentityCombat(Player* player)
+{
+    // MW-DEV chunk 18.32 (1832-PLAN Q1, W8): lock F's combat, for every character whatever its mode (1832-DESIGN-CHECK M1).  Fighting, or an RO hit
+    // taken or dealt (by the character or its homunculus or mercenary) less than ROWOW_WORLD_IDENTITY_FIGHT_WINDOW_IN_MS ago (NoteWorldIdentityROFight)
+    if (IsWorldIdentityFighting(player) == true)
+        return true;
+    ROWOWWorldIdentityState const* state = player->CustomData.Get<ROWOWWorldIdentityState>("ROWOWWorldIdentity");
+    if (state == nullptr || state->LastROHitMS == 0)
+        return false;
+    return uint64(GameTime::GetGameTimeMS().count()) < state->LastROHitMS + ROWOW_WORLD_IDENTITY_FIGHT_WINDOW_IN_MS;
+}
+
+bool ROWOWMod::IsWorldIdentityCombatLookShown(Player* player)
+{
+    // MW-DEV chunk 18.32 (D748, 1832-DESIGN-CHECK S1): mode 1's look of combat.  In lock F's combat, or less than ROWOW_WORLD_IDENTITY_FIGHT_WINDOW_IN_MS
+    // since the character was last fighting (LastFightMS, which UpdateWorldIdentity keeps in mode 1): the hold, so a slow fighter or Warcraft's
+    // combat dropping and coming back doesn't flap the look.  After an RO hit alone the look of combat ends with F's window, one window after the hit
+    if (IsInWorldIdentityCombat(player) == true)
+        return true;
+    ROWOWWorldIdentityState const* state = player->CustomData.Get<ROWOWWorldIdentityState>("ROWOWWorldIdentity");
+    if (state == nullptr || state->LastFightMS == 0)
+        return false;
+    return uint64(GameTime::GetGameTimeMS().count()) < state->LastFightMS + ROWOW_WORLD_IDENTITY_FIGHT_WINDOW_IN_MS;
+}
+
+void ROWOWMod::NoteWorldIdentityROFight(Unit* unit)
+{
+    // MW-DEV chunk 18.32 (1832-PLAN W9, R1; 1832-DESIGN-CHECK S2): an RO hit by or on the unit (OnDamage, the map's thread).  Its player: itself, or the
+    // master of a homunculus or mercenary (the module's own follower lookup), while on the unit's map, so only this map's thread is touched.  An RO
+    // pet is passive and immune to all (PetSpawn), so it never hits nor is hit.  Most hits are creature on creature: the player and follower tests
+    // come before any CustomData lookup.  Memory only: CustomData.Get (no create, no query)
+    if (unit == nullptr)
+        return;
+    Player* player = nullptr;
+    if (unit->IsPlayer() == true)
+        player = unit->ToPlayer();
+    else if (IsROFollower(unit) == true)
+        player = GetFollowerMaster(unit);
+    if (player == nullptr || player->GetMap() != unit->GetMap() || IsInROForm(player) == false)
+        return;
+    if (ROWOWWorldIdentityState* state = player->CustomData.Get<ROWOWWorldIdentityState>("ROWOWWorldIdentity"))
+        state->LastROHitMS = uint64(GameTime::GetGameTimeMS().count());
+}
+
+uint8 ROWOWMod::ComputeShownWorldIdentity(Player* player)
+{
+    // MW-DEV chunk 18.32 (D747, D748, 1832-PLAN W7): the identity to show now, the player's own thread.  Off the worlds: Warcraft (no look).  In a
+    // battleground or arena: Warcraft (lock B wins over the flip).  Mode 1 in combat (with its hold): the world's own while it may be shown, else
+    // Warcraft (as GetWorldIdentity falls back); the pick is kept and shows again after.  Otherwise the pick (GetWorldIdentity)
+    uint8 world = GetWorldOfMap(player->GetMapId());
+    if (world >= ROWOW_WORLD_COUNT)
+        return ROWOW_WORLD_IDENTITY_WARCRAFT;
+    if (IsWorldIdentityHeldBack(player) == true)
+        return ROWOW_WORLD_IDENTITY_WARCRAFT;
+    if (GetWorldIdentityState(player)->Mode == ROWOW_WORLD_IDENTITY_MODE_OUT_OF_COMBAT && IsWorldIdentityCombatLookShown(player) == true)
+    {
+        uint8 ownIdentity = GetWorldOwnIdentity(world);
+        return GetWorldIdentityLock(player, world, ownIdentity) == ROWOW_WORLD_IDENTITY_LOCK_NONE ? ownIdentity : ROWOW_WORLD_IDENTITY_WARCRAFT;
+    }
+    return GetWorldIdentity(player, world);
+}
+
+uint8 ROWOWMod::GetShownWorldIdentity(Player const* player) const
+{
+    // MW-DEV chunk 18.32 (1832-DESIGN-CHECK S0): the published answer, what the last look refresh showed (RefreshWorldIdentityLook keeps it).  Any
+    // thread that may read the player (its map's): it never creates the state, never queries, never runs a lock test
+    ROWOWWorldIdentityState const* state = player != nullptr ? player->CustomData.Get<ROWOWWorldIdentityState>("ROWOWWorldIdentity") : nullptr;
+    return state != nullptr ? state->ShownIdentity : uint8(ROWOW_WORLD_IDENTITY_WARCRAFT);
+}
+
+uint8 ROWOWMod::GetShownWorldIdentityWorld(Player const* player) const
+{
+    ROWOWWorldIdentityState const* state = player != nullptr ? player->CustomData.Get<ROWOWWorldIdentityState>("ROWOWWorldIdentity") : nullptr;
+    return state != nullptr ? state->ShownWorld : uint8(ROWOW_WORLD_NONE);
+}
+
+void ROWOWMod::LogWorldIdentityLook(Player* player, uint8 world, uint8 worldIdentity, bool isCombatLook)
+{
+    // MW-DEV chunk 18.32 (1832-PLAN W12; 1832-DESIGN-CHECK S9, N2): mode 1 only, so a character with no mode row (every Live character before the
+    // client's 18.32c) writes nothing new.  One line when the facts change: the proof's evidence for displays an aura doesn't show (the hero, the
+    // race body).  Not an error kind
+    ROWOWWorldIdentityState* state = GetWorldIdentityState(player);
+    if (state->Mode != ROWOW_WORLD_IDENTITY_MODE_OUT_OF_COMBAT)
+        return;
+    ROWOWWorldIdentityState::LoggedLookFacts facts;
+    facts.World = world;
+    facts.Shown = worldIdentity;
+    facts.Pick = world < ROWOW_WORLD_COUNT ? state->Chosen[world] : uint8(ROWOW_WORLD_IDENTITY_WARCRAFT);
+    facts.IsCombatLook = isCombatLook;
+    facts.DisplayID = player->GetDisplayId();
+    facts.NativeDisplayID = player->GetNativeDisplayId();
+    facts.TransformSpellID = player->getTransForm();
+    if (state->HasLoggedLook == true && state->LoggedLook == facts)
+        return;
+    state->HasLoggedLook = true;
+    state->LoggedLook = facts;
+    LOG_INFO("module.ROWOW", "world identity: {} ({}) shows {} in {} (pick {}, mode {}, combat {}, display {}, native {}, transform {})", player->GetName(),
+        player->GetGUID().GetCounter(), WorldIdentityNames[facts.Shown < ROWOW_WORLD_IDENTITY_COUNT ? facts.Shown : 0],
+        world < ROWOW_WORLD_COUNT ? WorldNames[world] : "no world", WorldIdentityNames[facts.Pick < ROWOW_WORLD_IDENTITY_COUNT ? facts.Pick : 0],
+        uint32(state->Mode), isCombatLook == true ? "y" : "n", facts.DisplayID, facts.NativeDisplayID, facts.TransformSpellID);
 }
 
 uint32 ROWOWMod::GetWorldIdentityRagnarokLookSpellID(Player* player)
@@ -548,7 +681,12 @@ void ROWOWMod::RefreshWorldIdentityLook(Player* player, bool isArriving /*= fals
         return;
     bool isInForm = identity->IsInForm;
     uint8 world = GetWorldOfMap(player->GetMapId());
-    uint8 worldIdentity = GetWorldIdentity(player, world);
+    // MW-DEV chunk 18.32 (D748, 1832-PLAN W11): the identity shown now, the combat flip included (was the pick, GetWorldIdentity), kept for the
+    // published reader (GetShownWorldIdentity, 1832-DESIGN-CHECK S0)
+    uint8 worldIdentity = ComputeShownWorldIdentity(player);
+    ROWOWWorldIdentityState* shownState = GetWorldIdentityState(player);
+    shownState->ShownWorld = world;
+    shownState->ShownIdentity = worldIdentity;
 
     // On an RO map out of the form (an identity reset is leaving it) there is no Ragnarok look to show
     uint32 wantedIllusionSpellID = 0;
@@ -653,6 +791,10 @@ void ROWOWMod::RefreshWorldIdentityLook(Player* player, bool isArriving /*= fals
         isPecoShown = illusionIter != IllusionsBySpellID.end() && illusionIter->second.IsRiding == true;
     }
     RefreshWorldIdentityMount(player, isPecoShown);
+
+    // MW-DEV chunk 18.32 (1832-PLAN W12): the "world identity:" INFO line, mode 1 only and on change
+    if (state->Mode == ROWOW_WORLD_IDENTITY_MODE_OUT_OF_COMBAT)
+        LogWorldIdentityLook(player, world, worldIdentity, IsWorldIdentityCombatLookShown(player));
 }
 
 Aura* ROWOWMod::AddWorldIdentityAura(Player* player, uint32 spellID)
@@ -708,6 +850,20 @@ void ROWOWMod::UpdateWorldIdentity(Player* player, uint32 diffInMS)
         state->HasByHandLook = false;
         state->CheckTimer = ROWOW_WORLD_IDENTITY_CHECK_TIME_IN_MS;
     }
+    // MW-DEV chunk 18.32 (D748, 1832-PLAN W13; 1832-DESIGN-CHECK S1): mode 1's combat flip, for every kind of fight (Warcraft's, the RO form's, the CoH
+    // form's).  Fighting keeps the hold's time; the look of combat coming or going makes the check due in this same update.  Mode 0 never flips, so
+    // nothing is asked (the core's combat hooks, ROWOW_WorldIdentityCombatScript, only make the check due early; this compare decides)
+    if (state->Mode == ROWOW_WORLD_IDENTITY_MODE_OUT_OF_COMBAT)
+    {
+        if (IsWorldIdentityFighting(player) == true)
+            state->LastFightMS = uint64(GameTime::GetGameTimeMS().count());
+        bool isCombatLookShown = IsWorldIdentityCombatLookShown(player);
+        if (isCombatLookShown != state->WasCombatLookShown)
+        {
+            state->WasCombatLookShown = isCombatLookShown;
+            state->CheckTimer = ROWOW_WORLD_IDENTITY_CHECK_TIME_IN_MS;
+        }
+    }
     if (state->CheckTimer < ROWOW_WORLD_IDENTITY_CHECK_TIME_IN_MS)
         return;
     state->CheckTimer = 0;
@@ -735,11 +891,12 @@ void ROWOWMod::SendWorldIdentityToClient(Player* player, bool isForced)
     uint8 worldIdentityCount = HasCityOfHeroes() == true ? ROWOW_WORLD_IDENTITY_COUNT : ROWOW_WORLD_IDENTITY_COUNT_WITHOUT_COH;
     std::string shown;
     std::string locks;
+    bool isInCombat = IsInWorldIdentityCombat(player); // MW-DEV chunk 18.32: asked once for every letter (1832-DESIGN-CHECK N6)
     for (uint8 world = 0; world < worldCount; world++)
     {
         shown += char('0' + GetWorldIdentity(player, world));
         for (uint8 worldIdentity = 0; worldIdentity < worldIdentityCount; worldIdentity++)
-            locks += GetWorldIdentityChangeLock(player, world, worldIdentity);
+            locks += GetWorldIdentityChangeLock(player, world, worldIdentity, isInCombat);
     }
     uint8 worldOfMap = GetWorldOfMap(player->GetMapId());
     if (worldOfMap >= worldCount)
@@ -841,6 +998,35 @@ public:
             info.PrimaryClass = jobName;
             info.IsSecondaryClassTheClass = true;
         }
+    }
+};
+
+// MW-DEV chunk 18.32 (research 18 R4.6, 1832-PLAN W16, Q9): Warcraft's combat starting or ending makes mode 1's look check due at the end of the
+// character's update (UpdateWorldIdentity), which decides.  The owner's map thread (CombatManager).  Memory only: CustomData.Get (no create, no
+// query), no aura put on or taken off here, and nothing at all for a character in mode 0
+class ROWOW_WorldIdentityCombatScript : public PlayerScript
+{
+public:
+    ROWOW_WorldIdentityCombatScript() : PlayerScript("ROWOW_WorldIdentityCombatScript", { PLAYERHOOK_ON_PLAYER_ENTER_COMBAT, PLAYERHOOK_ON_PLAYER_LEAVE_COMBAT }) {}
+
+    void OnPlayerEnterCombat(Player* player, Unit* /*enemy*/) override
+    {
+        MakeCheckDue(player);
+    }
+
+    void OnPlayerLeaveCombat(Player* player) override
+    {
+        MakeCheckDue(player);
+    }
+
+private:
+    static void MakeCheckDue(Player* player)
+    {
+        if (ROWOW->IsEnabled == false || player == nullptr)
+            return;
+        ROWOWWorldIdentityState* state = player->CustomData.Get<ROWOWWorldIdentityState>("ROWOWWorldIdentity");
+        if (state != nullptr && state->Mode == ROWOW_WORLD_IDENTITY_MODE_OUT_OF_COMBAT)
+            state->CheckTimer = ROWOW_WORLD_IDENTITY_CHECK_TIME_IN_MS;
     }
 };
 
@@ -980,4 +1166,5 @@ void AddROWOWWorldIdentityScripts()
     new ROWOW_WorldIdentityCommandScript();
     new ROWOW_WorldIdentityWorldObjectScript();
     new ROWOW_WorldIdentityPlayerScript();
+    new ROWOW_WorldIdentityCombatScript(); // MW-DEV chunk 18.32
 }

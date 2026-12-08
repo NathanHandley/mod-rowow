@@ -1002,6 +1002,11 @@ public:
             ROWOW->StatusDamaged(attacker, victim, damage);
             if (damage > 0)
                 ROWOW->UnitSkillCastCancel(victim, 2);
+            // MW-DEV chunk 18.32 (1832-PLAN R1, Q1): an RO hit is an RO fight for both sides' players (the identity override's combat: lock F, and
+            // mode 1's flip), which Warcraft's combat never sees.  Not passive damage (status_zap): a poison's tick, and an HP cost the character
+            // pays itself, are no fight.  Memory only, this map's thread
+            ROWOW->NoteWorldIdentityROFight(attacker);
+            ROWOW->NoteWorldIdentityROFight(victim);
         }
         if (victim->IsCreature() == true)
             ROWOW->MobLogDamage(victim->ToCreature(), attacker, damage);
