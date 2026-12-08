@@ -932,30 +932,29 @@ void ROWOWMod::KickRefusedLogin(Player* player) const
     player->GetSession()->KickPlayer("ROWOW: an identity the carried-set cut could not mark");
 }
 
-void ROWOWMod::AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCut, bool isCharacterDeleted,
-    CharacterDatabaseTransaction trans) const
+void ROWOWMod::AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCut, CharacterDatabaseTransaction trans) const
 {
-    // MW-DEV chunk W3b (review M1).  A cut identity's set is its pending rows; adoption leaves an invalid one there for good (an item in another place
-    // since: an EverQuest class's first import, a mail), so a reset must not take that item from where it is.  An unmarked identity's set is its put
-    // away rows (W3a's uncut branch), which may name an item in a bag too (the cut's Q5 and Q8): the same test.  An item is deleted only when it is
-    // the character's and no other place holds it: GetPlaceCountSql over every place table but the set's own (fix batch N5: the put away table's key
-    // is item_guid, so no other identity's row can name the item: excepting the whole table excepts only this identity's rows).  The kept ones lose
-    // their set row (logged by item guid, for a GM), with one exception:
-    // THE EVERQUEST PROFILE RULE (fix batch S3; one rule for the cut, the reset and the adoption).  A pre-rewrite EverQuest profile row does not hold
+    // MW-DEV chunk W3b (review M1).  A character delete's purge of an identity's set.  A cut identity's set is its pending rows; adoption leaves an
+    // invalid one there for good (an item in another place since: an EverQuest class's first import, a mail), so the purge must not take that item from
+    // where it is.  An unmarked identity's set is its put away rows (W3a's uncut branch), which may name an item in a bag too (the cut's Q5 and Q8): the
+    // same test.  An item is deleted only when it is the character's and no other place holds it: GetPlaceCountSql over every place table but the
+    // set's own (fix batch N5: the put away table's key is item_guid, so no other identity's row can name the item: excepting the whole table excepts
+    // only this identity's rows).  The kept ones lose their set row (logged by item guid, for a GM).
+    // THE EVERQUEST PROFILE RULE (fix batch S3; one rule for the cut, the delete and the adoption).  A pre-rewrite EverQuest profile row does not hold
     // the item it names (W3a: mod-everquest reads it on this branch only, and the core's import checks each item itself):
     //  - the cut moves such an item like any other (the overlap is logged and counted: .ro carried check pending.eq_profile_overlap);
-    //  - a purge never deletes it (GetPlaceCountSql counts the table), and a RESET of a cut identity keeps its pending row too, so it is never in no
-    //    place: the reused identity's adoption takes it.  A character delete or an uncut identity's purge drops the row and logs the kept item as an
-    //    ERROR (a Game Master may recover it by its guid);
-    //  - W3B-PHASE-B(G17, 4.2 step 1): adoption's validity test excepts the profile table as the cut does (GetPlaceCountSql(..., { PENDING_TABLE,
-    //    EVERQUEST_PROFILE_TABLE })), so such an item IS adopted, with one log line naming the overlap
+    //  - a purge never deletes it (GetPlaceCountSql counts the table); its row goes and the kept item is logged as an ERROR (a Game Master may recover
+    //    it by its guid);
+    //  - MW-DEV chunk W3b phase B: adoption's validity test excepts the profile table as the cut does (ReadAdoptableSet: GetPlaceCountSql(...,
+    //    { PENDING_TABLE, EVERQUEST_PROFILE_TABLE })), so such an item IS adopted, with one log line naming the overlap.
+    // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.2): .ro identity reset no longer purges anything (it keeps the bags and items), so the reset's
+    // half of this (a pending row kept with a profile-only item) is gone
     ROWOWCarriedCutContext const context = ReadCarriedCutContext();
     char const* const setTable = isCut == true ? PENDING_TABLE : STOWED_TABLE;
     if (context.Has(setTable) == false)
         return;
     char const* const setItemColumn = isCut == true ? "item" : "item_guid";
     char const* const setIdentityColumn = isCut == true ? "identity" : "guid";
-    bool const isProfileRowKept = isCut == true && isCharacterDeleted == false;
     auto placeCountSql = [&context, setTable](std::string const& itemExpression)
     {
         return "(" + context.GetPlaceCountSql(itemExpression, { setTable }) + ")";
@@ -979,9 +978,6 @@ void ROWOWMod::AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, Object
             else if (ownerGUID != characterGUID)
                 LOG_INFO("module.ROWOW", "Carried-set purge of identity {} (character {}): item {} is kept (character {}'s): only its {} row goes", identityID,
                     characterGUID, itemID, ownerGUID, setTable);
-            else if (placeCount != 0 && placeCount == profileRows && isProfileRowKept == true)
-                LOG_INFO("module.ROWOW", "Carried-set purge of identity {} (character {}): item {} is kept WITH its pending row (only an EverQuest profile row names "
-                    "it besides: the reused identity's adoption takes it)", identityID, characterGUID, itemID);
             else if (placeCount != 0 && placeCount == profileRows)
                 LOG_ERROR("module.ROWOW", "Carried-set purge of identity {} (character {}): item {} is kept, but only an EverQuest profile row names it besides, and "
                     "its {} row goes: a Game Master may give it back by its guid", identityID, characterGUID, itemID, setTable);
@@ -992,17 +988,7 @@ void ROWOWMod::AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, Object
     }
     trans->Append("DELETE `instance` FROM `item_instance` `instance` JOIN `{}` `setrow` ON `setrow`.`{}` = `instance`.`guid` WHERE `setrow`.`{}` = {} AND "
         "`instance`.`owner_guid` = {} AND {} = 0", setTable, setItemColumn, setIdentityColumn, identityID, characterGUID, placeCountSql("`instance`.`guid`"));
-    if (isProfileRowKept == false)
-    {
-        trans->Append("DELETE FROM `{}` WHERE `{}` = {}", setTable, setIdentityColumn, identityID);
-        return;
-    }
-    // A reset of a cut identity: every pending row goes but one whose item is still there (the delete above kept it), the character's, and named besides
-    // only by an EverQuest profile row (the rule above)
-    std::string const itemSql = "`mod_rowow_identity_carried_pending`.`item`";
-    trans->Append("DELETE FROM `mod_rowow_identity_carried_pending` WHERE `identity` = {} AND NOT (EXISTS (SELECT 1 FROM `item_instance` `pi` WHERE `pi`.`guid` = {} "
-        "AND `pi`.`owner_guid` = {}) AND ({}) = 0 AND {} > 0)", identityID, itemSql, characterGUID, context.GetPlaceCountSql(itemSql, { PENDING_TABLE,
-        EVERQUEST_PROFILE_TABLE }), context.GetProfileCountSql(itemSql));
+    trans->Append("DELETE FROM `{}` WHERE `{}` = {}", setTable, setIdentityColumn, identityID);
 }
 
 bool ROWOWMod::HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText)

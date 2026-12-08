@@ -1668,7 +1668,7 @@ void ROWOWMod::LoadIdentityLook(Player* player, ROWOWIdentity& identity)
 void ROWOWMod::RecordJobHistory(Player* /*player*/, ROWOWIdentity& identity, uint16 jobID)
 {
     // Kept for the character, whichever slot reached the job, and never taken back (a reset slot's jobs stay).  Written at once, on its own: the
-    // identity's save may be long after, and an identity reset has no save of the old one's
+    // identity's save may be long after, and an identity reset writes no row of the new one until it is made
     for (uint16 historyJobID : GetJobHistoryJobIDs(jobID))
         if (identity.JobHistoryJobIDs.insert(historyJobID).second == true)
             CharacterDatabase.Execute("INSERT IGNORE INTO `mod_rowow_identity_job_history` (`guid`, `job`) VALUES ({}, {})", identity.CharacterGUID, historyJobID);
@@ -2049,7 +2049,7 @@ void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDa
     // them go below (a character delete: not a slot "write")
     std::vector<ObjectGuid::LowType> identityIDs = GetCharacterIdentityIDs(guid, true);
     for (ObjectGuid::LowType identityID : identityIDs)
-        DeleteIdentityRows(identityID, guid, true, trans);
+        DeleteIdentityRows(identityID, guid, trans);
     trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_placement` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_slot` WHERE `guid` = {}", guid);
@@ -2058,40 +2058,49 @@ void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDa
     DeleteWorldIdentityRows(guid, trans);
 }
 
-void ROWOWMod::DeleteIdentityRows(ObjectGuid::LowType guid, ObjectGuid::LowType characterGUID, bool isCharacterDeleted, CharacterDatabaseTransaction trans)
+void ROWOWMod::DeleteIdentityRows(ObjectGuid::LowType guid, ObjectGuid::LowType characterGUID, CharacterDatabaseTransaction trans)
 {
-    // What makes the identity, in tables of the character (its pet's row is the egg's: see OnPlayerDeleteFromDB).  The put away carried set's items
-    // go with their rows: a deleted character's are gone already (owned by it), and a reset's are the identity's (the character's own are back on it)
+    // A character delete: what makes the identity, in tables of the character (its pet's row is the egg's: see OnPlayerDeleteFromDB).  The put away
+    // carried set's items go with their rows (a deleted character's are gone already: owned by it).
     // MW-DEV chunk W3a (research 19 section 3.5, X3): a cut identity's put away rows are a record that may name items traded, mailed or given back to
     // the character since, so they never delete an item.  Its set is its pending rows: their items go by the rows' own item guids, only those still
-    // the character's.  A reset (the ID is used again) keeps the record rows and the marker, so the new identity is cut too and never swaps; a deleted
-    // character's go with it, so a later identity given the ID never meets them.  Markers are written at a start and (W3b, plan 5.2) with a new
-    // identity's saves, and deleted only here.  A new identity's marker may still be queued at this append (the query then says not cut): such an
-    // identity has no put away or pending rows yet, so either branch deletes nothing of a set.
+    // the character's.  A deleted character's record rows and marker go with it, so a later identity given the ID never meets them.  Markers are
+    // written at a start and (W3b, plan 5.2) with a new identity's saves, and deleted only here.  A new identity's marker may still be queued at this
+    // append (the query then says not cut): such an identity has no put away or pending rows yet, so either branch deletes nothing of a set.
     // MW-DEV chunk W3b (review M1): either branch deletes an item only when it is the character's AND in no other place (an item the set's row names
     // that lives somewhere else since, a mail, an EverQuest class inventory, a bag, keeps its item_instance row; its row here goes, logged):
-    // AppendCarriedSetItemsPurge
+    // AppendCarriedSetItemsPurge.  MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.2): the reset no longer comes here (it deletes the progress rows
+    // only: DeleteIdentityProgressRows), so this is the character delete's alone
     bool const isCut = IsIdentityCarriedSetCut(guid);
-    AppendCarriedSetItemsPurge(guid, characterGUID, isCut, isCharacterDeleted, trans);
-    if (isCut == true && isCharacterDeleted == true)
+    AppendCarriedSetItemsPurge(guid, characterGUID, isCut, trans);
+    if (isCut == true)
     {
         trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", guid); // Rows only: never their items (above)
         trans->Append("DELETE FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", guid);
     }
+    DeleteIdentityProgressRows(guid, trans);
+    trans->Append("DELETE FROM `mod_rowow_identity_equipment` WHERE `guid` = {}", guid);
+    trans->Append("DELETE FROM `mod_rowow_identity_cart` WHERE `guid` = {}", guid);
+    ClearIdentityFamily(guid, trans); // Its partner, child and parents (mod_rowow_identity_family), and their links to it (ROWOW_Family.cpp)
+}
+
+void ROWOWMod::DeleteIdentityProgressRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans)
+{
+    // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.1 and 15.2): the identity's progress, which .ro identity reset takes away: its row (job, levels, exp,
+    // stats, points, positions, fame, options), hotbar, skills, NPC and quest state, statuses, warp memos, return tether, homunculus and mercenary.
+    // Anything that is an item or holds one stays: the bags (class inventory rows), the pending set, the put away record, the marker, the worn set and
+    // its legacy rows (mod_rowow_identity_equipment), the cart (mod_rowow_identity_cart), the pet (its egg), and the family (Nathan O-162, O-223..O-227)
     trans->Append("DELETE FROM `mod_rowow_identity` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_action` WHERE `guid` = {}", guid);
-    trans->Append("DELETE FROM `mod_rowow_identity_equipment` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_skill` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_variable` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_status` WHERE `guid` = {}", guid);
-    trans->Append("DELETE FROM `mod_rowow_identity_cart` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_memo` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_tether` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_quest` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_homunculus` WHERE `CharacterGUID` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_mercenary` WHERE `CharacterGUID` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_mercenary_owner` WHERE `CharacterGUID` = {}", guid);
-    ClearIdentityFamily(guid, trans); // Its partner, child and parents (mod_rowow_identity_family), and their links to it (ROWOW_Family.cpp)
 }
 
 void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, bool isInventorySaved)
@@ -2149,8 +2158,8 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
     // INSERT included), so the row never exists without it.  INSERT IGNORE: a reused ID keeps its own marker as it was; written again with each save of
     // the session (a failed transaction is no loss), and the cached marker state is told at once (else a database with no marker before this one would
     // keep every gate off until the next start).  state_found 0 (plan 5.2; fix batch N6: the identity's old carried_set stays in its own row).
-    // W3B-PHASE-B(G12, S9): the reset's transaction rewrites a kept marker to outcome 4, class_id 0, adopted_at 0 (its class rows were deleted), which
-    // this INSERT IGNORE does not do
+    // MW-DEV chunk W3b phase B (O-162): a reset keeps the marker as it is (class_id and adopted_at too: its class rows stay adopted), which this INSERT
+    // IGNORE keeps
     if (identity->IsCarriedSetCutMarkerPending == true && AreCarriedSetCutTablesReady() == true)
     {
         trans->Append("INSERT IGNORE INTO `mod_rowow_identity_carried_migration` (`identity`, `guid`, `state_found`, `outcome`, `migrated_at`) VALUES ({}, {}, {}, {}, {})",
@@ -2270,11 +2279,10 @@ void ROWOWMod::EnterROForm(Player* player)
     bool isNewIdentity = identity->Exists == false;
     if (isNewIdentity == true)
     {
-        InitNewIdentity(*identity);
-        identity->IsNewIdentityPending = true;
+        MakeNewIdentity(player, *identity); // MW-DEV chunk W3b phase B: InitNewIdentity, IsNewIdentityPending, a reset's kept things (O-162)
         RecordJobHistory(player, *identity, identity->JobID);
         SendSpriteJobsToClient(player);
-        ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made again (a reset): its record follows
+        ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again, after a reset): its record follows
     }
 
     // The world travel spell's way back on the form's action bars is World Return (identities from before it had the travel spell itself, and since R4
@@ -2514,7 +2522,11 @@ void ROWOWMod::CompleteROFormChange(Player* player)
 void ROWOWMod::InitNewIdentity(ROWOWIdentity& identity) const
 {
     // rAthena's new character: a level 1 Novice with no exp, zeny to start, and its save point at the start point.  Its HP and SP are full on its
-    // first arrival: past any maximum, which EnterROForm holds them under (0 HP would be a death)
+    // first arrival: past any maximum, which EnterROForm holds them under (0 HP would be a death).  MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.1):
+    // made again after a reset (its marker kept, no row: the test is read here, before this sets IsCarriedSetCut for every new identity) it keeps its
+    // cart: not cleared, not marked changed (its rows stay as they are)
+    bool const isRemadeByReset = identity.Exists == false && identity.IsCarriedSetCut == true;
+    identity.IsRemadeByReset = isRemadeByReset;
     identity.Exists = true;
     identity.JobID = ROWOW_JOB_NOVICE;
     identity.BaseLevel = 1;
@@ -2545,22 +2557,51 @@ void ROWOWMod::InitNewIdentity(ROWOWIdentity& identity) const
     identity.Variables.Clear();
     identity.SavedStatusChanges.clear();
     identity.AreStatusChangesChanged = true;
-    identity.CartItems.fill(ROWOWCartItem());
-    identity.CartNum = 0;
-    identity.CartWeight = 0;
-    identity.AreCartItemsChanged = true;
+    if (isRemadeByReset == false)
+    {
+        identity.CartItems.fill(ROWOWCartItem());
+        identity.CartNum = 0;
+        identity.CartWeight = 0;
+        identity.AreCartItemsChanged = true;
+    }
     identity.MemoPoints.fill(ROWOWMemoPoint());
     identity.AreMemoPointsChanged = true;
     identity.Quests.clear();
     identity.AreQuestsChanged = true;
     identity.Option = 0;
-    // MW-DEV chunk W3b (plan 5.2, D-W3a-11): made after the cut, it is cut from the start (no old carried rows of it exist: a reused ID's are a record, or
-    // were deleted by its reset), and its saves write its marker (SaveIdentity).  Only when the cut's tables are there (else no gate reads markers).
-    // RecordedCarriedSet is left as it is: NONE, or the reset identity's record (its saves write it back).  Never for an identity that was loaded made
+    // MW-DEV chunk W3b (plan 5.2, D-W3a-11): made after the cut, it is cut from the start (no old carried rows of it exist: a reused ID's are a record,
+    // and a reset's kept marker stays as it is: INSERT IGNORE), and its saves write its marker (SaveIdentity).  Only when the cut's tables are there
+    // (else no gate reads markers).  RecordedCarriedSet is left as it is: NONE, or the reset identity's record (its saves write it back).  Never for an
+    // identity that was loaded made
     if (AreCarriedSetCutTablesReady() == true)
     {
         identity.IsCarriedSetCut = true;
         identity.IsCarriedSetCutMarkerPending = true;
+    }
+}
+
+void ROWOWMod::MakeNewIdentity(Player* player, ROWOWIdentity& identity)
+{
+    // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.1, 15.2, 15.6 N-1/N-2; Nathan O-223..O-227): the one place an identity is made (EnterROForm's first
+    // arrival, .ro create), so a reset's kept things are handled the same at both
+    InitNewIdentity(identity);
+    identity.IsNewIdentityPending = true;
+    if (identity.IsRemadeByReset == true)
+    {
+        // The cart: copied by the reset in this session (the reset's commit is queued, unwaited: a read now could see the rows from before it), else read
+        // now (a relog since: the commit has run).  Only its weight is worked out for the copy
+        if (identity.IsCartKeptByReset == true)
+            StatusCalcCartWeight(player, identity);
+        else
+            LoadIdentityCart(player, identity);
+        identity.IsCartKeptByReset = false;
+        // The family stays (O-223): a child (a parent named) starts again as a Baby Novice, not a Novice
+        ROWOWFamily const family = GetFamily(identity.IdentityID);
+        if (family.FatherID != 0 || family.MotherID != 0)
+            identity.JobID = ROWOW_JOB_BABY;
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok identity {} is made again after its reset: a level 1 {}; its bags, items, worn set, cart ({} slots used) and family "
+            "are kept, and it gets no start items", player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID, identity.JobID == ROWOW_JOB_BABY ?
+            "Baby Novice (its family names a parent)" : "Novice", identity.CartNum);
     }
 }
 
@@ -2570,8 +2611,19 @@ void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity
     // 3.3 point 7, D666): no carried set is put on the character for it any more, so this no longer waits for one
     if (identity.IsNewIdentityPending == false || IsLoginRefused(player) == true) // (W3b fix batch S0)
         return;
+    // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.2, N-4): one made again after a reset keeps its gear: its kept set goes back on (what a Novice can't
+    // wear comes off at the form's next equipment check, PCCheckItem: to the bags, else by mail, O-227), and it gets no start items and no bags (the
+    // refill fills only empty bag places).  A repeated reset farms nothing
+    if (identity.IsRemadeByReset == true)
+    {
+        ActivateIdentityEquipment(player, identity);
+        identity.IsEquipmentChanged = true;
+        identity.IsNewIdentityPending = false;
+        identity.IsRemadeByReset = false;
+        return;
+    }
     GiveStartBags(player, identity);
-    // The new identity's own world equipment set, for what it starts wearing (an empty one: a reset destroyed the old)
+    // The new identity's own world equipment set, for what it starts wearing (an empty one)
     ActivateIdentityEquipment(player, identity);
     for (ROWOWStartItem const& startItem : StartItems)
     {
@@ -2771,8 +2823,7 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
         return false;
     if (player->IsInCombat() == true || player->IsAlive() == false || player->IsBeingTeleported() == true)
         return false;
-    InitNewIdentity(*identity);
-    identity->IsNewIdentityPending = true;
+    MakeNewIdentity(player, *identity); // MW-DEV chunk W3b phase B: InitNewIdentity, IsNewIdentityPending, a reset's kept things (O-162)
     ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again): its record follows
     if (isHairPicked == true)
     {

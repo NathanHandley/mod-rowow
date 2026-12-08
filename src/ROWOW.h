@@ -2355,6 +2355,13 @@ struct ROWOWIdentity : public DataMap::Base
     bool IsFormArrivalPending = false;
     bool IsFormDeparturePending = false;
     bool IsNewIdentityPending = false; // The first entry, whose start items are given once in the world
+    // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.1 and 15.2): made again after .ro identity reset (its marker kept, its row gone: IsCarriedSetCut
+    // with Exists false, read before InitNewIdentity marks every new identity cut).  Such an identity keeps its bags, items, worn set, cart and family,
+    // gets no start items and no start bags (MakeNewIdentity, GiveNewIdentityStartItems).  IsCartKeptByReset: the reset copied the cart into this
+    // object in the same session (the cart in memory IS the cart: nothing is read, its rows are not rewritten); after a relog it is false and the
+    // creation reads the kept cart rows (LoadIdentityCart)
+    bool IsRemadeByReset = false;
+    bool IsCartKeptByReset = false;
     // MW-DEV stage 10 chunk 10.11's fix batch (N4): the pet and the followers were put away for a far teleport (OnPlayerBeforeTeleport) on this map and
     // instance.  A teleport refused after that hook (its delayed re-entry refused by the core or another hook, a map's refusal) brings them back at the
     // next update on the same map (ROWOW_IdentityPlayerScript::OnPlayerUpdate); an arrival on a map forgets it (CompleteROFormChange)
@@ -2766,9 +2773,12 @@ public:
     // The player's identity, loaded on first use (a row of defaults until the identity exists): the one in the save slot picked
     ROWOWIdentity* GetIdentity(Player* player);
     void SaveIdentity(Player* player, CharacterDatabaseTransaction trans, bool isInventorySaved);
-    // One identity's (its ID: a slot's).  characterGUID: its character's, for the owner test of a cut identity's pending items (W3a); isCharacterDeleted:
-    // the character goes too, so a cut identity's record rows and its marker go with it
-    void DeleteIdentityRows(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCharacterDeleted, CharacterDatabaseTransaction trans);
+    // One identity's (its ID: a slot's), for a character delete: its progress, its set's purge, its record rows and marker, worn legacy rows, cart and
+    // family.  characterGUID: its character's, for the owner test of a cut identity's pending items (W3a)
+    void DeleteIdentityRows(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, CharacterDatabaseTransaction trans);
+    // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.2): the identity's progress rows only (.ro identity reset; the character delete calls it too).
+    // No item, bag, cart, worn set, pet, family or marker row
+    void DeleteIdentityProgressRows(ObjectGuid::LowType identityID, CharacterDatabaseTransaction trans);
     void DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans); // A deleted character's: every identity's (GetCharacterIdentityIDs with the cut markers), and the slots
 
     // MW-DEV chunk R2 (research 15e 6.4, D526; R2-PLAN C3): a character's Ragnarok identities.  GetCharacterIdentityIDs: the database's set, one blocking
@@ -2849,12 +2859,11 @@ public:
     // MW-DEV chunk W3b (fix batch S1): why this start did not cut (a rollover window: another process of the realm still has players), empty when it
     // ran.  Written by RunCarriedSetCut before any session; read by the refusal's log line
     std::string CarriedSetCutSkipReason;
-    // MW-DEV chunk W3b (review M1): DeleteIdentityRows' purge of the identity's set (a reset, a character delete): a cut identity's pending rows, an
-    // unmarked one's put away rows (W3a's two branches), each item deleted only when it is the character's and in no other place, the rest logged and
-    // kept; then the rows.  Into the caller's transaction (the reads that log run now, the deletes test again at the commit)
-    // Fix batch S3: an item only an EverQuest profile row names besides the set keeps its item AND (a reset of a cut identity) its pending row
-    void AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCut, bool isCharacterDeleted,
-        CharacterDatabaseTransaction trans) const;
+    // MW-DEV chunk W3b (review M1): DeleteIdentityRows' purge of the identity's set (a character delete only: since W3b phase B, O-162, the reset
+    // purges nothing): a cut identity's pending rows, an unmarked one's put away rows (W3a's two branches), each item deleted only when it is the
+    // character's and in no other place, the rest logged and kept; then the rows.  Into the caller's transaction (the reads that log run now, the
+    // deletes test again at the commit).  Fix batch S3: an item only an EverQuest profile row names besides the set keeps its item (its row goes, ERROR)
+    void AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCut, CharacterDatabaseTransaction trans) const;
     bool HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText); // .ro carried list <character name or guid> (read only)
     bool HandleCarriedCheckCommand(ChatHandler* handler); // .ro carried check: research 19 3.4's counts and the cut's invariants (read only)
 private:
@@ -2957,6 +2966,9 @@ public:
     // dead: death empties the power) would write 0 over the saved SP.  The player's map thread
     void SyncIdentitySP(Player* player, ROWOWIdentity& identity) const;
     void InitNewIdentity(ROWOWIdentity& identity) const; // A level 1 Novice (rAthena's new character), saving at the start point
+    // MW-DEV chunk W3b phase B (O-162): every identity made (the first arrival in Midgard, .ro create): InitNewIdentity, the start items' flag, and for one
+    // made again after a reset (IsRemadeByReset) its kept cart (read after a relog), and a Baby Novice when its family names a parent
+    void MakeNewIdentity(Player* player, ROWOWIdentity& identity);
     void GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity); // Its general bags, then its start items, worn where they go
     // MW-DEV chunk W3b (D666): a new identity's general bags, only into the empty bag places of its class inventory, never mailed (phase A: none)
     void GiveStartBags(Player* player, ROWOWIdentity& identity);

@@ -3600,45 +3600,49 @@ public:
 
     static bool HandleROIdentityResetCommand(ChatHandler* handler)
     {
-        // Deletes the identity and its carried set's items, so the next entry into the RO world makes a new one (at once, when in the RO world now)
+        // MW-DEV chunk W3b phase B (Nathan O-162: "identity reset shouldn't delete the player's bags or items, just reset progress"; O-223..O-227;
+        // PHASEB-PLAN 15): resets the identity's PROGRESS (its row: job, levels, exp, stats, points, positions, fame; its hotbar, skills, NPC and quest
+        // state, statuses, warp memos, return tether, homunculus and mercenary), so the next entry into the RO world makes a level 1 Novice (at once,
+        // when in the RO world now).  Anything that is an item or holds one stays: its class's bags and items (class inventory rows, untouched: no W2
+        // call), a set still waiting for adoption (pending rows), the put away record, the marker, the worn set (put away until the new one is made,
+        // then back on: what a Novice can't wear comes off to the bags, else by mail), its legacy worn rows, the cart, the pet (its egg), the zeny and
+        // the family.  The new identity gets no start items (O-226).  Its class stays linked and may stay seated (no "take its class out" refusal: D5
+        // is never needed, 15.3)
         if (ROWOW->IsEnabled == false) // MW-DEV W3a (review S1): with the module off no identity is loaded as the gates see it
             return false;
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || player->IsBeingTeleportedFar() == true)
             return false;
         bool wasInForm = ROWOW->IsInROForm(player);
-        // MW-DEV chunk W3b: an identity the cut has not marked keeps its old put away rows, which DeleteIdentityRows deletes with their items.  They are the
-        // identity's own set only in state 1 (0: none); in state 2 (or an unknown one) they would be the CHARACTER's own bags: never deleted (such a
-        // character is refused at login too: IsLoginRefused).  A cut identity's set is in the pending table, and its put away rows are a kept record.
-        // Asked before anything changes (the form is left below).
-        // W3B-PHASE-B(G12, S5, W2.2, W2.11 D5): a linked identity's reset is refused while its class's inventory is loaded ("Take its class out of your
-        // slots first."; with D5 destroyed in the transaction instead), else its class rows and their items are deleted in the reset's transaction
-        // (W2.7a AppendDeleteUnloadedClassInventoryRows, owner-checked, joined to item_instance), and (S9) its kept marker is rewritten to outcome 4,
-        // class_id 0, adopted_at 0 in the same transaction
+        // Asked before anything changes (the form is left below).  MW-DEV chunk W3b phase B (15.2, I-8): EVERY identity the cut has not marked is refused.
+        // The new identity is told from a new one by its kept marker (MakeNewIdentity: IsCarriedSetCut with no row), so an uncut one would come back as
+        // a new one (start items, an empty cart), and an uncut state 1 identity's own set is its put away rows, which a marked new identity would make a
+        // dead record.  Reachable only when the start's cut skipped the character (a rollover window) or with no cut tables at all
         ROWOWIdentity const* resetIdentity = ROWOW->GetIdentity(player);
-        if (resetIdentity->IsCarriedSetCut == false && resetIdentity->RecordedCarriedSet != ROWOW_CARRIED_SET_NONE &&
-            resetIdentity->RecordedCarriedSet != ROWOW_CARRIED_SET_WOW)
+        if (resetIdentity->Exists == false && resetIdentity->IsCarriedSetCut == false)
         {
-            handler->SendSysMessage("The identity's old put away bags may be the character's own and wait for a Game Master, so the identity was kept.");
+            handler->SendSysMessage("This identity is not made yet: there is nothing to reset.");
+            return false;
+        }
+        if (resetIdentity->IsCarriedSetCut == false)
+        {
+            handler->SendSysMessage("This identity waits for the next start's carried-set cut. Reset it after that.");
             return false;
         }
         // Out of the form, on an RO map too (put back on there, the new identity would take the form's values for the character's own), so the
         // character's own values are back on it
         ROWOW->GetIdentity(player)->IsLeavingForReset = true;
         ROWOW->LeaveROForm(player);
-        // One transaction saves the character as it is now, then deletes the identity's rows and its put away set's items.  It's queued (a save can't be
-        // committed directly), so the new identity isn't read from the database, where the old rows may still be: it starts as a new one does, with the
-        // account's variables as the old one had them
+        // One transaction saves the character as it is now, then deletes the identity's progress rows (DeleteIdentityProgressRows).  It's queued (a save
+        // can't be committed directly), so the new identity isn't read from the database, where the old rows may still be: it starts as a new one does,
+        // with the account's variables as the old one had them.  It writes no item, bag or class row, so it needs no row lock and no waited commit: a
+        // failed commit leaves the old progress rows, which the new identity's first save writes over
         // Only the save slot in use is reset: the new identity keeps its slot, and what the slots share (the zeny, the head, the job history, which
         // keeps the reset one's jobs, and the job sprite picked)
         ROWOWIdentity* oldIdentity = ROWOW->GetIdentity(player);
-        // Its worn equipment goes with it, in the same save: the slot's set key outlives the reset (slot 1's is the character's GUID), so the new
-        // identity would put the old set on
-        player->DestroyWorldEquipmentSet(ROWOW_MAP_WORLD, oldIdentity->IdentityID);
-        oldIdentity->ItemGUIDsByEquipPosition.clear();
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
         player->SaveToDB(trans, false, false);
-        ROWOW->DeleteIdentityRows(oldIdentity->IdentityID, player->GetGUID().GetCounter(), false, trans);
+        ROWOW->DeleteIdentityProgressRows(oldIdentity->IdentityID, trans);
         CharacterDatabase.CommitTransaction(trans); // Before the new identity's save, which is queued after it
         ROWOWScriptVariables accountVariables = oldIdentity->AccountVariables;
         std::array<ROWOWIdentitySlot, ROWOW_IDENTITY_SLOT_COUNT> slots = oldIdentity->Slots;
@@ -3660,6 +3664,10 @@ public:
         // carried_set back
         bool isCarriedSetCut = oldIdentity->IsCarriedSetCut;
         uint8 recordedCarriedSet = oldIdentity->RecordedCarriedSet;
+        // MW-DEV chunk W3b phase B (O-162, 15.2): the cart's items and the legacy worn rows (items still waiting to be worn) go with the new object
+        std::array<ROWOWCartItem, ROWOW_MAX_CART> cartItems = oldIdentity->CartItems;
+        int32 cartNum = oldIdentity->CartNum;
+        std::map<uint32, ObjectGuid::LowType> legacyEquipmentRows = oldIdentity->LegacyEquipmentRows;
         // MW-DEV chunk R2 (R2-PLAN A14): the reset identity's summary goes (not made now), by its ID, in a save slot or not (a Ragnarok class's identity in
         // use may be in no save slot); its next put away writes it again (UpdateIdentitySummary)
         ROWOW->GetIdentitySummaries(player)->ByID.erase(identityID);
@@ -3687,10 +3695,19 @@ public:
         identity->IsCarriedSetCut = isCarriedSetCut;
         identity->RecordedCarriedSet = recordedCarriedSet;
         identity->AccountVariables = accountVariables;
+        identity->CartItems = cartItems;
+        identity->CartNum = cartNum;
+        identity->IsCartKeptByReset = true; // MakeNewIdentity: the cart in memory is the cart (no read, no rewrite)
+        identity->LegacyEquipmentRows = legacyEquipmentRows;
+        // The kept worn set: with the identity not made it is put away under its key (ActivateIdentityEquipment), so memory and the set agree until the
+        // new one is made, which puts it back on (GiveNewIdentityStartItems)
+        ROWOW->ActivateIdentityEquipment(player, *identity);
         if (wasInForm == true)
             ROWOW->EnterROForm(player);
         ROWOW->SendSpriteJobsToClient(player); // With no identity left in any slot, the options page's job sprite is off
-        handler->PSendSysMessage("Reset {}'s Ragnarok Online identity.", player->GetName());
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok identity {} reset (progress only, O-162): its bags, items, worn set, cart ({} slots used) and family are kept",
+            player->GetName(), player->GetGUID().GetCounter(), identityID, cartNum);
+        handler->PSendSysMessage("Reset {}'s Ragnarok Online identity (its progress; its bags and items stay).", player->GetName());
         return true;
     }
 
