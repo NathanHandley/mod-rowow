@@ -92,7 +92,6 @@ namespace
             case ROWOW_ADOPT_MORE_CHILDREN: return "You can't adopt more than one child.";
             case ROWOW_ADOPT_LEVEL_70: return "You and your partner must both be at least base level 70 to adopt a child.";
             case ROWOW_ADOPT_MARRIED: return "You can't adopt a married character.";
-            case ROWOW_ADOPT_BABY_JOBS_DISABLED: return "Adoption is not available right now.";
             // MW-DEV chunk R1 (research 32 D1504): a Novice on a line whose next job has no Baby job (Gunslinger, Ninja, Star Gladiator, Soul Linker)
             case ROWOW_ADOPT_NO_BABY_LINE: return babyName + "'s " + className + " line has no Baby jobs: a Baby " + className + " could never leave the Novice.";
             default: return "The adoption failed.";
@@ -389,10 +388,7 @@ bool ROWOWMod::PCDivorce(Player* sd)
 int32 ROWOWMod::PCTryAdopt(Player* p1, Player* p2, Player* baby, bool isAnswer)
 {
     // pc_try_adopt, in its order.  isAnswer: the child's own yes (its adopt_invite is the one asked, cleared before pc_adoption)
-    // MergedWorlds: no adoption at all while Baby jobs are off (ROWOW.BabyJobs), since adoption is what makes a Baby.  Every way in (the request,
-    // the child's answer, pc_adoption) asks this first
-    if (ConfigIsBabyJobsEnabled == false)
-        return ROWOW_ADOPT_BABY_JOBS_DISABLED;
+    // MergedWorlds: Baby jobs are always on (Nathan, O-039, 2026-12-08), so adoption is never refused for the setting (ROWOW.BabyJobs is gone)
     if (p1 == nullptr || p2 == nullptr || baby == nullptr || IsInROForm(p1) == false || IsInROForm(p2) == false || IsInROForm(baby) == false)
         return ROWOW_ADOPT_CHARACTER_NOT_FOUND;
     ROWOWIdentity* identity1 = GetIdentity(p1);
