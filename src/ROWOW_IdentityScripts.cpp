@@ -599,9 +599,10 @@ public:
         // The Midgard achievements of a character whose identities (any save slot's) are already past their levels
         ROWOW->CheckMidgardAchievements(player);
 
-        // MW-DEV stage 10 chunk 10.3 (research 15 section 3.3): the fill links the identities whose job is on one Ragnarok class's line only (held, no slot
-        // changes; ROWOW_ClassHandler.cpp), and the identity in use is looked at again by the next update
-        ROWOW->RunClassIdentityFill(player);
+        // MW-DEV chunk R1 (research 15e sections 3 and 4; in the 10.3 fill's place): the placement links the character's waiting identities to classes by
+        // depth and list order (held, no slot changes; ROWOW_ClassHandler.cpp RunIdentityPlacement), before the border's arrival repair (the player's first
+        // update); and the identity in use is looked at again by the next update
+        ROWOW->RunIdentityPlacement(player);
         ROWOW->GetClassLinks(player)->IsIdentitySelectPending = true;
 
         // The pet loads after the character is placed on the map, so it's put away again here
@@ -620,10 +621,11 @@ public:
             return;
         // A pet's OwnerGUID is the identity that last hatched it (any of the character's save slots'), before the slots' rows go
         trans->Append("DELETE `pet` FROM `mod_rowow_pet` `pet` WHERE (`pet`.`OwnerGUID` = {} OR `pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {}) OR "
-            "`pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {})) AND "
+            "`pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {}) OR "
+            "`pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_identity_placement` WHERE `guid` = {})) AND "
             "NOT EXISTS (SELECT 1 FROM `item_instance` `egg` WHERE (`egg`.`owner_guid` <> {} OR `egg`.`guid` IN (SELECT `item` FROM `account_bank_item`)) AND "
             "SUBSTRING_INDEX(SUBSTRING_INDEX(`egg`.`enchantments`, ' ', {}), ' ', -1) COLLATE utf8mb4_bin = CAST(`pet`.`PetID` + {} AS CHAR) COLLATE utf8mb4_bin)",
-            guid, guid, guid, guid, uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1, ROWOW_ITEM_PET_ENCHANTMENT_START); // MW-DEV 10.3: and a Ragnarok class's identity in no save slot
+            guid, guid, guid, guid, guid, uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1, ROWOW_ITEM_PET_ENCHANTMENT_START); // MW-DEV 10.3: and a Ragnarok class's identity in no save slot; R1: and one with only a placement row (a GM's unlink)
         ROWOW->DeleteCharacterIdentityRows(guid, trans);
         ROWOW->LoadFameLists(guid);
     }
@@ -1278,6 +1280,16 @@ public:
             { "reset", HandleROIdentityResetCommand, SEC_GAMEMASTER, Console::No },
         };
 
+        // MW-DEV chunk R1 (research 15e 4.4): the placement of the selected player's (or your own) Ragnarok identities; online only
+        static ChatCommandTable placementCommandTable =
+        {
+            { "list",   HandleROPlacementListCommand,   SEC_GAMEMASTER, Console::No },
+            { "run",    HandleROPlacementRunCommand,    SEC_GAMEMASTER, Console::No },
+            { "link",   HandleROPlacementLinkCommand,   SEC_GAMEMASTER, Console::No },
+            { "unlink", HandleROPlacementUnlinkCommand, SEC_GAMEMASTER, Console::No },
+            { "swap",   HandleROPlacementSwapCommand,   SEC_GAMEMASTER, Console::No },
+        };
+
         static ChatCommandTable npcCommandTable =
         {
             { "talk",   HandleRONpcTalkCommand,   SEC_GAMEMASTER, Console::No },
@@ -1443,6 +1455,7 @@ public:
             { "sclist",   HandleROStatusChangeListCommand, SEC_GAMEMASTER, Console::No },
             { "striprate", HandleROStripRateCommand, SEC_GAMEMASTER, Console::No },
             { "identity", identityCommandTable },
+            { "placement", placementCommandTable },
             { "npc",      npcCommandTable },
             { "quest",    questCommandTable },
             { "room",     roomCommandTable },
@@ -3765,6 +3778,91 @@ public:
             ROWOW->EnterROForm(player);
         ROWOW->SendSpriteJobsToClient(player); // With no identity left in any slot, the options page's job sprite is off
         handler->PSendSysMessage("Reset {}'s Ragnarok Online identity.", player->GetName());
+        return true;
+    }
+
+    // MW-DEV chunk R1 (research 15e 4.4; ROWOW_ClassHandler.cpp): .ro placement list | run | link <identity> <class> | unlink <class> | swap <class> <identity>,
+    // on the selected player or yourself (online).  The world thread while the maps are idle (a chat command)
+    static bool HandleROPlacementListCommand(ChatHandler* handler)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false)
+            return false;
+        std::vector<std::string> lines;
+        ROWOW->ListIdentityPlacement(player, lines);
+        for (std::string const& line : lines)
+            handler->SendSysMessage(line);
+        return true;
+    }
+
+    static bool HandleROPlacementRunCommand(ChatHandler* handler)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
+            return false;
+        // The same guards as a save slot change (the form, Midgard, combat, a trade, travel, an NPC run)
+        if (char const* blockedText = ROWOW->GetIdentitySlotBlockedText(player, *ROWOW->GetIdentity(player)))
+        {
+            handler->SendErrorMessage(blockedText);
+            return false;
+        }
+        if (ROWOW->GetClassLinks(player)->IsIdentitySelectPending == true)
+        {
+            handler->SendErrorMessage("The identity in use is about to change (a class switch just ended): try again in a moment.");
+            return false;
+        }
+        std::vector<std::string> lines = ROWOW->RunIdentityPlacement(player, handler->GetSession()->GetAccountId());
+        handler->PSendSysMessage("Placement of {}'s Ragnarok identities ({} lines; a row changes only when its outcome, class or reason did):", player->GetName(), lines.size());
+        for (std::string const& line : lines)
+            handler->SendSysMessage(line);
+        return true;
+    }
+
+    static bool HandleROPlacementLinkCommand(ChatHandler* handler, uint32 identityID, uint16 classID)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
+            return false;
+        std::string reply;
+        bool isDone = ROWOW->LinkIdentityPlacementByGM(player, identityID, classID, handler->GetSession()->GetAccountId(), reply);
+        if (isDone == false)
+        {
+            handler->SendErrorMessage(reply, false);
+            return false;
+        }
+        handler->SendSysMessage(reply);
+        return true;
+    }
+
+    static bool HandleROPlacementUnlinkCommand(ChatHandler* handler, uint16 classID)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
+            return false;
+        std::string reply;
+        bool isDone = ROWOW->UnlinkIdentityPlacementByGM(player, classID, handler->GetSession()->GetAccountId(), reply);
+        if (isDone == false)
+        {
+            handler->SendErrorMessage(reply, false);
+            return false;
+        }
+        handler->SendSysMessage(reply);
+        return true;
+    }
+
+    static bool HandleROPlacementSwapCommand(ChatHandler* handler, uint16 classID, uint32 identityID)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
+            return false;
+        std::string reply;
+        bool isDone = ROWOW->SwapIdentityPlacementByGM(player, classID, identityID, handler->GetSession()->GetAccountId(), reply);
+        if (isDone == false)
+        {
+            handler->SendErrorMessage(reply, false);
+            return false;
+        }
+        handler->SendSysMessage(reply);
         return true;
     }
 

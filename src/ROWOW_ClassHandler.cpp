@@ -46,15 +46,22 @@
 //   and every change is reported through Player::SetClassProgress (ReportClassProgress: PCGainExp, PCCheckBaseLevelUp, PCLostExp, PCJobChange's cap,
 //   PCResetLvl, .ro level, a GM's .mwclass level); the character's save writes the record in the same transaction as the identity's row.  At every
 //   identity load the two are compared and the identity wins (CheckClassProgressAtLoad, on the player's own update).
-// - The fill (RunClassIdentityFill, every login): an identity whose job is on ONE line only is linked to that line's class, held; one on several lines
-//   (Novice, a first job, High Novice, TaeKwon) or a Baby job stays unaligned.  It changes no slot and writes no old table.
-// - Taking a class (OnClassActivated): its link, else an unaligned identity on its line adopted (the highest base level), else a new identity ID (Q7:
+// - MW-DEV chunk R1 (research 15e sections 3 and 4, research 32 section 4): the placement (RunIdentityPlacement, every login, in the 10.3 fill's place,
+//   and GM .ro placement run): every identity of the character linked to no class is placed by depth (the step of its job on its lines, a Baby read
+//   as its adult job; then base level, job level, an adult before a Baby, the older identity), deepest first, on the first line in the owner's matrix
+//   order (mw_class.list_order) that is offered, open to the roles and alignment and free, a deeper one taking its next choice so a shallower one is
+//   placed too.  A High Novice or high first job goes to the line of the Valkyrie's memo (ADVJOB).  With no roles or alignment yet only an identity on
+//   ONE line is placed (dormant if it closes later, D528); the rest wait.  Nothing placed is ever moved.  mod_rowow_identity_placement keeps each
+//   identity's outcome (and is the identity -> character index); the slot tables are never written.
+// - Taking a class (OnClassActivated): its link, else the identity in use when it is eligible (10.12), else the deepest eligible waiting identity
+//   (R1, D536: the placement's rule for one class), else a new identity ID (Q7:
 //   no limit of three; the identity is made as any other, on the Ragnarok page or at the first arrival in Midgard).  The identity in use becomes the
 //   class's at the player's next update out of the form (UseClassIdentity, the save slot change's steps); while a Ragnarok class is active the page's
 //   slot choice is refused.  Nothing is taken away when the class leaves its slot: the identity stays linked and stored.
 // - The job-line rule (D45): a linked identity changes job only to the next step of its class's line (the gender's job of that step); a rebirth only at
 //   the line's High Novice step.  "That path is not compatible with your journey."  A GM's .ro job is not held to it (logged).  An unaligned identity
-//   changes jobs as before.
+//   changes jobs as before.  MW-DEV chunk R1 (research 32 D1500 to D1505): a Baby is a state of an identity on its line's class: it goes on to the Baby
+//   job of the next step (never a transcendent one), an adoption takes the Baby job of its own step, and a Baby never becomes an adult again.
 // - D367: a Ragnarok class owns no spell or skill line of the character's tables (its skills are its identity's temporary spells, learned only in the
 //   form).  D368: no comparable equipment groups (its gear is the identity's world equipment set).  D369: no carried class inventory.  The travel spells
 //   are character-wide.
@@ -94,12 +101,14 @@ namespace
         return step;
     }
 
-    // Every Ragnarok class whose line holds the job.  Registry rows, frozen at startup: any thread, no lock
+    // Every Ragnarok class whose line holds the job: a Baby job's are its adult job's (MW-DEV chunk R1, research 32 D1505).  Registry rows and the job
+    // table, frozen at startup: any thread, no lock
     std::vector<uint16> GetClassIDsOfJob(uint16 jobID)
     {
+        uint16 const adultJobID = ROWOW->GetNonBabyJobID(jobID);
         std::vector<uint16> classIDs;
         for (MWClassId const& cls : sMWClassMgr->GetClassIds())
-            if (cls.world == MW_WORLD_MIDGARD && GetJobStepOnClassLine(sMWClassMgr->GetClassStages(cls), jobID) >= 0)
+            if (cls.world == MW_WORLD_MIDGARD && GetJobStepOnClassLine(sMWClassMgr->GetClassStages(cls), adultJobID) >= 0)
                 classIDs.push_back(cls.id);
         return classIDs;
     }
@@ -107,6 +116,209 @@ namespace
     std::string GetROClassName(uint16 classID)
     {
         return sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, classID));
+    }
+
+    // MW-DEV chunk R1: the owner's matrix order of a Ragnarok class (mw_class.list_order, research 15e 3.4), a class with none after the rest, then the
+    // class ID.  The registry: any thread
+    uint64 GetROClassListOrder(uint16 classID)
+    {
+        MWClassInfo const* classInfo = sMWClassMgr->GetClassInfo(MWClassId(MW_WORLD_MIDGARD, classID));
+        uint64 const order = classInfo != nullptr && classInfo->ListOrder != 0 ? uint64(classInfo->ListOrder) : uint64(0x10000);
+        return (order << 16) | classID;
+    }
+
+    // Whether a Ragnarok class is in one of the character's slots (the Primary, the Secondary or the Bonus)
+    bool IsROClassInSlot(Player const* player, uint16 classID)
+    {
+        MWClassId const cls(MW_WORLD_MIDGARD, classID);
+        for (MWActiveClass const* slot : { &player->GetPrimaryClass(), &player->GetSecondaryClass(), &player->GetBonusClass() })
+            if (slot->IsSet() && slot->cls == cls)
+                return true;
+        return false;
+    }
+
+    // A job's name as players read it (rAthena's, "_" made spaces)
+    std::string GetROJobNameText(uint16 jobID)
+    {
+        ROWOWJob const* job = ROWOW->GetJob(jobID);
+        std::string name = job != nullptr ? job->Name : Acore::StringFormat("job {}", jobID);
+        std::replace(name.begin(), name.end(), '_', ' ');
+        return name;
+    }
+
+    // MW-DEV chunk R1 (research 15e 4.2): one row of mod_rowow_identity_placement
+    struct ROWOWPlacementRow
+    {
+        ObjectGuid::LowType IdentityID = 0;
+        uint8 Outcome = 0;
+        uint16 ClassID = 0;
+        uint16 JobID = 0;
+        uint32 BaseLevel = 0;
+        uint32 JobLevel = 0;
+        int32 Step = -1;
+        uint32 AdvJobID = 0;
+        std::string Reason;
+        uint32 UpdatedAt = 0;
+        uint32 ChangedBy = 0;
+    };
+
+    char const* GetPlacementOutcomeName(uint8 outcome)
+    {
+        switch (outcome)
+        {
+            case ROWOW_PLACEMENT_OUTCOME_PLACED: return "placed";
+            case ROWOW_PLACEMENT_OUTCOME_LINKED_BEFORE: return "linked before";
+            case ROWOW_PLACEMENT_OUTCOME_NO_OPEN_LINE: return "waits: no open line";
+            case ROWOW_PLACEMENT_OUTCOME_NO_ATTRIBUTES: return "waits: no roles or alignment";
+            case ROWOW_PLACEMENT_OUTCOME_LINES_HELD: return "waits: lines held";
+            case ROWOW_PLACEMENT_OUTCOME_NO_LINE: return "waits: job on no line";
+            case ROWOW_PLACEMENT_OUTCOME_NOT_MADE: return "not made";
+            case ROWOW_PLACEMENT_OUTCOME_GM_LINKED: return "GM linked";
+            case ROWOW_PLACEMENT_OUTCOME_GM_UNLINKED: return "GM unlinked";
+            default: return "none";
+        }
+    }
+
+    // The character's placement rows (the one indexed read of a settled login).  The caller's thread may block (the login, a command, a class taken)
+    std::map<ObjectGuid::LowType, ROWOWPlacementRow> ReadPlacementRows(ObjectGuid::LowType guid)
+    {
+        std::map<ObjectGuid::LowType, ROWOWPlacementRow> rows;
+        if (QueryResult result = CharacterDatabase.Query("SELECT `identity`, `outcome`, `class_id`, `job`, `base_level`, `job_level`, `step`, `advjob`, `reason`, `updated_at`, "
+            "`changed_by` FROM `mod_rowow_identity_placement` WHERE `guid` = {}", guid))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                ROWOWPlacementRow& row = rows[fields[0].Get<uint32>()];
+                row.IdentityID = fields[0].Get<uint32>();
+                row.Outcome = fields[1].Get<uint8>();
+                row.ClassID = fields[2].Get<uint16>();
+                row.JobID = fields[3].Get<uint16>();
+                row.BaseLevel = fields[4].Get<uint16>();
+                row.JobLevel = fields[5].Get<uint16>();
+                row.Step = fields[6].Get<int8>();
+                row.AdvJobID = fields[7].Get<uint32>();
+                row.Reason = fields[8].Get<std::string>();
+                row.UpdatedAt = fields[9].Get<uint32>();
+                row.ChangedBy = fields[10].Get<uint32>();
+            } while (result->NextRow());
+        }
+        return rows;
+    }
+
+    // The row written (every column; the caller decided it changed)
+    void AppendPlacementRow(CharacterDatabaseTransaction trans, ObjectGuid::LowType guid, ROWOWPlacementRow const& row)
+    {
+        std::string reason = row.Reason.substr(0, 255);
+        CharacterDatabase.EscapeString(reason);
+        trans->Append("INSERT INTO `mod_rowow_identity_placement` (`identity`, `guid`, `outcome`, `class_id`, `job`, `base_level`, `job_level`, `step`, `advjob`, `reason`, "
+            "`updated_at`, `changed_by`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, '{}', {}, {}) ON DUPLICATE KEY UPDATE `guid` = VALUES(`guid`), `outcome` = VALUES(`outcome`), "
+            "`class_id` = VALUES(`class_id`), `job` = VALUES(`job`), `base_level` = VALUES(`base_level`), `job_level` = VALUES(`job_level`), `step` = VALUES(`step`), "
+            "`advjob` = VALUES(`advjob`), `reason` = VALUES(`reason`), `updated_at` = VALUES(`updated_at`), `changed_by` = VALUES(`changed_by`)", row.IdentityID, guid,
+            uint32(row.Outcome), row.ClassID, row.JobID, std::min<uint32>(row.BaseLevel, 0xFFFF), std::min<uint32>(row.JobLevel, 0xFFFF), std::clamp<int32>(row.Step, -1, 127),
+            row.AdvJobID, reason, row.UpdatedAt, row.ChangedBy);
+    }
+
+    // Everything queued for the character before this is written (a save, the commit of an identity put away), so its identities' rows read after it
+    // are current (as MailClosedClassIdentity does).  Waited for: the caller's thread may block
+    void FlushCharacterWrites(ObjectGuid::LowType guid)
+    {
+        CharacterDatabaseTransaction flushTrans = CharacterDatabase.BeginTransaction();
+        CharacterDatabasePreparedStatement* lockStmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
+        lockStmt->SetData(0, guid);
+        flushTrans->Append(lockStmt);
+        CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
+    }
+
+    // The identities' rows as placement reads them (research 15e 3.1): job, levels, and the Valkyrie's memo (ADVJOB, stored lowercase by
+    // SetIdentityVariable; matched without case).  One not in the map is not made.  Blocking reads
+    std::map<ObjectGuid::LowType, ROWOWIdentityFacts> ReadIdentityFacts(std::vector<ObjectGuid::LowType> const& identityIDs)
+    {
+        std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID;
+        std::string idList;
+        for (ObjectGuid::LowType identityID : identityIDs)
+            if (identityID != 0)
+                idList += Acore::StringFormat("{}{}", idList.empty() == true ? "" : ",", identityID);
+        if (idList.empty() == true)
+            return factsByID;
+        if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `job`, `base_level`, `base_exp`, `job_level` FROM `mod_rowow_identity` WHERE `guid` IN ({})", idList))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                ROWOWIdentityFacts& facts = factsByID[fields[0].Get<uint32>()];
+                facts.IsMade = true;
+                facts.JobID = fields[1].Get<uint16>();
+                facts.BaseLevel = fields[2].Get<uint8>();
+                facts.BaseExp = fields[3].Get<uint32>();
+                facts.JobLevel = fields[4].Get<uint8>();
+            } while (result->NextRow());
+        }
+        if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `value` FROM `mod_rowow_identity_variable` WHERE `guid` IN ({}) AND LOWER(`name`) = 'advjob' AND `index` = 0",
+            idList))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                auto factsIter = factsByID.find(fields[0].Get<uint32>());
+                if (factsIter != factsByID.end())
+                    factsIter->second.AdvJobID = uint32(std::clamp<int64>(fields[1].Get<int64>(), 0, int64(0xFFFFFFFF)));
+            } while (result->NextRow());
+        }
+        return factsByID;
+    }
+
+    // The depth key (research 15e 3.3, research 32 D1513): the step, base level, job level, an adult job before a Baby job, then the lower identity ID.
+    // True when a is deeper than b
+    bool IsIdentityDeeper(ObjectGuid::LowType aID, ROWOWIdentityFacts const& a, int32 aStep, ObjectGuid::LowType bID, ROWOWIdentityFacts const& b, int32 bStep)
+    {
+        if (aStep != bStep)
+            return aStep > bStep;
+        if (a.BaseLevel != b.BaseLevel)
+            return a.BaseLevel > b.BaseLevel;
+        if (a.JobLevel != b.JobLevel)
+            return a.JobLevel > b.JobLevel;
+        ROWOWJob const* aJob = ROWOW->GetJob(a.JobID);
+        ROWOWJob const* bJob = ROWOW->GetJob(b.JobID);
+        bool const isABaby = aJob != nullptr && aJob->IsBaby == true;
+        bool const isBBaby = bJob != nullptr && bJob->IsBaby == true;
+        if (isABaby != isBBaby)
+            return isABaby == false;
+        return aID < bID;
+    }
+
+    // research 15e 3.5 as an exact search (R1-PLAN C4): whether every member can have a class of its own from its candidates, the fixed ones the class
+    // given them (augmenting paths, any depth of moving)
+    bool CanPlaceAll(std::vector<std::vector<uint16>> const& candidates, std::vector<size_t> const& members, std::map<size_t, uint16> const& fixed)
+    {
+        std::set<uint16> fixedClassIDs;
+        for (auto const& fixedPair : fixed)
+            fixedClassIDs.insert(fixedPair.second);
+        std::map<uint16, size_t> holderByClassID;
+        std::function<bool(size_t, std::set<uint16>&)> augment = [&](size_t member, std::set<uint16>& visited) -> bool
+        {
+            for (uint16 classID : candidates[member])
+            {
+                if (fixedClassIDs.count(classID) != 0 || visited.insert(classID).second == false)
+                    continue;
+                auto holderIter = holderByClassID.find(classID);
+                if (holderIter == holderByClassID.end() || augment(holderIter->second, visited) == true)
+                {
+                    holderByClassID[classID] = member;
+                    return true;
+                }
+            }
+            return false;
+        };
+        for (size_t member : members)
+        {
+            if (fixed.count(member) != 0)
+                continue;
+            std::set<uint16> visited;
+            if (augment(member, visited) == false)
+                return false;
+        }
+        return true;
     }
 
     class ROWOWGameFormHandler : public MWGameFormHandler
@@ -173,7 +385,8 @@ namespace
         // MW-DEV chunk 10.11: the class the character already has a claim to in Midgard (the core's resolver, step (c)): the identity in use's linked class,
         // else the first listed offered class whose line holds that identity's job (a Novice: every line's first step, so the first listed class).  Memory only:
         // the core also asks it from packet handlers (GetLevelForMap), so an identity not loaded yet answers none.  The player's own thread, or the world
-        // thread while the maps are idle
+        // thread while the maps are idle.  MW-DEV chunk R1: a Baby's job is read as its adult job (research 32 D1505), and the first class the seat gate
+        // takes comes first (the identity in use eligible for it: its memo, the roles and alignment; R1-DESIGN-CHECK S4); with none, the first line as before
         MWClassId GetFirstClassFor(Player const* player) const override
         {
             if (ROWOW->IsEnabled == false || player == nullptr)
@@ -183,21 +396,31 @@ namespace
                 return MWClassId();
             if (identity->ClassID != 0)
                 return MWClassId(MW_WORLD_MIDGARD, identity->ClassID);
+            ROWOWClassLinks const* links = player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey);
             uint16 bestClassID = 0;
-            uint32 bestOrder = 0;
+            uint64 bestOrder = 0;
+            uint16 bestEligibleClassID = 0;
+            uint64 bestEligibleOrder = 0;
             for (uint16 classID : GetClassIDsOfJob(identity->JobID))
             {
                 MWClassId const cls(MW_WORLD_MIDGARD, classID);
-                MWClassInfo const* classInfo = sMWClassMgr->GetClassInfo(cls);
-                if (classInfo == nullptr || sMWClassMgr->IsClassOffered(cls) == false)
+                if (sMWClassMgr->GetClassInfo(cls) == nullptr || sMWClassMgr->IsClassOffered(cls) == false)
                     continue;
-                uint32 order = classInfo->ListOrder != 0 ? uint32(classInfo->ListOrder) : 0x10000u;
+                uint64 const order = GetROClassListOrder(classID);
                 if (bestClassID == 0 || order < bestOrder)
                 {
                     bestClassID = classID;
                     bestOrder = order;
                 }
+                if (links != nullptr && links->IsLoaded == true && links->LinksByClassID.count(classID) == 0 &&
+                    ROWOW->IsInUseIdentityOpenForClass(player, *identity, *links, classID) == true && (bestEligibleClassID == 0 || order < bestEligibleOrder))
+                {
+                    bestEligibleClassID = classID;
+                    bestEligibleOrder = order;
+                }
             }
+            if (bestEligibleClassID != 0)
+                return MWClassId(MW_WORLD_MIDGARD, bestEligibleClassID);
             return bestClassID != 0 ? MWClassId(MW_WORLD_MIDGARD, bestClassID) : MWClassId();
         }
 
@@ -317,7 +540,8 @@ namespace
             lines.push_back(Acore::StringFormat("Ragnarok class {} {}: {} / identity {} ({}, {}, {}) job {} base {} exp {}: {}; linked by {} at {}", classID,
                 GetROClassName(classID), recordText, link.IdentityID, isInUse == true ? "in use" : "held", placeText, isInUse == true && hasValues == true ? "memory" :
                 (hasValues == true ? "its row" : "no row"), jobID, baseLevel, baseExp, compareText, link.Source == ROWOW_CLASS_LINK_SOURCE_FILL ? "the fill" :
-                (link.Source == ROWOW_CLASS_LINK_SOURCE_NEW ? "a class taken new" : "a class taken (adopted)"), link.LinkedAt));
+                (link.Source == ROWOW_CLASS_LINK_SOURCE_NEW ? "a class taken new" : (link.Source == ROWOW_CLASS_LINK_SOURCE_PLACEMENT ? "placement" :
+                "a class taken (adopted)")), link.LinkedAt));
         }
     }
 }
@@ -401,7 +625,7 @@ void ROWOWMod::SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& id
     if (auto linkIter = links->LinksByClassID.find(classID); linkIter != links->LinksByClassID.end())
         identityID = linkIter->second.IdentityID;
     else if (player->GetSession() != nullptr && player->GetSession()->PlayerLoading() == true && player->IsProfileSwapReloading() == false)
-        identityID = LinkClassIdentity(player, identity, classID, "the login's repair: active with no identity");
+        identityID = LinkClassIdentity(player, identity, classID, "the login's repair: active with no identity", false); // MW-DEV R1: before its rows load
     if (identityID == 0 || identityID == identity.IdentityID)
         return;
     identity.IdentityID = identityID;
@@ -413,11 +637,15 @@ void ROWOWMod::SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& id
         std::string("in no save slot"));
 }
 
-ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& identity, uint16 classID, char const* why)
+ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& identity, uint16 classID, char const* why, bool isInUseRowsLoaded)
 {
-    // A class taken (research 15 section 3.4): its link if it has one; else an unaligned identity of the character whose job is on the class's line (the
-    // highest base level: D50), adopted; else a new identity ID (Q7: no limit of three), the identity made as any other (the Ragnarok page, or the first
-    // arrival in Midgard).  The link and the record in one transaction of their own, waited for (the player's own thread).  0 when it could not be done
+    // A class taken (research 15 section 3.4): its link if it has one; else (MW-DEV chunk 10.12's fix batch, review M1) the identity in use when it is
+    // eligible for the class, as the seat gate asks it (CanSeatROClassOnMap: on a Ragnarok map the identity in use cannot change): a made one is adopted,
+    // one not made yet (a first-timer's save slot) is the class's new identity, made at its first arrival in Midgard; else (MW-DEV chunk R1, research
+    // 15e 3.5's last paragraph, D536) the deepest eligible waiting identity of the character, Babies included (PickAdoptedClassIdentity); else a new
+    // identity ID (Q7: no limit of three), the identity made as any other.  The link, the record and the identity's placement row (outcome 2: the
+    // identity -> character index stays whole) in one transaction of their own, waited for (the player's own thread).  0 when it could not be done.
+    // isInUseRowsLoaded false: the login's repair, before the identity in use's rows are loaded (GetIdentity sets IsLoaded first): its rows are read
     ROWOWClassLinks* links = GetClassLinks(player);
     if (auto linkIter = links->LinksByClassID.find(classID); linkIter != links->LinksByClassID.end())
         return linkIter->second.IdentityID;
@@ -429,65 +657,82 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
             player->GetGUID().GetCounter(), classID, why);
         return 0;
     }
+    ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
 
-    uint32 adoptedLevel = 0;
-    uint16 adoptedJobID = 0;
-    ObjectGuid::LowType adoptedID = 0;
-    // MW-DEV chunk 10.12's fix batch (review M1): the identity in use first, when it is open to the class (IsInUseIdentityOpenForClass): a made one is
-    // adopted as D50's, one not made yet (a first-timer's save slot) is the class's new identity, made at its first arrival in Midgard.  So a class
-    // seated on a Ragnarok map (CanSeatROClassOnMap) is played by the identity in use, which cannot change there; else D50's rule (PickAdoptedClassIdentity)
-    bool inUseMade = false;
-    uint32 inUseLevel = 0;
-    uint16 inUseJobID = 0;
-    bool const inUseOpen = IsInUseIdentityOpenForClass(identity, *links, stages, &inUseMade, &inUseLevel, &inUseJobID);
-    if (inUseOpen == true && inUseMade == true)
+    // 1. The identity in use
+    ROWOWIdentityFacts inUseFacts;
+    inUseFacts.JobID = ROWOW_JOB_NOVICE;
+    bool inUseOpen = false;
+    if (isInUseRowsLoaded == true)
+        inUseOpen = IsInUseIdentityOpenForClass(player, identity, *links, classID, nullptr, &inUseFacts);
+    else if (identity.IdentityID != 0 && GetIdentityClassID(player, identity.IdentityID) == 0)
     {
-        adoptedID = identity.IdentityID;
-        adoptedLevel = inUseLevel;
-        adoptedJobID = inUseJobID;
+        FlushCharacterWrites(guid);
+        std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID = ReadIdentityFacts({ identity.IdentityID });
+        if (auto factsIter = factsByID.find(identity.IdentityID); factsIter != factsByID.end())
+            inUseFacts = factsIter->second;
+        inUseOpen = IsIdentityEligibleForClass(player, *links, identity.IdentityID, inUseFacts, classID);
+        if (inUseOpen == false)
+            LOG_INFO("module.ROWOW", "{} ({}): the login's repair: identity {} in use (job {}, memo {}) is not eligible for Ragnarok class {} {} (its lines, the memo, or closed by "
+                "the alignment or roles): another identity or a new one is linked", player->GetName(), guid, identity.IdentityID, inUseFacts.JobID, inUseFacts.AdvJobID,
+                classID, GetROClassName(classID));
     }
-    else if (inUseOpen == false)
-        adoptedID = PickAdoptedClassIdentity(identity, *links, stages, adoptedLevel, adoptedJobID);
 
     ObjectGuid::LowType identityID = 0;
     uint8 source = 0;
-    uint8 level = 1;
-    uint32 xp = 0;
-    if (inUseOpen == true && inUseMade == false)
+    ROWOWIdentityFacts linkedFacts;
+    linkedFacts.JobID = ROWOW_JOB_NOVICE;
+    if (inUseOpen == true)
     {
         identityID = identity.IdentityID;
-        source = ROWOW_CLASS_LINK_SOURCE_NEW;
-    }
-    else if (adoptedID != 0)
-    {
-        identityID = adoptedID;
-        source = ROWOW_CLASS_LINK_SOURCE_ADOPTED;
-        if (identity.Exists == true && adoptedID == identity.IdentityID)
-        {
-            level = uint8(std::clamp<uint32>(identity.BaseLevel, 1, 255));
-            xp = identity.BaseExp;
-        }
-        else if (QueryResult result = CharacterDatabase.Query("SELECT `base_level`, `base_exp` FROM `mod_rowow_identity` WHERE `guid` = {}", adoptedID))
-        {
-            level = std::max<uint8>(1, result->Fetch()[0].Get<uint8>());
-            xp = result->Fetch()[1].Get<uint32>();
-        }
+        linkedFacts = inUseFacts;
+        source = inUseFacts.IsMade == true ? ROWOW_CLASS_LINK_SOURCE_ADOPTED : ROWOW_CLASS_LINK_SOURCE_NEW;
     }
     else
     {
-        identityID = ++LastIdentityID;
-        source = ROWOW_CLASS_LINK_SOURCE_NEW;
+        // 2. The deepest eligible waiting identity (D536), else 3. a new identity
+        ROWOWIdentityFacts adoptedFacts;
+        ObjectGuid::LowType adoptedID = PickAdoptedClassIdentity(player, identity, *links, classID, adoptedFacts);
+        if (adoptedID != 0)
+        {
+            identityID = adoptedID;
+            linkedFacts = adoptedFacts;
+            source = ROWOW_CLASS_LINK_SOURCE_ADOPTED;
+        }
+        else
+        {
+            identityID = ++LastIdentityID;
+            source = ROWOW_CLASS_LINK_SOURCE_NEW;
+        }
     }
+    uint8 level = linkedFacts.IsMade == true ? uint8(std::clamp<uint32>(linkedFacts.BaseLevel, 1, 255)) : 1;
+    uint32 xp = linkedFacts.IsMade == true ? linkedFacts.BaseExp : 0;
+    int32 step = -1;
+    uint16 memoClassID = 0;
+    bool isMemoContradicted = false;
+    GetIdentityClassLines(linkedFacts, step, memoClassID, isMemoContradicted);
 
     uint32 linkedAt = uint32(GameTime::GetGameTime().count());
+    ROWOWPlacementRow row;
+    row.IdentityID = identityID;
+    row.Outcome = ROWOW_PLACEMENT_OUTCOME_LINKED_BEFORE;
+    row.ClassID = classID;
+    row.JobID = linkedFacts.JobID;
+    row.BaseLevel = linkedFacts.IsMade == true ? linkedFacts.BaseLevel : 0;
+    row.JobLevel = linkedFacts.IsMade == true ? linkedFacts.JobLevel : 0;
+    row.Step = step;
+    row.AdvJobID = linkedFacts.AdvJobID;
+    row.Reason = Acore::StringFormat("linked by a class taken ({})", why);
+    row.UpdatedAt = linkedAt;
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})",
-        player->GetGUID().GetCounter(), classID, identityID, linkedAt, source);
+        guid, classID, identityID, linkedAt, uint32(source));
     player->SetClassProgress(cls, level, xp, trans);
+    AppendPlacementRow(trans, guid, row);
     if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
     {
         LOG_ERROR("module.ROWOW", "{} ({}): the link of Ragnarok class {} {} to identity {} did not commit, so the class has no identity yet ({}; the next login tries again)",
-            player->GetName(), player->GetGUID().GetCounter(), classID, GetROClassName(classID), identityID, why);
+            player->GetName(), guid, classID, GetROClassName(classID), identityID, why);
         // MW-DEV chunk 10.10b: the class record SetClassProgress changed in memory goes back exactly (a seated Primary's own level never moved: the core
         // moves it only at the next update)
         player->UndoClassProgress(cls);
@@ -499,94 +744,150 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     link.Source = source;
     if (identity.IdentityID == identityID)
         identity.ClassID = classID;
-    ROWOWJob const* adoptedJob = GetJob(adoptedJobID);
-    LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} {}: linked to {} identity {} (record level {} xp {})", player->GetName(), player->GetGUID().GetCounter(), classID,
-        GetROClassName(classID), why, source == ROWOW_CLASS_LINK_SOURCE_ADOPTED ? Acore::StringFormat("its unaligned {}", adoptedJob != nullptr ? adoptedJob->Name : "?") :
-        std::string("a new"), identityID, uint32(level), xp);
+    LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} {}: linked to {} identity {} (record level {} xp {}; its placement row: outcome 2)", player->GetName(), guid,
+        classID, GetROClassName(classID), why, source == ROWOW_CLASS_LINK_SOURCE_ADOPTED ? Acore::StringFormat("its {} {} ({})", identityID == identity.IdentityID ?
+        "in use" : "waiting", GetROJobNameText(linkedFacts.JobID), linkedFacts.JobID) : std::string("a new"), identityID, uint32(level), xp);
     return identityID;
 }
 
-ObjectGuid::LowType ROWOWMod::PickAdoptedClassIdentity(ROWOWIdentity const& identity, ROWOWClassLinks const& links, std::vector<MWClassStage> const& stages,
-    uint32& adoptedLevel, uint16& adoptedJobID) const
+ObjectGuid::LowType ROWOWMod::PickAdoptedClassIdentity(Player* player, ROWOWIdentity const& identity, ROWOWClassLinks const& links, uint16 classID,
+    ROWOWIdentityFacts& adoptedFacts)
 {
-    // LinkClassIdentity's rule (D50), moved here unchanged by MW-DEV chunk 10.12 so CanSeatROClassOnMap asks the same: an unaligned identity of the
-    // character (linked to no class) whose job is on the class's line, made, not a Baby job; the highest base level.  Memory only
-    ObjectGuid::LowType adoptedID = 0;
-    adoptedLevel = 0;
-    adoptedJobID = 0;
-    for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
+    // MW-DEV chunk R1 (research 15e 3.5's last paragraph, D536): the placement's rule for one class.  The character's identities but the one in use (its
+    // save slots', and the placement rows' (an identity a GM unlinked, in no save slot)), linked to no class, made, eligible for the class
+    // (IsIdentityEligibleForClass: Babies as their adult job, the Valkyrie's memo, open); the deepest by research 15e 3.3's key.  Their rows are read
+    // after a flush (an identity put away this session is saved by a queued commit), so nothing older than memory is used
+    adoptedFacts = ROWOWIdentityFacts();
+    ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
+    std::vector<ObjectGuid::LowType> identityIDs;
+    auto addID = [&](ObjectGuid::LowType identityID)
     {
-        ROWOWIdentitySlot const& identitySlot = identity.Slots[slotIndex];
-        if (identitySlot.IdentityID == 0)
-            continue;
-        // The identity in use, once loaded, is read from memory (the slot list's line of it may be older)
-        bool isLoadedInUse = identity.Exists == true && identitySlot.IdentityID == identity.IdentityID;
-        bool exists = isLoadedInUse == true || identitySlot.Exists == true;
-        uint16 jobID = isLoadedInUse == true ? identity.JobID : identitySlot.JobID;
-        uint32 baseLevel = isLoadedInUse == true ? identity.BaseLevel : identitySlot.BaseLevel;
-        bool isLinked = false;
+        if (identityID == 0 || identityID == identity.IdentityID || std::find(identityIDs.begin(), identityIDs.end(), identityID) != identityIDs.end())
+            return;
         for (auto const& linkPair : links.LinksByClassID)
-            if (linkPair.second.IdentityID == identitySlot.IdentityID)
-                isLinked = true;
-        if (exists == false || isLinked == true)
+            if (linkPair.second.IdentityID == identityID)
+                return;
+        identityIDs.push_back(identityID);
+    };
+    for (ROWOWIdentitySlot const& identitySlot : identity.Slots)
+        addID(identitySlot.IdentityID);
+    for (auto const& rowPair : ReadPlacementRows(guid))
+        addID(rowPair.first);
+    if (identityIDs.empty() == true)
+        return 0;
+    FlushCharacterWrites(guid);
+    std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID = ReadIdentityFacts(identityIDs);
+    ObjectGuid::LowType adoptedID = 0;
+    int32 adoptedStep = -1;
+    for (auto const& factsPair : factsByID)
+    {
+        if (IsIdentityEligibleForClass(player, links, factsPair.first, factsPair.second, classID) == false)
             continue;
-        ROWOWJob const* job = GetJob(jobID);
-        if (job == nullptr || job->IsBaby == true || GetJobStepOnClassLine(stages, jobID) < 0)
-            continue;
-        if (adoptedID == 0 || baseLevel > adoptedLevel)
+        int32 step = -1;
+        uint16 memoClassID = 0;
+        bool isMemoContradicted = false;
+        GetIdentityClassLines(factsPair.second, step, memoClassID, isMemoContradicted);
+        if (isMemoContradicted == true)
+            LOG_INFO("module.ROWOW", "{} ({}): identity {}'s Valkyrie memo {} fits none of its job {}'s lines, so it may take any of them (research 15e D530)", player->GetName(),
+                guid, factsPair.first, factsPair.second.AdvJobID, factsPair.second.JobID);
+        if (adoptedID == 0 || IsIdentityDeeper(factsPair.first, factsPair.second, step, adoptedID, adoptedFacts, adoptedStep) == true)
         {
-            adoptedID = identitySlot.IdentityID;
-            adoptedLevel = baseLevel;
-            adoptedJobID = jobID;
+            adoptedID = factsPair.first;
+            adoptedFacts = factsPair.second;
+            adoptedStep = step;
         }
     }
     return adoptedID;
 }
 
-bool ROWOWMod::IsInUseIdentityOpenForClass(ROWOWIdentity const& identity, ROWOWClassLinks const& links, std::vector<MWClassStage> const& stages, bool* made,
-    uint32* baseLevel, uint16* jobIDOut) const
+std::vector<uint16> ROWOWMod::GetIdentityClassLines(ROWOWIdentityFacts const& facts, int32& step, uint16& memoClassID, bool& isMemoContradicted) const
 {
-    // MW-DEV chunk 10.12's fix batch (review M1): the identity in use can be a class's own when no class holds it and it is not made yet (a first-timer's
-    // save slot: OnClassActivated's link and the first arrival in Midgard make its Novice), or it is made with a job on the class's line that is not a
-    // Baby job (the rule D50 adopts by).  Before the identity itself is loaded (SelectActiveClassIdentityAtLoad's login repair runs between the save
-    // slots' load and the identity's) its save slot's line says whether it is made; an identity in use in no save slot and not loaded is not open.
-    // made, baseLevel, jobIDOut (when given): what it is.  Memory only
-    if (identity.IdentityID == 0)
+    // research 15e 3.2 steps 1 to 4: the adult job (a Baby read as its adult job, D529), the Ragnarok classes whose line holds it (either gender's job of
+    // the step), in list order; for a High Novice or a high first job with a memo, only the memo's class (Gypsy's 4021 read as the class 4020) when its
+    // line holds the job, else every line (the memo missing or contradicting: D530; the caller logs it).  The registry and the job table: any thread
+    step = -1;
+    memoClassID = 0;
+    isMemoContradicted = false;
+    std::vector<uint16> lines;
+    if (GetJob(facts.JobID) == nullptr)
+        return lines;
+    uint16 const adultJobID = GetNonBabyJobID(facts.JobID);
+    for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+    {
+        if (cls.world != MW_WORLD_MIDGARD)
+            continue;
+        int32 lineStep = GetJobStepOnClassLine(sMWClassMgr->GetClassStages(cls), adultJobID);
+        if (lineStep < 0)
+            continue;
+        lines.push_back(cls.id);
+        if (step < 0)
+            step = lineStep;
+    }
+    std::sort(lines.begin(), lines.end(), [](uint16 a, uint16 b) { return GetROClassListOrder(a) < GetROClassListOrder(b); });
+    if (lines.empty() == false && adultJobID >= ROWOW_JOB_NOVICE_HIGH && adultJobID <= ROWOW_JOB_NOVICE_HIGH + ROWOW_JOB_THIEF && facts.AdvJobID != 0)
+    {
+        uint32 const memoJobID = facts.AdvJobID == ROWOW_JOB_GYPSY ? uint32(ROWOW_JOB_CLOWN) : facts.AdvJobID;
+        auto memoIter = std::find_if(lines.begin(), lines.end(), [memoJobID](uint16 classID) { return uint32(classID) == memoJobID; });
+        if (memoIter != lines.end())
+        {
+            memoClassID = *memoIter;
+            lines = { memoClassID };
+        }
+        else
+            isMemoContradicted = true;
+    }
+    return lines;
+}
+
+bool ROWOWMod::IsIdentityEligibleForClass(Player const* player, ROWOWClassLinks const& links, ObjectGuid::LowType identityID, ROWOWIdentityFacts const& facts,
+    uint16 classID) const
+{
+    // MW-DEV chunk R1 (R1-PLAN C1): the one test of the placement, LinkClassIdentity, PickAdoptedClassIdentity, IsInUseIdentityOpenForClass (so the seat
+    // gate, CanSeatROClassOnMap, and GetFirstClassFor) and GM .ro placement link and swap.  The identity is linked to no class; the class is one of its lines
+    // (GetIdentityClassLines: the adult job, the memo), offered, and open to the roles and alignment when they are set (with them unset every class reads
+    // closed: the matrix is not asked, as the switch engine does not, D41).  Whether the class has a link already is the caller's (the pass counts it as
+    // taken).  Memory only, no log: the seat gate and GetFirstClassFor ask it from any thread that runs the player
+    if (identityID == 0)
         return false;
     for (auto const& linkPair : links.LinksByClassID)
-        if (linkPair.second.IdentityID == identity.IdentityID)
+        if (linkPair.second.IdentityID == identityID)
             return false;
-    bool isMade = false;
-    uint16 jobID = ROWOW_JOB_NOVICE;
-    uint32 level = 1;
-    if (identity.IsLoaded == true)
+    int32 step = -1;
+    uint16 memoClassID = 0;
+    bool isMemoContradicted = false;
+    std::vector<uint16> lines = GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
+    if (std::find(lines.begin(), lines.end(), classID) == lines.end())
+        return false;
+    MWClassId const cls(MW_WORLD_MIDGARD, classID);
+    if (sMWClassMgr->IsClassOffered(cls) == false)
+        return false;
+    if (player != nullptr && player->HasClassMatrixAttributes() == true && player->GetClassClosedReasons(cls) != 0)
+        return false;
+    return true;
+}
+
+bool ROWOWMod::IsInUseIdentityOpenForClass(Player const* player, ROWOWIdentity const& identity, ROWOWClassLinks const& links, uint16 classID, bool* made,
+    ROWOWIdentityFacts* factsOut) const
+{
+    // MW-DEV chunk 10.12's fix batch (review M1), re-made by R1: the identity in use as it is in memory (a made one's job, levels and memo; one not made
+    // yet, a first-timer's save slot: a Novice with no memo, on any line), eligible for the class (IsIdentityEligibleForClass).  Not for the login's
+    // repair, before its rows are loaded (LinkClassIdentity reads them there).  Memory only
+    ROWOWIdentityFacts facts;
+    facts.JobID = ROWOW_JOB_NOVICE;
+    if (identity.Exists == true)
     {
-        isMade = identity.Exists;
-        jobID = identity.JobID;
-        level = identity.BaseLevel;
-    }
-    else
-    {
-        ROWOWIdentitySlot const* inUseSlot = nullptr;
-        for (ROWOWIdentitySlot const& identitySlot : identity.Slots)
-            if (identitySlot.IdentityID == identity.IdentityID)
-                inUseSlot = &identitySlot;
-        if (inUseSlot == nullptr)
-            return false;
-        isMade = inUseSlot->Exists;
-        jobID = inUseSlot->JobID;
-        level = inUseSlot->BaseLevel;
+        facts.IsMade = true;
+        facts.JobID = identity.JobID;
+        facts.BaseLevel = identity.BaseLevel;
+        facts.BaseExp = identity.BaseExp;
+        facts.JobLevel = identity.JobLevel;
+        facts.AdvJobID = uint32(std::clamp<int64>(GetIdentityVariable(identity, "ADVJOB"), 0, int64(0xFFFFFFFF)));
     }
     if (made != nullptr)
-        *made = isMade;
-    if (baseLevel != nullptr)
-        *baseLevel = level;
-    if (jobIDOut != nullptr)
-        *jobIDOut = jobID;
-    if (isMade == false)
-        return true;
-    ROWOWJob const* job = GetJob(jobID);
-    return job != nullptr && job->IsBaby == false && GetJobStepOnClassLine(stages, jobID) >= 0;
+        *made = facts.IsMade;
+    if (factsOut != nullptr)
+        *factsOut = facts;
+    return IsIdentityEligibleForClass(player, links, identity.IdentityID, facts, classID);
 }
 
 bool ROWOWMod::CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 slot, uint32 mapID, std::string& reason) const
@@ -596,7 +897,8 @@ bool ROWOWMod::CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 s
     // So on a Ragnarok map a Ragnarok class becomes the Primary only when it is played by the identity in use: its link is that identity, or it has no
     // link and the identity in use is open to it (IsInUseIdentityOpenForClass: LinkClassIdentity then links it to that identity).  A class linked to
     // another identity (made or not: the form would play the identity in use under another's level) is refused.  A Secondary never selects an
-    // identity (D404).  reason: the player's text.  Memory only: links not read yet answer yes (as before)
+    // identity (D404).  reason: the player's text.  Memory only: links not read yet answer yes (as before).  MW-DEV chunk R1: "open" is the one
+    // eligibility test (IsIdentityEligibleForClass: a Baby as its adult job, the Valkyrie's memo, the roles and alignment), so the gate and the linker agree
     if (IsEnabled == false || player == nullptr || slot != MW_CLASS_SLOT_PRIMARY || IsROMap(mapID) == false)
         return true;
     ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
@@ -611,145 +913,374 @@ bool ROWOWMod::CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 s
         reason = Acore::StringFormat("Your {} is played by another of your Ragnarok characters, and the character in use can only be changed outside Midgard.", className);
         return false;
     }
-    if (IsInUseIdentityOpenForClass(*identity, *links, sMWClassMgr->GetClassStages(MWClassId(MW_WORLD_MIDGARD, classID))))
+    if (IsInUseIdentityOpenForClass(player, *identity, *links, classID))
         return true;
     reason = Acore::StringFormat("Your Ragnarok character in use cannot become a {}, and the character in use can only be changed outside Midgard.", className);
     return false;
 }
 
-void ROWOWMod::RunClassIdentityFill(Player* player)
+std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 changedBy)
 {
-    // Research 15 section 3.3, at every login (OnPlayerLogin, the world thread, the identity loaded by the arrival): each identity of the save slots with
-    // no link whose job is on ONE class's line is linked to that class, held (no slot changes); one on several lines, or a Baby job, stays unaligned (D50:
-    // the player chooses at the migration).  Two that would take one class: the higher base level does (the other stays unaligned; nothing is deleted).
-    // The identity in use is read from memory (a form may be on: the form's own values), the others from their rows.  Each link with its record in one
-    // transaction of its own, committed before the login goes on.  Re-runnable: a linked identity is never looked at again
-    if (IsEnabled == false || player->GetClassSet().loaded == false)
-        return;
+    // MW-DEV chunk R1 (research 15e sections 3.1 to 3.7 and 4; research 32 section 4; R1-PLAN C4 to C12 with R1-DESIGN-CHECK M1, M4, S1, S9): at every
+    // login (OnPlayerLogin: the world thread, the identity loaded by the arrival, before the border's arrival repair, which runs at the player's first
+    // update) and from GM .ro placement run (the world thread while the maps are idle; changedBy: the GM's account).  In the 10.3 fill's place.
+    //
+    // The set of identities (D526): each save slot's (the character's own, slot 1's, only when made, linked or with a row: a character that never had
+    // a Ragnarok identity gets no row), each linked one, each with a placement row (one a GM unlinked, in no save slot).
+    // The pass runs when one of them (else the placement rows' one read is all, and nothing is written or logged):
+    //   - has no row (a save slot picked and never made gets outcome 7 once, then is left alone);
+    //   - has a row with outcome 3, 4, 5, 6 (waiting) or 9 (a GM's unlink: waiting, R1-DESIGN-CHECK M4);
+    //   - has a row with outcome 1, 2 or 8 and no link to that class any more (or a link and another outcome: written as 2);
+    //   - has an outcome 7 row and its save slot is made now (memory).
+    // A GM's run always runs.  Each identity:
+    //   - linked: untouched (outcome 2, "linked before", unless its row already says 1, 2 or 8 for that class);
+    //   - not made: outcome 7;
+    //   - the identity in use while a Ragnarok class is active: skipped (it is that class's; the login's repair links it);
+    //   - its job on no line: outcome 6;
+    //   - else it waits for a class: its candidates are its lines (GetIdentityClassLines) that are offered, open (with roles and alignment set) and have no
+    //     link.  Without roles and alignment only an identity whose job is on ONE offered line (counted after the memo, before the links) has that line as
+    //     candidate (D528: linked, dormant if it closes later); one on more lines waits, outcome 4.
+    // Then research 15e 3.5 exactly (R1-PLAN C4): deepest first (IsIdentityDeeper), an identity is placed when it and every one placed before it can
+    // still each have a class (CanPlaceAll: a deeper one may move to its next choice, any depth); then each placed one, deepest first, gets the first
+    // class in list order with which the rest still fit.  Placed: outcome 1, the link (source 4), the record (base level, base exp) and the row in one
+    // transaction, waited for; memory after the commit; a failed commit leaves it waiting (an error line).  Not placed: outcome 5 when some line of it
+    // is open (every one held), else 3.  A row, its chat line and its INFO line are written only when (outcome, class, reason) changed (C9)
+    std::vector<std::string> gmLines;
+    if (IsEnabled == false || player == nullptr || player->GetClassSet().loaded == false)
+        return gmLines;
+    bool const isGMRun = changedBy != 0;
+    ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
     ROWOWIdentity* identity = GetIdentity(player);
     ROWOWClassLinks* links = GetClassLinks(player);
+    std::map<ObjectGuid::LowType, ROWOWPlacementRow> rows = ReadPlacementRows(guid);
 
-    struct Candidate
+    struct Member
     {
         ObjectGuid::LowType IdentityID = 0;
-        uint8 Slot = 0;
-        uint16 JobID = 0;
-        uint32 BaseLevel = 0;
-        uint32 BaseExp = 0;
-        uint32 HP = 0;
+        uint8 Slot = 0; // 1 to 3, 0 in none
+        bool IsMadeInMemory = false; // Its save slot's line (or the identity in use) says made
+        uint16 LinkClassID = 0;
+        ROWOWIdentityFacts Facts;
+        int32 Step = -1;
+        std::vector<uint16> Lines;
+        uint16 MemoClassID = 0;
+        bool IsMemoContradicted = false;
+        std::vector<uint16> Candidates;
+        bool IsWaiting = false; // Takes part in the assignment
+        bool IsSkipped = false;
+        uint8 Outcome = 0;
+        uint16 ClassID = 0;
+        std::string Reason;
     };
-    std::vector<Candidate> candidates;
-    std::string storedIDs;
+    std::vector<Member> members;
+    auto findMember = [&members](ObjectGuid::LowType identityID) -> Member*
+    {
+        for (Member& member : members)
+            if (member.IdentityID == identityID)
+                return &member;
+        return nullptr;
+    };
     for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
     {
         ROWOWIdentitySlot const& identitySlot = identity->Slots[slotIndex];
-        if (identitySlot.IdentityID == 0 || GetIdentityClassID(player, identitySlot.IdentityID) != 0)
+        if (identitySlot.IdentityID == 0 || findMember(identitySlot.IdentityID) != nullptr)
             continue;
-        Candidate candidate;
-        candidate.IdentityID = identitySlot.IdentityID;
-        candidate.Slot = slotIndex + 1;
-        if (identitySlot.IdentityID == identity->IdentityID)
-        {
-            if (identity->Exists == false)
-                continue;
-            candidate.JobID = identity->JobID;
-            candidate.BaseLevel = identity->BaseLevel;
-            candidate.BaseExp = identity->BaseExp;
-            candidate.HP = identity->HP;
-        }
-        else
-        {
-            if (identitySlot.Exists == false)
-                continue;
-            storedIDs += Acore::StringFormat("{}{}", storedIDs.empty() == true ? "" : ",", identitySlot.IdentityID);
-        }
-        candidates.push_back(candidate);
+        bool const isMade = identitySlot.IdentityID == identity->IdentityID ? identity->Exists : identitySlot.Exists;
+        if (slotIndex == 0 && isMade == false && GetIdentityClassID(player, identitySlot.IdentityID) == 0 && rows.count(identitySlot.IdentityID) == 0)
+            continue; // The character's own identity, never made: no Ragnarok character (research 15e 6.2; R1-DESIGN-CHECK M1)
+        Member member;
+        member.IdentityID = identitySlot.IdentityID;
+        member.Slot = slotIndex + 1;
+        member.IsMadeInMemory = isMade;
+        members.push_back(member);
     }
-    if (storedIDs.empty() == false)
+    auto addOther = [&](ObjectGuid::LowType identityID)
     {
-        if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `job`, `base_level`, `base_exp`, `hp` FROM `mod_rowow_identity` WHERE `guid` IN ({})", storedIDs))
+        if (identityID == 0 || findMember(identityID) != nullptr)
+            return;
+        Member member;
+        member.IdentityID = identityID;
+        member.IsMadeInMemory = identityID == identity->IdentityID && identity->Exists == true;
+        members.push_back(member);
+    };
+    for (auto const& linkPair : links->LinksByClassID)
+        addOther(linkPair.second.IdentityID);
+    for (auto const& rowPair : rows)
+        addOther(rowPair.first);
+    if (identity->Exists == true)
+        addOther(identity->IdentityID);
+    for (Member& member : members)
+        member.LinkClassID = GetIdentityClassID(player, member.IdentityID);
+
+    bool isTriggered = isGMRun;
+    for (Member const& member : members)
+    {
+        auto rowIter = rows.find(member.IdentityID);
+        if (rowIter == rows.end())
+            isTriggered = true;
+        else if (member.LinkClassID != 0)
         {
-            do
+            uint8 const outcome = rowIter->second.Outcome;
+            if ((outcome != ROWOW_PLACEMENT_OUTCOME_PLACED && outcome != ROWOW_PLACEMENT_OUTCOME_LINKED_BEFORE && outcome != ROWOW_PLACEMENT_OUTCOME_GM_LINKED) ||
+                rowIter->second.ClassID != member.LinkClassID)
+                isTriggered = true;
+        }
+        else if (rowIter->second.Outcome != ROWOW_PLACEMENT_OUTCOME_NOT_MADE || member.IsMadeInMemory == true)
+            isTriggered = true;
+    }
+    if (isTriggered == false)
+        return gmLines;
+
+    // The identities' rows (the identity in use from memory: the form's own values), after a flush
+    FlushCharacterWrites(guid);
+    std::vector<ObjectGuid::LowType> storedIDs;
+    for (Member const& member : members)
+        if (member.IdentityID != identity->IdentityID || identity->Exists == false)
+            storedIDs.push_back(member.IdentityID);
+    std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID = ReadIdentityFacts(storedIDs);
+    bool const hasAttributes = player->HasClassMatrixAttributes();
+    uint16 const activeClassID = GetActiveROClassID(player);
+    for (Member& member : members)
+    {
+        member.Facts.JobID = ROWOW_JOB_NOVICE;
+        if (member.IdentityID == identity->IdentityID && identity->Exists == true)
+            IsInUseIdentityOpenForClass(player, *identity, *links, 0, nullptr, &member.Facts);
+        else if (auto factsIter = factsByID.find(member.IdentityID); factsIter != factsByID.end())
+            member.Facts = factsIter->second;
+        member.Lines = GetIdentityClassLines(member.Facts, member.Step, member.MemoClassID, member.IsMemoContradicted);
+        if (member.LinkClassID != 0)
+        {
+            auto rowIter = rows.find(member.IdentityID);
+            if (rowIter != rows.end() && rowIter->second.ClassID == member.LinkClassID && (rowIter->second.Outcome == ROWOW_PLACEMENT_OUTCOME_PLACED ||
+                rowIter->second.Outcome == ROWOW_PLACEMENT_OUTCOME_LINKED_BEFORE || rowIter->second.Outcome == ROWOW_PLACEMENT_OUTCOME_GM_LINKED))
             {
-                Field* fields = result->Fetch();
-                for (Candidate& candidate : candidates)
-                {
-                    if (candidate.IdentityID != fields[0].Get<uint32>())
-                        continue;
-                    candidate.JobID = fields[1].Get<uint16>();
-                    candidate.BaseLevel = fields[2].Get<uint8>();
-                    candidate.BaseExp = fields[3].Get<uint32>();
-                    candidate.HP = fields[4].Get<uint32>();
-                }
-            } while (result->NextRow());
-        }
-    }
-    if (candidates.empty() == true)
-        return;
-
-    // Which class each would take; the higher base level of two for one class
-    std::map<uint16, Candidate> chosenByClassID;
-    for (Candidate const& candidate : candidates)
-    {
-        ROWOWJob const* job = GetJob(candidate.JobID);
-        std::vector<uint16> classIDs = job != nullptr && job->IsBaby == false ? GetClassIDsOfJob(candidate.JobID) : std::vector<uint16>();
-        std::string reason;
-        if (job == nullptr)
-            reason = "its job has no row in the job table";
-        else if (job->IsBaby == true)
-            reason = "a Baby job (D46)";
-        else if (classIDs.size() != 1)
-            reason = Acore::StringFormat("its job is on {} classes' lines", classIDs.size());
-        else if (links->LinksByClassID.count(classIDs[0]) != 0)
-            reason = Acore::StringFormat("class {} {} has identity {} already", classIDs[0], GetROClassName(classIDs[0]), links->LinksByClassID[classIDs[0]].IdentityID);
-        if (reason.empty() == false)
-        {
-            LOG_INFO("module.ROWOW", "{} ({}): the class fill leaves identity {} (save slot {}, job {} {}, base level {} exp {}, hp {}) unaligned: {}", player->GetName(),
-                player->GetGUID().GetCounter(), candidate.IdentityID, uint32(candidate.Slot), candidate.JobID, job != nullptr ? job->Name : "?", candidate.BaseLevel,
-                candidate.BaseExp, candidate.HP, reason);
+                member.Outcome = rowIter->second.Outcome;
+                member.Reason = rowIter->second.Reason;
+            }
+            else
+            {
+                uint8 const source = links->LinksByClassID[member.LinkClassID].Source;
+                member.Outcome = ROWOW_PLACEMENT_OUTCOME_LINKED_BEFORE;
+                member.Reason = Acore::StringFormat("linked before ({})", source == ROWOW_CLASS_LINK_SOURCE_FILL ? "the 10.3 fill" : (source == ROWOW_CLASS_LINK_SOURCE_NEW ?
+                    "a class taken new" : (source == ROWOW_CLASS_LINK_SOURCE_PLACEMENT ? "placement" : "a class taken")));
+            }
+            member.ClassID = member.LinkClassID;
             continue;
         }
-        auto chosenIter = chosenByClassID.find(classIDs[0]);
-        if (chosenIter == chosenByClassID.end())
-            chosenByClassID[classIDs[0]] = candidate;
+        if (member.Facts.IsMade == false)
+        {
+            member.Outcome = ROWOW_PLACEMENT_OUTCOME_NOT_MADE;
+            member.Reason = "its save slot was picked but it was never made";
+            continue;
+        }
+        if (member.IdentityID == identity->IdentityID && activeClassID != 0)
+        {
+            member.IsSkipped = true; // (R1-PLAN C12) Its class's: the login's repair links it (SelectActiveClassIdentityAtLoad)
+            continue;
+        }
+        if (member.Lines.empty() == true)
+        {
+            member.Outcome = ROWOW_PLACEMENT_OUTCOME_NO_LINE;
+            member.Reason = Acore::StringFormat("its job ({}) is on no class line", GetROJobNameText(member.Facts.JobID));
+            continue;
+        }
+        std::vector<uint16> offeredLines;
+        for (uint16 classID : member.Lines)
+            if (sMWClassMgr->IsClassOffered(MWClassId(MW_WORLD_MIDGARD, classID)) == true)
+                offeredLines.push_back(classID);
+        if (hasAttributes == false && offeredLines.size() > 1)
+        {
+            member.Outcome = ROWOW_PLACEMENT_OUTCOME_NO_ATTRIBUTES;
+            member.Reason = Acore::StringFormat("it is on {} class lines: choose your roles and alignment first", offeredLines.size());
+            continue;
+        }
+        member.IsWaiting = true;
+        for (uint16 classID : offeredLines)
+            if (links->LinksByClassID.count(classID) == 0 && (hasAttributes == false || player->GetClassClosedReasons(MWClassId(MW_WORLD_MIDGARD, classID)) == 0))
+                member.Candidates.push_back(classID);
+    }
+
+    // The assignment (research 15e 3.5; R1-PLAN C4)
+    std::vector<size_t> order;
+    for (size_t index = 0; index < members.size(); index++)
+        if (members[index].IsWaiting == true)
+            order.push_back(index);
+    std::sort(order.begin(), order.end(), [&members](size_t a, size_t b)
+    {
+        return IsIdentityDeeper(members[a].IdentityID, members[a].Facts, members[a].Step, members[b].IdentityID, members[b].Facts, members[b].Step);
+    });
+    std::vector<std::vector<uint16>> candidates(members.size());
+    for (size_t index : order)
+        candidates[index] = members[index].Candidates;
+    std::vector<size_t> placed;
+    for (size_t index : order)
+    {
+        if (candidates[index].empty() == true)
+            continue;
+        placed.push_back(index);
+        if (CanPlaceAll(candidates, placed, {}) == false)
+            placed.pop_back();
+    }
+    std::map<size_t, uint16> classByMember;
+    for (size_t index : placed)
+    {
+        for (uint16 classID : candidates[index])
+        {
+            bool isUsed = false;
+            for (auto const& fixedPair : classByMember)
+                if (fixedPair.second == classID)
+                    isUsed = true;
+            if (isUsed == true)
+                continue;
+            classByMember[index] = classID;
+            if (CanPlaceAll(candidates, placed, classByMember) == true)
+                break;
+            classByMember.erase(index);
+        }
+    }
+
+    // Outcomes and reasons of the waiting ones (research 15e 3.6, 3.7; R1-DESIGN-CHECK S9: 5 when a line is open and held, else 3).  The words do not
+    // name which character holds a line, so a reason stays the same from one login to the next while nothing changed
+    for (size_t index : order)
+    {
+        Member& member = members[index];
+        if (auto placedIter = classByMember.find(index); placedIter != classByMember.end())
+        {
+            member.Outcome = ROWOW_PLACEMENT_OUTCOME_PLACED;
+            member.ClassID = placedIter->second;
+            member.Reason = hasAttributes == true ? "the deepest first, on the first open line in list order" : "its one line; no roles or alignment yet";
+            continue;
+        }
+        bool hasOpenLine = false;
+        std::string lineTexts;
+        for (uint16 classID : member.Lines)
+        {
+            MWClassId const cls(MW_WORLD_MIDGARD, classID);
+            std::string lineText;
+            uint32 const closedReasons = hasAttributes == true ? player->GetClassClosedReasons(cls) : 0;
+            if (sMWClassMgr->IsClassOffered(cls) == false)
+                lineText = GetROClassName(classID) + " is not offered";
+            else if (closedReasons != 0)
+            {
+                std::string closedBy;
+                if ((closedReasons & MW_CLASS_CLOSED_ALIGNMENT) != 0)
+                    closedBy = "your alignment";
+                if ((closedReasons & MW_CLASS_CLOSED_ROLE) != 0)
+                    closedBy += closedBy.empty() == true ? "your roles" : " and roles";
+                if (closedBy.empty() == true)
+                    closedBy = (closedReasons & MW_CLASS_CLOSED_GENDER) != 0 ? "your gender" : "the class matrix";
+                lineText = GetROClassName(classID) + " is closed by " + closedBy;
+            }
+            else
+            {
+                hasOpenLine = true;
+                lineText = GetROClassName(classID) + " is taken by another of your characters";
+            }
+            lineTexts += (lineTexts.empty() == true ? "" : "; ") + lineText;
+        }
+        member.Outcome = hasOpenLine == true ? ROWOW_PLACEMENT_OUTCOME_LINES_HELD : ROWOW_PLACEMENT_OUTCOME_NO_OPEN_LINE;
+        if (member.MemoClassID != 0)
+            member.Reason = "the Valkyrie's memo is " + GetROClassName(member.MemoClassID) + ": " + lineTexts;
+        else if (member.IsMemoContradicted == true)
+            member.Reason = Acore::StringFormat("the Valkyrie's memo ({}) fits none of its lines: {}", member.Facts.AdvJobID, lineTexts);
+        else
+            member.Reason = lineTexts;
+    }
+
+    // The writes: the placed ones first (deepest first), then the rest in set order
+    std::vector<size_t> writeOrder;
+    for (size_t index : order)
+        if (classByMember.count(index) != 0)
+            writeOrder.push_back(index);
+    for (size_t index = 0; index < members.size(); index++)
+        if (classByMember.count(index) == 0)
+            writeOrder.push_back(index);
+    std::map<size_t, size_t> depthRankByMember;
+    for (size_t rank = 0; rank < order.size(); rank++)
+        depthRankByMember[order[rank]] = rank + 1;
+    for (size_t index : writeOrder)
+    {
+        Member& member = members[index];
+        ROWOWJob const* job = GetJob(member.Facts.JobID);
+        std::string const slotText = member.Slot != 0 ? Acore::StringFormat("save {}", uint32(member.Slot)) : std::string("in no save");
+        if (member.IsSkipped == true)
+        {
+            LOG_INFO("module.ROWOW", "{} ({}): placement skips identity {} ({}): it is in use while Ragnarok class {} {} is active (the login's repair links it)", player->GetName(),
+                guid, member.IdentityID, slotText, activeClassID, GetROClassName(activeClassID));
+            if (isGMRun == true)
+                gmLines.push_back(Acore::StringFormat("identity {} ({}): skipped, in use while class {} is active", member.IdentityID, slotText, GetROClassName(activeClassID)));
+            continue;
+        }
+        member.Reason = member.Reason.substr(0, 255);
+        std::string candidateText;
+        for (uint16 classID : member.Candidates)
+            candidateText += Acore::StringFormat("{}{}", candidateText.empty() == true ? "" : ",", classID);
+        std::string const describeText = Acore::StringFormat("identity {} ({}, job {} {}, base {} job {}, step {}, {}, memo {}{})", member.IdentityID, slotText,
+            member.Facts.JobID, job != nullptr ? job->Name : std::string("?"), member.Facts.BaseLevel, member.Facts.JobLevel, member.Step, job != nullptr && job->IsBaby == true ?
+            "Baby" : "adult", member.Facts.AdvJobID, member.IsMemoContradicted == true ? " fitting none of its lines: any line, D530" : "");
+        std::string const outcomeText = Acore::StringFormat("outcome {} ({}), class {}: {}", uint32(member.Outcome), GetPlacementOutcomeName(member.Outcome),
+            member.ClassID != 0 ? Acore::StringFormat("{} {}", member.ClassID, GetROClassName(member.ClassID)) : std::string("none"), member.Reason);
+        if (isGMRun == true)
+            gmLines.push_back(describeText + ": " + outcomeText);
+        auto rowIter = rows.find(member.IdentityID);
+        if (rowIter != rows.end() && rowIter->second.Outcome == member.Outcome && rowIter->second.ClassID == member.ClassID && rowIter->second.Reason == member.Reason)
+            continue; // Nothing changed: nothing is written, told or logged (C9)
+        ROWOWPlacementRow row;
+        row.IdentityID = member.IdentityID;
+        row.Outcome = member.Outcome;
+        row.ClassID = member.ClassID;
+        row.JobID = member.Facts.JobID;
+        row.BaseLevel = member.Facts.IsMade == true ? member.Facts.BaseLevel : 0;
+        row.JobLevel = member.Facts.IsMade == true ? member.Facts.JobLevel : 0;
+        row.Step = member.Step;
+        row.AdvJobID = member.Facts.AdvJobID;
+        row.Reason = member.Reason;
+        row.UpdatedAt = uint32(GameTime::GetGameTime().count());
+        row.ChangedBy = changedBy;
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        if (member.Outcome == ROWOW_PLACEMENT_OUTCOME_PLACED)
+        {
+            MWClassId const cls(MW_WORLD_MIDGARD, member.ClassID);
+            uint8 const level = uint8(std::clamp<uint32>(member.Facts.BaseLevel, 1, 255));
+            trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})", guid, member.ClassID,
+                member.IdentityID, row.UpdatedAt, uint32(ROWOW_CLASS_LINK_SOURCE_PLACEMENT));
+            player->SetClassProgress(cls, level, member.Facts.BaseExp, trans);
+            AppendPlacementRow(trans, guid, row);
+            if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
+            {
+                LOG_ERROR("module.ROWOW", "{} ({}): placement: the link of {} to Ragnarok class {} {} did not commit, so it stays waiting (the next login tries again)",
+                    player->GetName(), guid, describeText, member.ClassID, GetROClassName(member.ClassID));
+                player->UndoClassProgress(cls); // MW-DEV chunk 10.10b
+                continue;
+            }
+            ROWOWClassLink& link = links->LinksByClassID[member.ClassID];
+            link.IdentityID = member.IdentityID;
+            link.LinkedAt = row.UpdatedAt;
+            link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
+            if (member.IdentityID == identity->IdentityID)
+                identity->ClassID = member.ClassID;
+        }
         else
         {
-            Candidate const& lower = chosenIter->second.BaseLevel >= candidate.BaseLevel ? candidate : chosenIter->second;
-            LOG_INFO("module.ROWOW", "{} ({}): the class fill leaves identity {} (save slot {}, base level {}) unaligned: another identity of class {} {} has a higher base level",
-                player->GetName(), player->GetGUID().GetCounter(), lower.IdentityID, uint32(lower.Slot), lower.BaseLevel, classIDs[0], GetROClassName(classIDs[0]));
-            if (chosenIter->second.BaseLevel < candidate.BaseLevel)
-                chosenIter->second = candidate;
+            AppendPlacementRow(trans, guid, row);
+            CharacterDatabase.CommitTransaction(trans);
         }
-    }
-
-    for (auto const& chosenPair : chosenByClassID)
-    {
-        uint16 const classID = chosenPair.first;
-        Candidate const& candidate = chosenPair.second;
-        uint8 level = uint8(std::clamp<uint32>(candidate.BaseLevel, 1, 255));
-        uint32 linkedAt = uint32(GameTime::GetGameTime().count());
-        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
-        trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})",
-            player->GetGUID().GetCounter(), classID, candidate.IdentityID, linkedAt, uint32(ROWOW_CLASS_LINK_SOURCE_FILL));
-        player->SetClassProgress(MWClassId(MW_WORLD_MIDGARD, classID), level, candidate.BaseExp, trans);
-        if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
+        LOG_INFO("module.ROWOW", "{} ({}): placement{}: {}: {}; depth rank {} of {}; candidates {}", player->GetName(), guid, isGMRun == true ?
+            Acore::StringFormat(" (GM account {})", changedBy) : std::string(), describeText, outcomeText, depthRankByMember.count(index) != 0 ? depthRankByMember[index] : 0,
+            order.size(), candidateText.empty() == true ? std::string("none") : candidateText);
+        // research 15e 4.5: one quiet line per identity whose outcome changed (a link made before, a save slot never made: none)
+        if (player->GetSession() != nullptr)
         {
-            LOG_ERROR("module.ROWOW", "{} ({}): the class fill's link of identity {} to Ragnarok class {} {} did not commit (the next login tries again)", player->GetName(),
-                player->GetGUID().GetCounter(), candidate.IdentityID, classID, GetROClassName(classID));
-            player->UndoClassProgress(MWClassId(MW_WORLD_MIDGARD, classID));   // MW-DEV chunk 10.10b
-            continue;
+            std::string const jobName = GetROJobNameText(member.Facts.JobID);
+            if (member.Outcome == ROWOW_PLACEMENT_OUTCOME_PLACED)
+                ChatHandler(player->GetSession()).SendSysMessage(Acore::StringFormat("Your Ragnarok Online {} (base {}) is now your {}.", jobName, member.Facts.BaseLevel,
+                    GetROClassName(member.ClassID)));
+            else if (member.Outcome == ROWOW_PLACEMENT_OUTCOME_NO_OPEN_LINE || member.Outcome == ROWOW_PLACEMENT_OUTCOME_NO_ATTRIBUTES ||
+                member.Outcome == ROWOW_PLACEMENT_OUTCOME_LINES_HELD || member.Outcome == ROWOW_PLACEMENT_OUTCOME_NO_LINE)
+                ChatHandler(player->GetSession()).SendSysMessage(Acore::StringFormat("Your Ragnarok Online {} waits: {}.", jobName, member.Reason));
         }
-        ROWOWClassLink& link = links->LinksByClassID[classID];
-        link.IdentityID = candidate.IdentityID;
-        link.LinkedAt = linkedAt;
-        link.Source = ROWOW_CLASS_LINK_SOURCE_FILL;
-        if (candidate.IdentityID == identity->IdentityID)
-            identity->ClassID = classID;
-        ROWOWJob const* job = GetJob(candidate.JobID);
-        LOG_INFO("module.ROWOW", "{} ({}): the class fill links identity {} (save slot {}, job {} {}, hp {}) to Ragnarok class {} {}, held: record level {} xp {}", player->GetName(),
-            player->GetGUID().GetCounter(), candidate.IdentityID, uint32(candidate.Slot), candidate.JobID, job != nullptr ? job->Name : "?", candidate.HP, classID,
-            GetROClassName(classID), uint32(level), candidate.BaseExp);
     }
+    return gmLines;
 }
 
 void ROWOWMod::ReportClassProgress(Player* player, ROWOWIdentity const& identity)
@@ -1369,24 +1900,52 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     return true;
 }
 
-bool ROWOWMod::CanChangeJobOnClassLine(Player* player, ROWOWIdentity const& identity, uint16 jobID) const
+bool ROWOWMod::CanChangeJobOnClassLine(Player* player, ROWOWIdentity const& identity, uint16 jobID, bool fromAdoption) const
 {
     // D45: a linked identity moves only to the next step of its class's line, the job of that step for the character's own gender (Bard or Dancer, Clown
-    // or Gypsy).  One off its line (a GM's .ro job put it there) moves no further until a GM puts it back.  An unaligned identity: any job, as before
+    // or Gypsy).  One off its line (a GM's .ro job put it there) moves no further until a GM puts it back.  An unaligned identity: any job, as before.
+    // MW-DEV chunk R1 (research 32 3.2, D1502, D1503; 15e K4): the step is the identity's ADULT job's (a Baby read as its adult job), and four moves:
+    // - an adult to the next step's adult job (as before);
+    // - a Baby to the next step's Baby job (pc_mapid2jobid of that job's class with JOBL_BABY, the gender's), when that step is not transcendent;
+    // - an adult to the Baby job of its own step, only for an adoption (fromAdoption: PCAdoption alone passes it);
+    // - a Baby to an adult job: never (a GM's .ro job excepted, logged by PCJobChange)
     if (identity.ClassID == 0)
         return true;
     std::vector<MWClassStage> const& stages = sMWClassMgr->GetClassStages(MWClassId(MW_WORLD_MIDGARD, identity.ClassID));
     if (stages.empty() == true)
         return true;
-    int32 step = GetJobStepOnClassLine(stages, identity.JobID);
+    ROWOWJob const* currentJob = GetJob(identity.JobID);
+    ROWOWJob const* newJob = GetJob(jobID);
+    if (currentJob == nullptr || newJob == nullptr)
+        return false;
+    int32 step = GetJobStepOnClassLine(stages, currentJob->NormalJobID);
     if (step < 0)
         return false;
-    bool isFemale = ROWOWGetOwnGender(player) == GENDER_FEMALE;
+    bool const isFemale = ROWOWGetOwnGender(player) == GENDER_FEMALE;
+    bool const isMale = ROWOWGetOwnGender(player) == GENDER_MALE;
+    auto getBabyJobID = [this, isMale](uint16 adultJobID) -> int32
+    {
+        int64 jobClass = PCJobIDToMapID(int32(adultJobID));
+        int32 babyJobID = jobClass >= 0 ? PCMapIDToJobID(uint64(jobClass) | ROWOW_JOBL_BABY, isMale) : -1;
+        return babyJobID >= 0 && GetJob(uint16(babyJobID)) != nullptr ? babyJobID : -1;
+    };
+    if (currentJob->IsBaby == false && newJob->IsBaby == true)
+        return fromAdoption == true && int32(jobID) == getBabyJobID(identity.JobID);
+    if (currentJob->IsBaby == true && newJob->IsBaby == false)
+        return false;
     for (MWClassStage const& stage : stages)
-        if (int32(stage.Step) == step + 1)
-            return (isFemale == true && stage.StageIdFemale != 0 ? stage.StageIdFemale : stage.StageId) == jobID;
+    {
+        if (int32(stage.Step) != step + 1)
+            continue;
+        uint16 const nextJobID = isFemale == true && stage.StageIdFemale != 0 ? stage.StageIdFemale : stage.StageId;
+        if (currentJob->IsBaby == false)
+            return nextJobID == jobID;
+        ROWOWJob const* nextJob = GetJob(nextJobID);
+        return nextJob != nullptr && nextJob->IsUpper == false && int32(jobID) == getBabyJobID(nextJobID);
+    }
     return false; // The line's end
 }
+
 
 bool ROWOWMod::CanResetLevelOnClassLine(Player* /*player*/, ROWOWIdentity const& identity, int32 type) const
 {
@@ -1420,28 +1979,17 @@ std::string ROWOWMod::GetBabyLineEndText(Player* player, ROWOWIdentity const& id
     };
     auto getLineEndName = [this, isMale, &getStageName](std::vector<MWClassStage> const& stages)
     {
-        std::string endName;
-        for (uint32 step = 0; step < stages.size(); step++) // Steps run from 0 with none missing: at most one a row
-        {
-            auto stageIter = std::find_if(stages.begin(), stages.end(), [step](MWClassStage const& stage) { return stage.Step == step; });
-            if (stageIter == stages.end())
-                break;
-            uint16 jobID = isMale == false && stageIter->StageIdFemale != 0 ? stageIter->StageIdFemale : stageIter->StageId;
-            ROWOWJob const* job = GetJob(jobID);
-            int64 jobClass = PCJobIDToMapID(int32(jobID));
-            int32 babyJobID = jobClass >= 0 ? PCMapIDToJobID(uint64(jobClass) | ROWOW_JOBL_BABY, isMale) : -1;
-            if (job == nullptr || job->IsUpper == true || babyJobID < 0 || GetJob(uint16(babyJobID)) == nullptr)
-                break;
-            endName = getStageName(*stageIter);
-        }
-        return endName;
+        // MW-DEV chunk R1: the walk is GetBabyLineEndStep's (research 32 D1501), shared with the adoption's refusal (D1504); the text is unchanged
+        int32 const endStep = GetBabyLineEndStep(stages, isMale);
+        auto stageIter = std::find_if(stages.begin(), stages.end(), [endStep](MWClassStage const& stage) { return int32(stage.Step) == endStep; });
+        return endStep >= 0 && stageIter != stages.end() ? std::string(getStageName(*stageIter)) : std::string();
     };
 
     std::string const notReborn = "A Baby can never be reborn: ";
     if (identity.ClassID != 0)
     {
         std::vector<MWClassStage> const& stages = sMWClassMgr->GetClassStages(MWClassId(MW_WORLD_MIDGARD, identity.ClassID));
-        std::string endName = GetJobStepOnClassLine(stages, identity.JobID) >= 0 ? getLineEndName(stages) : std::string();
+        std::string endName = GetJobStepOnClassLine(stages, GetNonBabyJobID(identity.JobID)) >= 0 ? getLineEndName(stages) : std::string();
         if (endName.empty() == false)
         {
             // The class's name, but the gender's own for a class whose last job differs by gender (a woman's "Clown / Gypsy" is her Gypsy line)
@@ -1457,7 +2005,7 @@ std::string ROWOWMod::GetBabyLineEndText(Player* player, ROWOWIdentity const& id
     for (uint16 classID : GetClassIDsOfJob(identity.JobID))
     {
         std::vector<MWClassStage> const& stages = sMWClassMgr->GetClassStages(MWClassId(MW_WORLD_MIDGARD, classID));
-        int32 step = GetJobStepOnClassLine(stages, identity.JobID);
+        int32 step = GetJobStepOnClassLine(stages, GetNonBabyJobID(identity.JobID));
         for (MWClassStage const& stage : stages)
             if (jobName.empty() == true && int32(stage.Step) == step)
                 jobName = getStageName(stage);
@@ -1470,6 +2018,405 @@ std::string ROWOWMod::GetBabyLineEndText(Player* player, ROWOWIdentity const& id
     if (jobName.empty() == false && endNames.size() == 2)
         return notReborn + "as a Baby your " + jobName + " line ends at " + endNames[0] + " or " + endNames[1] + ".";
     return notReborn + "as a Baby you go no further than a second job.";
+}
+
+int32 ROWOWMod::GetBabyLineEndStep(std::vector<MWClassStage> const& stages, bool isMale) const
+{
+    // MW-DEV chunk R1 (research 32 D1501; R6's walk, moved here from GetBabyLineEndText): from step 0, each step's job of the gender made Baby
+    // (pc_mapid2jobid of its class with JOBL_BABY, as pc_adoption takes it, and a job of the job table), until a transcendent step or one with no Baby
+    // job: the last step reached, -1 for none.  The registry and the job table, frozen at startup: any thread
+    int32 endStep = -1;
+    for (uint32 step = 0; step < stages.size(); step++) // Steps run from 0 with none missing: at most one a row
+    {
+        auto stageIter = std::find_if(stages.begin(), stages.end(), [step](MWClassStage const& stage) { return stage.Step == step; });
+        if (stageIter == stages.end())
+            break;
+        uint16 jobID = isMale == false && stageIter->StageIdFemale != 0 ? stageIter->StageIdFemale : stageIter->StageId;
+        ROWOWJob const* job = GetJob(jobID);
+        int64 jobClass = PCJobIDToMapID(int32(jobID));
+        int32 babyJobID = jobClass >= 0 ? PCMapIDToJobID(uint64(jobClass) | ROWOW_JOBL_BABY, isMale) : -1;
+        if (job == nullptr || job->IsUpper == true || babyJobID < 0 || GetJob(uint16(babyJobID)) == nullptr)
+            break;
+        endStep = int32(step);
+    }
+    return endStep;
+}
+
+bool ROWOWMod::IsBabyLineDeadEnd(Player* baby, ROWOWIdentity const& identity, std::string* className) const
+{
+    // MW-DEV chunk R1 (research 32 3.3, D1504; O-038's default: refuse): a linked identity at its line's Baby end (GetBabyLineEndStep) whose line has a
+    // next step that is not transcendent: that step has no Baby job, so a Baby there could never go on.  Of the adoptable jobs (Novice to Thief, Super
+    // Novice) only a Novice on the Gunslinger, Ninja, Star Gladiator or Soul Linker line.  An unlinked child is not refused here (placed later as its
+    // adult job).  Reads the identity (the caller's thread), the registry and the job table: no lock
+    if (identity.ClassID == 0)
+        return false;
+    std::vector<MWClassStage> const& stages = sMWClassMgr->GetClassStages(MWClassId(MW_WORLD_MIDGARD, identity.ClassID));
+    if (stages.empty() == true)
+        return false;
+    bool const isMale = ROWOWGetOwnGender(baby) == GENDER_MALE;
+    int32 step = GetJobStepOnClassLine(stages, GetNonBabyJobID(identity.JobID));
+    if (step < 0 || step != GetBabyLineEndStep(stages, isMale))
+        return false;
+    for (MWClassStage const& stage : stages)
+    {
+        if (int32(stage.Step) != step + 1)
+            continue;
+        ROWOWJob const* nextJob = GetJob(isMale == false && stage.StageIdFemale != 0 ? stage.StageIdFemale : stage.StageId);
+        if (nextJob == nullptr || nextJob->IsUpper == true)
+            return false;
+        if (className != nullptr)
+            *className = GetROClassName(identity.ClassID);
+        return true;
+    }
+    return false; // Already at the line's end (the Super Novice)
+}
+
+void ROWOWMod::ListIdentityPlacement(Player* player, std::vector<std::string>& lines)
+{
+    // GM .ro placement list (research 15e 4.4): every identity of the character (its save slots', its links', its placement rows'), with what its row and
+    // its identity row say.  The world thread while the maps are idle; blocking reads
+    if (IsEnabled == false || player == nullptr)
+        return;
+    ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
+    ROWOWIdentity* identity = GetIdentity(player);
+    ROWOWClassLinks* links = GetClassLinks(player);
+    std::map<ObjectGuid::LowType, ROWOWPlacementRow> rows = ReadPlacementRows(guid);
+    std::vector<ObjectGuid::LowType> identityIDs;
+    auto addID = [&identityIDs](ObjectGuid::LowType identityID)
+    {
+        if (identityID != 0 && std::find(identityIDs.begin(), identityIDs.end(), identityID) == identityIDs.end())
+            identityIDs.push_back(identityID);
+    };
+    for (ROWOWIdentitySlot const& identitySlot : identity->Slots)
+        addID(identitySlot.IdentityID);
+    for (auto const& linkPair : links->LinksByClassID)
+        addID(linkPair.second.IdentityID);
+    for (auto const& rowPair : rows)
+        addID(rowPair.first);
+    addID(identity->IdentityID);
+    FlushCharacterWrites(guid);
+    std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID = ReadIdentityFacts(identityIDs);
+    lines.push_back(Acore::StringFormat("{}'s Ragnarok identities ({}; roles and alignment {}):", player->GetName(), identityIDs.size(),
+        player->HasClassMatrixAttributes() == true ? "set" : "not set"));
+    for (ObjectGuid::LowType identityID : identityIDs)
+    {
+        ROWOWIdentityFacts facts;
+        facts.JobID = ROWOW_JOB_NOVICE;
+        if (identityID == identity->IdentityID && identity->Exists == true)
+            IsInUseIdentityOpenForClass(player, *identity, *links, 0, nullptr, &facts);
+        else if (auto factsIter = factsByID.find(identityID); factsIter != factsByID.end())
+            facts = factsIter->second;
+        int32 step = -1;
+        uint16 memoClassID = 0;
+        bool isMemoContradicted = false;
+        GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
+        std::string slotText = "in no save";
+        for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
+            if (identity->Slots[slotIndex].IdentityID == identityID)
+                slotText = Acore::StringFormat("save {}", slotIndex + 1);
+        uint16 const linkClassID = GetIdentityClassID(player, identityID);
+        auto rowIter = rows.find(identityID);
+        std::string rowText = rowIter == rows.end() ? std::string("no placement row") : Acore::StringFormat("outcome {} ({}), class {}, \"{}\", by {}", uint32(rowIter->second.Outcome),
+            GetPlacementOutcomeName(rowIter->second.Outcome), rowIter->second.ClassID, rowIter->second.Reason, rowIter->second.ChangedBy == 0 ? std::string("the pass") :
+            Acore::StringFormat("GM account {}", rowIter->second.ChangedBy));
+        lines.push_back(Acore::StringFormat("  {} ({}{}): {}, job {} {} base {} job {}, step {}, memo {}{}; {}; {}", identityID, slotText, identityID == identity->IdentityID ?
+            ", in use" : "", facts.IsMade == true ? "made" : "not made", facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.JobLevel, step, facts.AdvJobID,
+            isMemoContradicted == true ? " (fits none of its lines)" : "", linkClassID != 0 ? Acore::StringFormat("linked to {} {}", linkClassID, GetROClassName(linkClassID)) :
+            std::string("linked to no class"), rowText));
+    }
+}
+
+namespace
+{
+    // GM .ro placement link, unlink and swap: what every one of them refuses (research 15e 4.4: the same guards as a save slot change, and the class in
+    // no slot).  Null when none
+    char const* GetPlacementCommandBlockedText(Player* player, ROWOWIdentity const& identity, uint16 classID)
+    {
+        if (char const* blockedText = ROWOW->GetIdentitySlotBlockedText(player, identity))
+            return blockedText;
+        if (ROWOW->GetClassLinks(player)->IsIdentitySelectPending == true)
+            return "The identity in use is about to change (a class switch just ended): try again in a moment.";
+        if (classID != 0 && IsROClassInSlot(player, classID) == true)
+            return "That class is in one of the character's slots (Primary, Secondary or Bonus).";
+        return nullptr;
+    }
+}
+
+bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType identityID, uint16 classID, uint32 accountID, std::string& reply)
+{
+    // GM .ro placement link <identity> <class> (research 15e 4.4): a waiting identity of this character to a class with no link that it may hold
+    // (IsIdentityEligibleForClass).  The link (source 4), the record and the row (outcome 8, changed_by the GM's account) in one transaction, waited for
+    ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
+    ROWOWIdentity* identity = GetIdentity(player);
+    ROWOWClassLinks* links = GetClassLinks(player);
+    MWClassId const cls(MW_WORLD_MIDGARD, classID);
+    if (sMWClassMgr->GetClassInfo(cls) == nullptr)
+    {
+        reply = Acore::StringFormat("{} is not a Ragnarok class.", classID);
+        return false;
+    }
+    if (char const* blockedText = GetPlacementCommandBlockedText(player, *identity, classID))
+    {
+        reply = blockedText;
+        return false;
+    }
+    if (identityID == identity->IdentityID)
+    {
+        reply = "That identity is the one in use.";
+        return false;
+    }
+    if (auto linkIter = links->LinksByClassID.find(classID); linkIter != links->LinksByClassID.end())
+    {
+        reply = Acore::StringFormat("{} has identity {} already (use swap).", GetROClassName(classID), linkIter->second.IdentityID);
+        return false;
+    }
+    std::map<ObjectGuid::LowType, ROWOWPlacementRow> rows = ReadPlacementRows(guid);
+    bool isOwn = rows.count(identityID) != 0;
+    for (ROWOWIdentitySlot const& identitySlot : identity->Slots)
+        if (identitySlot.IdentityID == identityID)
+            isOwn = true;
+    if (isOwn == false)
+    {
+        reply = Acore::StringFormat("Identity {} is none of {}'s (its save slots and placement rows).", identityID, player->GetName());
+        return false;
+    }
+    FlushCharacterWrites(guid);
+    std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID = ReadIdentityFacts({ identityID });
+    auto factsIter = factsByID.find(identityID);
+    if (factsIter == factsByID.end())
+    {
+        reply = Acore::StringFormat("Identity {} is not made.", identityID);
+        return false;
+    }
+    ROWOWIdentityFacts const& facts = factsIter->second;
+    if (IsIdentityEligibleForClass(player, *links, identityID, facts, classID) == false)
+    {
+        reply = Acore::StringFormat("Identity {} ({}) may not hold {}: it is linked already, or the class is not one of its lines (the Valkyrie's memo included), not offered, or "
+            "closed by the roles or alignment.", identityID, GetROJobNameText(facts.JobID), GetROClassName(classID));
+        return false;
+    }
+    int32 step = -1;
+    uint16 memoClassID = 0;
+    bool isMemoContradicted = false;
+    GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
+    ROWOWPlacementRow row;
+    row.IdentityID = identityID;
+    row.Outcome = ROWOW_PLACEMENT_OUTCOME_GM_LINKED;
+    row.ClassID = classID;
+    row.JobID = facts.JobID;
+    row.BaseLevel = facts.BaseLevel;
+    row.JobLevel = facts.JobLevel;
+    row.Step = step;
+    row.AdvJobID = facts.AdvJobID;
+    row.Reason = "linked by a GM";
+    row.UpdatedAt = uint32(GameTime::GetGameTime().count());
+    row.ChangedBy = accountID;
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})", guid, classID, identityID,
+        row.UpdatedAt, uint32(ROWOW_CLASS_LINK_SOURCE_PLACEMENT));
+    player->SetClassProgress(cls, uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255)), facts.BaseExp, trans);
+    AppendPlacementRow(trans, guid, row);
+    if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
+    {
+        player->UndoClassProgress(cls); // MW-DEV chunk 10.10b
+        LOG_ERROR("module.ROWOW", "{} ({}): GM account {}'s .ro placement link of identity {} to Ragnarok class {} {} did not commit: nothing changed", player->GetName(), guid,
+            accountID, identityID, classID, GetROClassName(classID));
+        reply = "The link did not commit: nothing changed.";
+        return false;
+    }
+    ROWOWClassLink& link = links->LinksByClassID[classID];
+    link.IdentityID = identityID;
+    link.LinkedAt = row.UpdatedAt;
+    link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
+    LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement link: identity {} ({} {}, base {} exp {}) is Ragnarok class {} {}'s (record level {}; outcome 8)",
+        player->GetName(), guid, accountID, identityID, facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.BaseExp, classID, GetROClassName(classID),
+        std::clamp<uint32>(facts.BaseLevel, 1, 255));
+    reply = Acore::StringFormat("Identity {} ({}, base {}) is now {}'s {} (outcome 8).", identityID, GetROJobNameText(facts.JobID), facts.BaseLevel, player->GetName(),
+        GetROClassName(classID));
+    return true;
+}
+
+bool ROWOWMod::UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint32 accountID, std::string& reply)
+{
+    // GM .ro placement unlink <class> (research 15e 4.4): the link row deleted (the new table only), the identity back to waiting (outcome 9: placed again at a
+    // later login unless another identity is linked to the class first, R1-DESIGN-CHECK M4), the class's record left as it is (the identity's last values).
+    // Its row is kept (the identity -> character index).  A mail of the class's closed sets still queued is dropped (R1-DESIGN-CHECK S6)
+    ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
+    ROWOWIdentity* identity = GetIdentity(player);
+    ROWOWClassLinks* links = GetClassLinks(player);
+    auto linkIter = links->LinksByClassID.find(classID);
+    if (linkIter == links->LinksByClassID.end())
+    {
+        reply = Acore::StringFormat("{} has no identity linked.", GetROClassName(classID));
+        return false;
+    }
+    ObjectGuid::LowType const identityID = linkIter->second.IdentityID;
+    if (char const* blockedText = GetPlacementCommandBlockedText(player, *identity, classID))
+    {
+        reply = blockedText;
+        return false;
+    }
+    if (identityID == identity->IdentityID)
+    {
+        reply = "Its identity is the one in use.";
+        return false;
+    }
+    FlushCharacterWrites(guid);
+    std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID = ReadIdentityFacts({ identityID });
+    ROWOWIdentityFacts facts;
+    facts.JobID = ROWOW_JOB_NOVICE;
+    if (auto factsIter = factsByID.find(identityID); factsIter != factsByID.end())
+        facts = factsIter->second;
+    int32 step = -1;
+    uint16 memoClassID = 0;
+    bool isMemoContradicted = false;
+    GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
+    ROWOWPlacementRow row;
+    row.IdentityID = identityID;
+    row.Outcome = ROWOW_PLACEMENT_OUTCOME_GM_UNLINKED;
+    row.ClassID = 0;
+    row.JobID = facts.JobID;
+    row.BaseLevel = facts.IsMade == true ? facts.BaseLevel : 0;
+    row.JobLevel = facts.IsMade == true ? facts.JobLevel : 0;
+    row.Step = step;
+    row.AdvJobID = facts.AdvJobID;
+    row.Reason = Acore::StringFormat("unlinked from {} by a GM", GetROClassName(classID));
+    row.UpdatedAt = uint32(GameTime::GetGameTime().count());
+    row.ChangedBy = accountID;
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {} AND `class_id` = {} AND `identity` = {}", guid, classID, identityID);
+    AppendPlacementRow(trans, guid, row);
+    if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
+    {
+        LOG_ERROR("module.ROWOW", "{} ({}): GM account {}'s .ro placement unlink of Ragnarok class {} {} (identity {}) did not commit: nothing changed", player->GetName(), guid,
+            accountID, classID, GetROClassName(classID), identityID);
+        reply = "The unlink did not commit: nothing changed.";
+        return false;
+    }
+    links->LinksByClassID.erase(classID);
+    links->ClosedClassIDsToMail.erase(classID);
+    LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement unlink: Ragnarok class {} {} has no identity now; identity {} ({}) waits (outcome 9); the record is left as it is",
+        player->GetName(), guid, accountID, classID, GetROClassName(classID), identityID, GetROJobNameText(facts.JobID));
+    reply = Acore::StringFormat("{} is unlinked; identity {} ({}) waits (outcome 9). The next login places it again unless another identity is linked to a class it fits "
+        "first: use .ro placement swap {} <identity> to choose who holds the class.", GetROClassName(classID), identityID, GetROJobNameText(facts.JobID), classID);
+    return true;
+}
+
+bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectGuid::LowType identityID, uint32 accountID, std::string& reply)
+{
+    // GM .ro placement swap <class> <identity> (research 15e 4.4): the class's identity unlinked (outcome 9) and the given waiting identity linked (outcome
+    // 8, source 4, the record from it) in ONE transaction, waited for; the guards of both
+    ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
+    ROWOWIdentity* identity = GetIdentity(player);
+    ROWOWClassLinks* links = GetClassLinks(player);
+    MWClassId const cls(MW_WORLD_MIDGARD, classID);
+    auto linkIter = links->LinksByClassID.find(classID);
+    if (linkIter == links->LinksByClassID.end())
+    {
+        reply = Acore::StringFormat("{} has no identity linked (use link).", GetROClassName(classID));
+        return false;
+    }
+    ObjectGuid::LowType const oldIdentityID = linkIter->second.IdentityID;
+    if (char const* blockedText = GetPlacementCommandBlockedText(player, *identity, classID))
+    {
+        reply = blockedText;
+        return false;
+    }
+    if (oldIdentityID == identity->IdentityID || identityID == identity->IdentityID)
+    {
+        reply = "One of the two identities is the one in use.";
+        return false;
+    }
+    if (oldIdentityID == identityID)
+    {
+        reply = "That identity holds the class already.";
+        return false;
+    }
+    std::map<ObjectGuid::LowType, ROWOWPlacementRow> rows = ReadPlacementRows(guid);
+    bool isOwn = rows.count(identityID) != 0;
+    for (ROWOWIdentitySlot const& identitySlot : identity->Slots)
+        if (identitySlot.IdentityID == identityID)
+            isOwn = true;
+    if (isOwn == false)
+    {
+        reply = Acore::StringFormat("Identity {} is none of {}'s (its save slots and placement rows).", identityID, player->GetName());
+        return false;
+    }
+    FlushCharacterWrites(guid);
+    std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID = ReadIdentityFacts({ identityID, oldIdentityID });
+    auto factsIter = factsByID.find(identityID);
+    if (factsIter == factsByID.end())
+    {
+        reply = Acore::StringFormat("Identity {} is not made.", identityID);
+        return false;
+    }
+    ROWOWIdentityFacts const& facts = factsIter->second;
+    if (IsIdentityEligibleForClass(player, *links, identityID, facts, classID) == false)
+    {
+        reply = Acore::StringFormat("Identity {} ({}) may not hold {}: it is linked already, or the class is not one of its lines (the Valkyrie's memo included), not offered, or "
+            "closed by the roles or alignment.", identityID, GetROJobNameText(facts.JobID), GetROClassName(classID));
+        return false;
+    }
+    ROWOWIdentityFacts oldFacts;
+    oldFacts.JobID = ROWOW_JOB_NOVICE;
+    if (auto oldFactsIter = factsByID.find(oldIdentityID); oldFactsIter != factsByID.end())
+        oldFacts = oldFactsIter->second;
+    uint32 const now = uint32(GameTime::GetGameTime().count());
+    int32 step = -1;
+    uint16 memoClassID = 0;
+    bool isMemoContradicted = false;
+    ROWOWPlacementRow oldRow;
+    GetIdentityClassLines(oldFacts, step, memoClassID, isMemoContradicted);
+    oldRow.IdentityID = oldIdentityID;
+    oldRow.Outcome = ROWOW_PLACEMENT_OUTCOME_GM_UNLINKED;
+    oldRow.ClassID = 0;
+    oldRow.JobID = oldFacts.JobID;
+    oldRow.BaseLevel = oldFacts.IsMade == true ? oldFacts.BaseLevel : 0;
+    oldRow.JobLevel = oldFacts.IsMade == true ? oldFacts.JobLevel : 0;
+    oldRow.Step = step;
+    oldRow.AdvJobID = oldFacts.AdvJobID;
+    oldRow.Reason = Acore::StringFormat("unlinked from {} by a GM's swap", GetROClassName(classID));
+    oldRow.UpdatedAt = now;
+    oldRow.ChangedBy = accountID;
+    ROWOWPlacementRow row;
+    GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
+    row.IdentityID = identityID;
+    row.Outcome = ROWOW_PLACEMENT_OUTCOME_GM_LINKED;
+    row.ClassID = classID;
+    row.JobID = facts.JobID;
+    row.BaseLevel = facts.BaseLevel;
+    row.JobLevel = facts.JobLevel;
+    row.Step = step;
+    row.AdvJobID = facts.AdvJobID;
+    row.Reason = "linked by a GM's swap";
+    row.UpdatedAt = now;
+    row.ChangedBy = accountID;
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {} AND `class_id` = {} AND `identity` = {}", guid, classID, oldIdentityID);
+    trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})", guid, classID, identityID, now,
+        uint32(ROWOW_CLASS_LINK_SOURCE_PLACEMENT));
+    player->SetClassProgress(cls, uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255)), facts.BaseExp, trans);
+    AppendPlacementRow(trans, guid, oldRow);
+    AppendPlacementRow(trans, guid, row);
+    if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
+    {
+        player->UndoClassProgress(cls); // MW-DEV chunk 10.10b
+        LOG_ERROR("module.ROWOW", "{} ({}): GM account {}'s .ro placement swap of Ragnarok class {} {} (identity {} for {}) did not commit: nothing changed", player->GetName(),
+            guid, accountID, classID, GetROClassName(classID), identityID, oldIdentityID);
+        reply = "The swap did not commit: nothing changed.";
+        return false;
+    }
+    ROWOWClassLink& link = links->LinksByClassID[classID];
+    link.IdentityID = identityID;
+    link.LinkedAt = now;
+    link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
+    links->ClosedClassIDsToMail.erase(classID);
+    LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement swap: Ragnarok class {} {} is identity {}'s ({} {}, base {} exp {}; outcome 8) in place of identity {} (outcome 9)",
+        player->GetName(), guid, accountID, classID, GetROClassName(classID), identityID, facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.BaseExp,
+        oldIdentityID);
+    reply = Acore::StringFormat("{}'s {} is now identity {} ({}, base {}; outcome 8); identity {} waits (outcome 9).", player->GetName(), GetROClassName(classID), identityID,
+        GetROJobNameText(facts.JobID), facts.BaseLevel, oldIdentityID);
+    return true;
 }
 
 // The player's session update, once a world tick on the world thread while the maps are idle: the identity in use after a class switch, the check of a

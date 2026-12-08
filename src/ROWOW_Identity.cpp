@@ -1539,6 +1539,11 @@ void ROWOWMod::LoadLastIdentityID()
     if (QueryResult result = CharacterDatabase.Query("SELECT MAX(`identity`) FROM `mod_rowow_class_identity` WHERE `identity` >= {}", ROWOW_IDENTITY_ID_SLOT_START))
         if (result->Fetch()[0].IsNull() == false)
             LastIdentityID = std::max<uint32>(result->Fetch()[0].Get<uint32>(), LastIdentityID.load());
+    // MW-DEV chunk R1: and the placement rows, the one place an identity a GM unlinked (in no save slot, no link) is still named, so its ID is never given
+    // out again
+    if (QueryResult result = CharacterDatabase.Query("SELECT MAX(`identity`) FROM `mod_rowow_identity_placement` WHERE `identity` >= {}", ROWOW_IDENTITY_ID_SLOT_START))
+        if (result->Fetch()[0].IsNull() == false)
+            LastIdentityID = std::max<uint32>(result->Fetch()[0].Get<uint32>(), LastIdentityID.load());
     // MergedWorlds devops (DevOpsNotes/plan.md section 22): in a rollover window the old release's process still gives out IDs from
     // the number just read, so this process starts a block above it
     if (sMWStandby->BesideOutgoing() == true)
@@ -2048,8 +2053,10 @@ void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDa
             identityIDs.push_back(result->Fetch()[0].Get<uint32>());
         while (result->NextRow());
     }
-    // MW-DEV stage 10 chunk 10.3: and its Ragnarok classes' identities in no save slot, with the links
-    if (QueryResult result = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {}", guid))
+    // MW-DEV stage 10 chunk 10.3: and its Ragnarok classes' identities in no save slot, with the links; MW-DEV chunk R1: and every identity of its
+    // placement rows (one a GM unlinked is named nowhere else), with the rows
+    if (QueryResult result = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {} UNION SELECT `identity` FROM "
+        "`mod_rowow_identity_placement` WHERE `guid` = {}", guid, guid))
     {
         do
             if (std::find(identityIDs.begin(), identityIDs.end(), result->Fetch()[0].Get<uint32>()) == identityIDs.end())
@@ -2059,6 +2066,7 @@ void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDa
     for (ObjectGuid::LowType identityID : identityIDs)
         DeleteIdentityRows(identityID, trans);
     trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {}", guid);
+    trans->Append("DELETE FROM `mod_rowow_identity_placement` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_slot` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_job_history` WHERE `guid` = {}", guid);

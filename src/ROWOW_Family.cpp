@@ -78,8 +78,9 @@ namespace
             identityID, family->PartnerID, family->FatherID, family->MotherID, family->ChildID, family->IsRingRemovalPending == true ? 1 : 0);
     }
 
-    // pc_try_adopt's answers, as the parent who asked is told (rAthena's are client messages; these say what's needed)
-    std::string GetAdoptRefusalText(int32 response, std::string const& babyName)
+    // pc_try_adopt's answers, as the parent who asked is told (rAthena's are client messages; these say what's needed).  className: the child's
+    // Ragnarok class (answer 10's)
+    std::string GetAdoptRefusalText(int32 response, std::string const& babyName, std::string const& className = std::string())
     {
         switch (response)
         {
@@ -92,6 +93,8 @@ namespace
             case ROWOW_ADOPT_LEVEL_70: return "You and your partner must both be at least base level 70 to adopt a child.";
             case ROWOW_ADOPT_MARRIED: return "You can't adopt a married character.";
             case ROWOW_ADOPT_BABY_JOBS_DISABLED: return "Adoption is not available right now.";
+            // MW-DEV chunk R1 (research 32 D1504): a Novice on a line whose next job has no Baby job (Gunslinger, Ninja, Star Gladiator, Soul Linker)
+            case ROWOW_ADOPT_NO_BABY_LINE: return babyName + "'s " + className + " line has no Baby jobs: a Baby " + className + " could never leave the Novice.";
             default: return "The adoption failed.";
         }
     }
@@ -178,9 +181,10 @@ ObjectGuid::LowType ROWOWMod::GetIdentityCharacterGUID(ObjectGuid::LowType ident
         if (guidIter != CharacterGUIDsByIdentityID.end())
             return guidIter->second;
     }
-    // MW-DEV stage 10 chunk 10.3: or a Ragnarok class's identity in no save slot (mod_rowow_class_identity)
-    QueryResult result = CharacterDatabase.Query("SELECT `guid` FROM `mod_rowow_identity_slot` WHERE `identity` = {} UNION SELECT `guid` FROM `mod_rowow_class_identity` WHERE `identity` = {}",
-        identityID, identityID);
+    // MW-DEV stage 10 chunk 10.3: or a Ragnarok class's identity in no save slot (mod_rowow_class_identity); MW-DEV chunk R1: or one named only by its
+    // placement row (a GM unlinked it: mod_rowow_identity_placement, the identity -> character index)
+    QueryResult result = CharacterDatabase.Query("SELECT `guid` FROM `mod_rowow_identity_slot` WHERE `identity` = {} UNION SELECT `guid` FROM `mod_rowow_class_identity` WHERE `identity` = {} "
+        "UNION SELECT `guid` FROM `mod_rowow_identity_placement` WHERE `identity` = {}", identityID, identityID, identityID);
     if (!result)
         return 0;
     ObjectGuid::LowType characterGUID = result->Fetch()[0].Get<uint32>();
@@ -420,12 +424,20 @@ int32 ROWOWMod::PCTryAdopt(Player* p1, Player* p2, Player* baby, bool isAnswer)
         return ROWOW_ADOPT_MARRIED;
     if (IsAdoptableJob(babyIdentity->JobID) == false)
         return ROWOW_ADOPT_NOT_NOVICE;
+    // MW-DEV chunk R1 (research 32 D1504, O-038's default): a linked child whose class line goes on past where a Baby stops (a Novice on the Gunslinger,
+    // Ninja, Star Gladiator or Soul Linker line) would stay a Novice for ever: refused, before the popup (the request asks this first)
+    if (IsBabyLineDeadEnd(baby, *babyIdentity) == true)
+        return ROWOW_ADOPT_NO_BABY_LINE;
     return ROWOW_ADOPT_ALLOWED;
 }
 
 void ROWOWMod::SendAdoptRefusal(Player* player, Player* baby, int32 response)
 {
-    SendText(player, GetAdoptRefusalText(response, baby != nullptr ? baby->GetName() : std::string("The child")));
+    // MW-DEV chunk R1: answer 10 names the child's class (D1504)
+    std::string className;
+    if (response == ROWOW_ADOPT_NO_BABY_LINE && baby != nullptr)
+        IsBabyLineDeadEnd(baby, *GetIdentity(baby), &className);
+    SendText(player, GetAdoptRefusalText(response, baby != nullptr ? baby->GetName() : std::string("The child"), className));
 }
 
 bool ROWOWMod::PCAdoptRequest(Player* parent, Player* baby)
@@ -448,6 +460,13 @@ bool ROWOWMod::PCAdoptRequest(Player* parent, Player* baby)
     if (response != ROWOW_ADOPT_ALLOWED)
     {
         SendAdoptRefusal(parent, baby, response);
+        // MW-DEV chunk R1 (research 32 3.3): answer 10 is told to the child as well, before any popup
+        if (response == ROWOW_ADOPT_NO_BABY_LINE)
+        {
+            std::string className;
+            IsBabyLineDeadEnd(baby, *GetIdentity(baby), &className);
+            SendText(baby, GetAdoptRefusalText(response, baby->GetName(), className));
+        }
         return false;
     }
     {
@@ -518,7 +537,10 @@ bool ROWOWMod::PCAdoption(Player* p1, Player* p2, Player* baby)
     if (response != ROWOW_ADOPT_ALLOWED)
     {
         SendAdoptRefusal(p1, baby, response);
-        SendText(baby, "The adoption failed: " + GetAdoptRefusalText(response, baby->GetName()));
+        std::string className;
+        if (response == ROWOW_ADOPT_NO_BABY_LINE)
+            IsBabyLineDeadEnd(baby, *GetIdentity(baby), &className);
+        SendText(baby, "The adoption failed: " + GetAdoptRefusalText(response, baby->GetName(), className));
         return false;
     }
     ROWOWIdentity* babyIdentity = GetIdentity(baby);
@@ -534,7 +556,7 @@ bool ROWOWMod::PCAdoption(Player* p1, Player* p2, Player* baby)
     uint32 jobLevel = babyIdentity->JobLevel;
     uint32 jobExp = babyIdentity->JobExp;
     uint16 oldJobID = babyIdentity->JobID;
-    PCJobChange(baby, uint16(babyJobID));
+    PCJobChange(baby, uint16(babyJobID), false, true); // MW-DEV chunk R1 (research 32 D1503): the one adoption change of the line rule (T250)
     if (babyIdentity->JobID != uint16(babyJobID))
     {
         SendText(p1, "The adoption failed: " + baby->GetName() + "'s job couldn't change.");
