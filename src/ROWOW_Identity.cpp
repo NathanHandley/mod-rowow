@@ -2185,14 +2185,6 @@ bool ROWOWMod::IsSpellKeptInROForm(SpellInfo const* spellInfo) const
     return spellInfo->HasEffect(SPELL_EFFECT_LANGUAGE);
 }
 
-bool ROWOWMod::IsSpellKeptInROForm(Player const* player, SpellInfo const* spellInfo) const
-{
-    // What the form keeps for every character, and with Midgard Wayfarer (Nathan 2026-11-10) any companion pet's summon too
-    if (IsSpellKeptInROForm(spellInfo) == true)
-        return true;
-    return IsCompanionPetSpell(spellInfo) == true && HasMidgardWayfarer(player) == true;
-}
-
 bool ROWOWMod::IsROCompanionPetSpell(SpellInfo const* spellInfo) const
 {
     // An RO companion pet's summon (the converter's RoCompanionPetsMap.csv): an RO spell summoning a minipet
@@ -2225,14 +2217,6 @@ bool ROWOWMod::IsROCompanionPetCarrier(ItemTemplate const* itemTemplate) const
     return IsROCompanionPetSpell(sSpellMgr->GetSpellInfo(itemTemplate->Spells[1].SpellId));
 }
 
-bool ROWOWMod::IsCompanionPetCarrier(ItemTemplate const* itemTemplate) const
-{
-    // Any companion pet's carrier, RO's or not, the same way
-    if (itemTemplate == nullptr || (itemTemplate->Spells[0].SpellId != 483 && itemTemplate->Spells[0].SpellId != 55884))
-        return false;
-    return IsCompanionPetSpell(sSpellMgr->GetSpellInfo(itemTemplate->Spells[1].SpellId));
-}
-
 bool ROWOWMod::IsSoldForZeny(uint32 itemTemplateID) const
 {
     // The RO items (mod_rowow_item), and the converter's RO companion carriers in the RO item range, which have no RO item row: their price is zeny
@@ -2242,36 +2226,6 @@ bool ROWOWMod::IsSoldForZeny(uint32 itemTemplateID) const
     if (MWWorlds::GetItemWorld(itemTemplateID) != MW_WORLD_MIDGARD)
         return false;
     return IsROCompanionPetCarrier(sObjectMgr->GetItemTemplate(itemTemplateID));
-}
-
-bool ROWOWMod::IsCompanionPetCarrierUsableInROForm(Player const* player, ItemTemplate const* itemTemplate) const
-{
-    // An RO companion's carrier always, and with Midgard Wayfarer any companion's
-    if (IsROCompanionPetCarrier(itemTemplate) == true)
-        return true;
-    return IsCompanionPetCarrier(itemTemplate) == true && HasMidgardWayfarer(player) == true;
-}
-
-void ROWOWMod::OpenWayfarerCompanions(Player* player)
-{
-    // Midgard Wayfarer earned in the form: the companion pets the arrival hid come back (with Midgard Worldwalker nothing was hidden)
-    ROWOWIdentity* identity = GetIdentity(player);
-    if (identity->IsInForm == false || identity->HiddenSpellIDs.empty() == true || HasMidgardWayfarer(player) == false)
-        return;
-    bool isAnySent = false;
-    for (auto spellIter = identity->HiddenSpellIDs.begin(); spellIter != identity->HiddenSpellIDs.end();)
-    {
-        if (IsCompanionPetSpell(sSpellMgr->GetSpellInfo(*spellIter)) == false)
-        {
-            ++spellIter;
-            continue;
-        }
-        SendQuietSpellChange(player, *spellIter, true);
-        spellIter = identity->HiddenSpellIDs.erase(spellIter);
-        isAnySent = true;
-    }
-    if (isAnySent == true)
-        ChatHandler(player->GetSession()).SendSysMessage("Midgard Wayfarer: your companion pets are open to you in Midgard.");
 }
 
 void ROWOWMod::EnterROForm(Player* player)
@@ -2301,7 +2255,8 @@ void ROWOWMod::EnterROForm(Player* player)
         ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made again (a reset): its record follows
     }
 
-    // The world travel spell's way back on the form's action bars is World Return (identities from before it had the travel spell itself)
+    // The world travel spell's way back on the form's action bars is World Return (identities from before it had the travel spell itself, and since R4
+    // one the player dragged from the form's book: both make the same trip, so the swap is meant)
     for (auto& actionByButton : identity->ActionsByButton)
     {
         if (actionByButton.second == ROWOW_SPELL_WORLD_TRAVEL)
@@ -2329,20 +2284,15 @@ void ROWOWMod::EnterROForm(Player* player)
     // The form's carried set on the character, the character's own put away, before anything reads the RO equipment in it
     UpdateCarriedSet(player, *identity);
 
-    // The client forgets the character's spells (the server keeps them, and refuses them while in the form), keeping the form's
-    // With Midgard Worldwalker (Nathan 2026-11-09) none are forgotten: the character's own spells stay known in the form, their passives stay on
-    // (CompleteROFormChange suspends the hidden spells' only) and they may be cast (IsWorldwalkerOpen)
+    // The client forgets the character's spells (the server keeps them, and refuses them while in the form), keeping the form's.  For every
+    // character (18.24c, D622, D747: Midgard Worldwalker opens nothing any more)
     identity->HiddenSpellIDs.clear();
-    bool isWorldwalkerOpen = HasMidgardWorldwalker(player);
-    GetWorldIdentityState(player)->IsWorldwalkerOpen = isWorldwalkerOpen;
     uint8 activeSpec = player->GetActiveSpec();
     for (auto const& spellByID : player->GetSpellMap())
     {
-        if (isWorldwalkerOpen == true)
-            break;
         if (spellByID.second->State == PLAYERSPELL_REMOVED || spellByID.second->Active == false || spellByID.second->IsInSpec(activeSpec) == false)
             continue;
-        if (IsSpellKeptInROForm(player, sSpellMgr->GetSpellInfo(spellByID.first)) == true)
+        if (IsSpellKeptInROForm(sSpellMgr->GetSpellInfo(spellByID.first)) == true)
             continue;
         identity->HiddenSpellIDs.push_back(spellByID.first);
     }
@@ -2350,8 +2300,6 @@ void ROWOWMod::EnterROForm(Player* player)
     // while all are held), which is the one the client knows and whose passive aura is on
     for (auto const& talentBySpellID : player->GetTalentMap())
     {
-        if (isWorldwalkerOpen == true)
-            break;
         if (talentBySpellID.second->State == PLAYERSPELL_REMOVED || (talentBySpellID.second->specMask & player->GetActiveSpecMask()) == 0 || talentBySpellID.second->inSpellBook == true)
             continue;
         if (talentBySpellID.second->effectSpell == 0)
@@ -2365,10 +2313,9 @@ void ROWOWMod::EnterROForm(Player* player)
 
     // Zeny, the identity's level and maximums, and its HP and SP.  The form is the whole character: its pool, SP (its own power index,
     // POWER_RO_SP), is its only power and the one shown, so the character's own have maximum 0 in it (the core's form power mask) and come back
-    // on leaving at the values saved above.  With Midgard Worldwalker the character's own abilities are open in the form, so its classes' powers
-    // stay with them, live, under the SP (a Warrior's rage, a Bard's mana: not set here, not saved and put back)
+    // on leaving at the values saved above
     player->SetMoney(identity->Zeny);
-    player->SetFormPowerMask(GetROFormPowerMask(player, isWorldwalkerOpen), POWER_RO_SP);
+    player->SetFormPowerMask(GetROFormPowerMask(), POWER_RO_SP);
     player->setPowerType(POWER_RO_SP);
     RefreshROFormValues(player, *identity);
     if (player->IsAlive() == true)
@@ -2424,8 +2371,8 @@ void ROWOWMod::CompleteROFormChange(Player* player)
         {
             // Leave the character's things behind: its pets and totems, its buffs, mount and shapeshift, and the passive auras of its
             // hidden spells and talents (no stat, regen or proc of the character's acts on the form).  Taking off an aura that raised
-            // max health also takes that much health, so the form's HP and SP are put back after.  So are the character's own powers that are
-            // live in the form (Midgard Worldwalker): taking off a Warrior's stance would empty its rage (the stock stance change)
+            // max health also takes that much health, so the form's HP and SP are put back after.  So are any stock powers live in the form (the
+            // form power mask's: none since 18.24c, D622, but kept for a form that has them; taking off a Warrior's stance would empty its rage)
             uint32 formHealth = player->GetHealth();
             uint32 formSP = player->GetPower(POWER_RO_SP);
             uint32 livePowerMask = player->GetFormPowerMask();
@@ -3200,11 +3147,7 @@ void ROWOWMod::StartWorldTravel(Player* player)
         SendRagnarokContentMissingMessage(player); // Optional content (ROWOW_Content.cpp): no way in without it
         return;
     }
-    if (identity->Exists == false)
-    {
-        ChatHandler(player->GetSession()).SendSysMessage("Make your Ragnarok Online character first.");
-        return;
-    }
+    // (R4: with no identity yet the arrival makes one, as it does for a cast from the book: EnterROForm, D579)
     StopViewingROSet(player);
     identity->WorldTravelRequestTick = GetTick();
     player->CastSpell(player, ROWOW_SPELL_WORLD_TRAVEL, false);
@@ -3212,16 +3155,20 @@ void ROWOWMod::StartWorldTravel(Player* player)
 
 bool ROWOWMod::IsWorldTravelRequested(Player* player) const
 {
+    // The Enter button's request, or (R4: the spell is cast from anywhere) a travel cast under way: a class or identity change waits for it.  The far
+    // teleport after the cast is the callers' IsBeingTeleported
     ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-    return identity != nullptr && identity->WorldTravelRequestTick != 0 && GetTick() - identity->WorldTravelRequestTick < ROWOW_WORLD_TRAVEL_REQUEST_TIME_IN_MS;
+    if (identity != nullptr && identity->WorldTravelRequestTick != 0 && GetTick() - identity->WorldTravelRequestTick < ROWOW_WORLD_TRAVEL_REQUEST_TIME_IN_MS)
+        return true;
+    return player->FindCurrentSpellBySpellId(ROWOW_SPELL_WORLD_TRAVEL) != nullptr;
 }
 
 void ROWOWMod::SendWorldTravelSpellsToClient(Player* player) const
 {
-    // The RO world's spell book has World Return and Order, and the book out of it neither (the way in is the Ragnarok page).  The travel spell itself is
-    // never shown.  After the spells the client was sent on arriving (it was sent all it knows), so quietly
+    // The RO world's spell book has World Return and Order, and the book out of it neither.  The travel spell is shown in every world (R4, research
+    // 15e W.4, D643): nothing is sent for it (the client knows it from the spells it was sent).  After the spells the client was sent on arriving (it
+    // was sent all it knows), so quietly
     bool isInForm = IsInROForm(player);
-    SendQuietSpellChange(player, ROWOW_SPELL_WORLD_TRAVEL, false);
     for (uint32 spellID : { uint32(ROWOW_SPELL_WORLD_RETURN), uint32(ROWOW_SPELL_FOLLOWER_ORDER) })
         if (player->HasSpell(spellID) == true)
             SendQuietSpellChange(player, spellID, isInForm);
@@ -3332,8 +3279,8 @@ void ROWOWMod::RefreshROFormLook(Player* player)
 {
     // The look's job (the job sprite picked, else the slot's own job: GetIdentityLookJob), in the character's gender: riding its Peco, the job's mounted
     // body (R9.5; the converter's job key with "_riding")
-    // ... while the character's identity for the world is the Ragnarok one: with another (Midgard Wayfarer) the form keeps everything but the body
-    // shown.  RefreshWorldIdentityLook does all of it, as a client hidden aura (no buff icon, nothing to click off)
+    // ... while the character's identity for the world is the Ragnarok one: with another (free for every character since 18.24c, D747) the form keeps
+    // everything but the body shown.  RefreshWorldIdentityLook does all of it, as a client hidden aura (no buff icon, nothing to click off)
     RefreshWorldIdentityLook(player);
 }
 
@@ -3361,10 +3308,6 @@ void ROWOWMod::LeaveROForm(Player* player)
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->IsInForm == false)
         return;
-
-    // With Midgard Worldwalker the character's own powers were live in the form: they leave with the values they have now, not the ones they
-    // came in with (the form power mask is still the form's here)
-    KeepLiveWoWPowers(player, *identity);
 
     // The form's values to keep, and its statuses (leaving the RO world is RO's logout, also to its party, and its pet stays behind).  The arrival
     // invincibility is the form's
@@ -3430,7 +3373,6 @@ void ROWOWMod::LeaveROForm(Player* player)
         player->SendInitialActionButtons();
     }
     identity->HiddenSpellIDs.clear();
-    GetWorldIdentityState(player)->IsWorldwalkerOpen = false;
 
     identity->IsFormDeparturePending = true;
     identity->IsFormArrivalPending = false;
@@ -3446,14 +3388,10 @@ void ROWOWMod::SendROFormStateToClient(Player* player) const
     player->SendDirectMessage(&data);
 }
 
-uint32 ROWOWMod::GetROFormPowerMask(Player const* player, bool isWorldwalkerOpen) const
+uint32 ROWOWMod::GetROFormPowerMask() const
 {
-    // The form's pool, SP, is its only power, unless the character's own abilities are open in the form: then its classes' powers too (live:
-    // KeepLiveWoWPowers)
-    uint32 formPowerMask = 1u << POWER_RO_SP;
-    if (isWorldwalkerOpen == true)
-        formPowerMask |= player->GetClassSetPowerMask();
-    return formPowerMask;
+    // The form's pool, SP, is its only power (18.24c, D622: no achievement keeps the character's own powers live in the form)
+    return 1u << POWER_RO_SP;
 }
 
 Powers ROWOWMod::SPPower(Unit const* unit)
@@ -3466,55 +3404,6 @@ void ROWOWMod::SyncIdentitySP(Player* player, ROWOWIdentity& identity) const
     if (identity.IsInForm == false || player->IsAlive() == false || identity.LoginDeathTimer != 0 || player->GetMaxPower(POWER_RO_SP) == 0)
         return;
     identity.SP = player->GetPower(POWER_RO_SP);
-}
-
-void ROWOWMod::KeepLiveWoWPowers(Player* player, ROWOWIdentity& identity) const
-{
-    if (identity.IsInForm == false)
-        return;
-    uint32 formPowerMask = player->GetFormPowerMask();
-    for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
-        if ((formPowerMask & (1u << powerIndex)) != 0)
-            player->SetGameFormOwnPower(Powers(powerIndex), player->GetPower(Powers(powerIndex)));
-}
-
-void ROWOWMod::OpenWorldwalker(Player* player)
-{
-    // Midgard Worldwalker earned in the form: what the arrival hid and suspended comes back, as leaving the form brings it back (LeaveROForm,
-    // CompleteROFormChange), and from now the form is as one that arrived with the achievement
-    ROWOWIdentity* identity = GetIdentity(player);
-    ROWOWWorldIdentityState* state = GetWorldIdentityState(player);
-    if (identity->IsInForm == false || state->IsWorldwalkerOpen == true)
-        return;
-    state->IsWorldwalkerOpen = true;
-    uint32 formHealth = player->GetHealth();
-    uint32 formSP = player->GetPower(POWER_RO_SP);
-    // Its own abilities' powers with them (EnterROForm), live from now: the ones that open come back at the values the character came in with
-    // (they were 0 in the form), after the passives below have put their maximums back
-    uint32 openedPowerMask = GetROFormPowerMask(player, true) & ~player->GetFormPowerMask();
-    player->SetFormPowerMask(GetROFormPowerMask(player, true), POWER_RO_SP);
-    for (uint32 spellID : identity->HiddenSpellIDs)
-        if (IsHiddenSpellShownAgain(player, spellID) == true)
-            SendQuietSpellChange(player, spellID, true);
-    identity->HiddenSpellIDs.clear();
-    for (uint32 spellID : identity->SuspendedPassiveSpellIDs)
-    {
-        SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellID);
-        if (spellInfo != nullptr && (player->HasSpell(spellID) == true || player->HasTalentInEffect(spellID, player->GetActiveSpec()) == true) &&
-            player->IsNeedCastPassiveSpellAtLearn(spellInfo) == true && player->HasAura(spellID) == false)
-            player->CastSpell(player, spellID, true);
-    }
-    identity->SuspendedPassiveSpellIDs.clear();
-    // The passives coming back change maximums the form overrides: the form's HP and SP stay what they were
-    if (player->IsAlive() == true)
-    {
-        player->SetHealth(std::min(formHealth, player->GetMaxHealth()));
-        player->SetPower(POWER_RO_SP, std::min(formSP, player->GetMaxPower(POWER_RO_SP)));
-        for (uint8 powerIndex = 0; powerIndex < MAX_STOCK_POWERS; powerIndex++)
-            if ((openedPowerMask & (1u << powerIndex)) != 0)
-                player->SetPower(Powers(powerIndex), std::min(player->GetGameFormOwnValues().powers[powerIndex], player->GetMaxPower(Powers(powerIndex))));
-    }
-    ChatHandler(player->GetSession()).SendSysMessage("Midgard Worldwalker: your own abilities are open to you in Midgard.");
 }
 
 bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinationOut)

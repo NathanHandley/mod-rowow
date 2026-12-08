@@ -58,44 +58,6 @@ namespace
         ChatHandler(player->GetSession()).SendSysMessage("You can't do that as your Ragnarok Online self.");
     }
 
-    bool IsSpellRefusedWithWorldwalker(Player const* player, SpellInfo const* spellInfo)
-    {
-        // Midgard Worldwalker opens the character's own (Azeroth and Norrath) spells in the RO world, but not the ones that would break its rules: a
-        // stance or shapeshift form other than a Druid's (Nathan 2026-11-28; ROWOWMod::IsDruidFormSpell, never a flight form: no one flies in the RO
-        // world), a teleport, a leap, blink or charge (RO has its own ways to travel, and its maps their own rules for them: noteleport, nowarp, noreturn,
-        // nomemo), a resurrection (an RO death is RO's), and anything at all where the map allows no skills (noskill)
-        if (spellInfo->HasAura(SPELL_AURA_MOD_SHAPESHIFT) == true && ROWOW->IsDruidFormSpell(spellInfo) == false)
-            return true;
-        if (ROWOW->HasMapFlag(player, "noskill") == true)
-            return true;
-        for (uint8 effectIndex = 0; effectIndex < MAX_SPELL_EFFECTS; effectIndex++)
-        {
-            switch (spellInfo->Effects[effectIndex].Effect)
-            {
-                case SPELL_EFFECT_TELEPORT_UNITS:
-                case SPELL_EFFECT_TELEPORT_UNITS_FACE_CASTER:
-                case SPELL_EFFECT_BIND:
-                case SPELL_EFFECT_STUCK:
-                case SPELL_EFFECT_SUMMON_PLAYER:
-                case SPELL_EFFECT_LEAP:
-                case SPELL_EFFECT_LEAP_BACK:
-                case SPELL_EFFECT_JUMP:
-                case SPELL_EFFECT_JUMP_DEST:
-                case SPELL_EFFECT_CHARGE:
-                case SPELL_EFFECT_CHARGE_DEST:
-                case SPELL_EFFECT_PULL_TOWARDS:
-                case SPELL_EFFECT_PULL_TOWARDS_DEST:
-                case SPELL_EFFECT_RESURRECT:
-                case SPELL_EFFECT_RESURRECT_NEW:
-                case SPELL_EFFECT_SELF_RESURRECT:
-                    return true;
-                default:
-                    break;
-            }
-        }
-        return false;
-    }
-
     bool IsAuctionSaleRestricted(Player* player, WorldPacket const& packet)
     {
         // CMSG_AUCTION_SELL_ITEM: the auctioneer, the item count, then each item's GUID and count.  A short packet throws as the handler's
@@ -571,17 +533,20 @@ public:
         if (ROWOW->IsEnabled == false)
             return;
 
-        // Every character has the world travel spells (new ones start with the first), which the spell book shows only in the RO world (World Return).
-        // Added without learnSpell's learn packet: the client puts a spell it's told was learned on an empty action bar button (up to level 10), and
-        // these are never the character's own buttons (the form's bars are its identity's, and the way in is the Ragnarok page).  The client is told
-        // quietly after, by SendWorldTravelSpellsToClient
+        // Every character has the world travel spells (new ones start with the first).  The travel spell is in the spell book in every world (R4,
+        // research 15e W.4, D643); World Return and Order only in the RO world.  Added without learnSpell's learn packet: the client puts a spell it's
+        // told was learned on an empty action bar button (up to level 10), and World Return and Order are never the character's own buttons (the form's
+        // bars are its identity's).  The client is told quietly after, by SendWorldTravelSpellsToClient
         bool isTravelSpellOnButtons = false;
         for (uint32 spellID : { uint32(ROWOW_SPELL_WORLD_TRAVEL), uint32(ROWOW_SPELL_WORLD_RETURN), uint32(ROWOW_SPELL_FOLLOWER_ORDER) })
         {
             if (player->HasSpell(spellID) == false && sSpellMgr->GetSpellInfo(spellID) != nullptr && sScriptMgr->OnPlayerCanLearnSpell(player, spellID) == true)
                 if (player->addSpell(spellID, SPEC_MASK_ALL, true) == true)
                     sScriptMgr->OnPlayerLearnSpell(player, spellID);
-            // One the client placed before (characters made before this) comes off the character's own buttons
+            // One the client placed before (characters made before this) comes off the character's own buttons; the travel spell stays where the
+            // player put it (R4: it is cast from the book or a button in every world)
+            if (spellID == ROWOW_SPELL_WORLD_TRAVEL)
+                continue;
             for (uint8 button = 0; button < MAX_ACTION_BUTTONS; ++button)
             {
                 ActionButton const* actionButton = player->GetActionButton(button);
@@ -741,8 +706,6 @@ public:
         ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
         if (identity == nullptr)
             return;
-        if (identity->IsInForm == true)
-            ROWOW->KeepLiveWoWPowers(player, *identity); // With Midgard Worldwalker its own powers are live in the form: saved as they are now
         ROWOW->SaveIdentity(player, trans, values.IsInventorySaved);
     }
 
@@ -781,7 +744,7 @@ public:
     void OnPlayerAfterUpdateMaxPower(Player* player, Powers& power, float& value) override
     {
         // The form's SP maximum (its own power index, which the form's power mask makes active: the core asks for it only then).  The mana is
-        // the character's own (with Midgard Worldwalker) or has no maximum in the form
+        // the character's own, which has no maximum in the form (18.24c, D622: no achievement keeps it live there)
         ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
         if (identity != nullptr && identity->IsInForm == true && power == POWER_RO_SP)
             value = float(identity->Status.MaxSP);
@@ -800,7 +763,7 @@ public:
     void OnPlayerClassSetChanged(Player* player) override
     {
         // A class switch sent the client the whole spell book again (the core's live profile reload): World Return and Order are shown only
-        // in the RO world, and the travel spell never, so they're quietly taken off it again as after the login's (MWDevNotes TODO T28)
+        // in the RO world, so they're quietly taken off it again as after the login's (MWDevNotes TODO T28); the travel spell stays (R4)
         if (ROWOW->IsEnabled == false || player->IsInWorld() == false)
             return;
         ROWOW->SendWorldTravelSpellsToClient(player);
@@ -828,12 +791,8 @@ public:
 
     bool OnPlayerCanCastItemUseSpell(Player* player, Item* item, SpellCastTargets const& /*targets*/, uint8 /*cast_count*/, uint32 /*glyphIndex*/) override
     {
-        // Only RO items work in the form, and the carriers of RO companion pets (with Midgard Wayfarer, of any companion pet)
-        if (item == nullptr || ROWOW->IsInROForm(player) == false || ROWOW->IsROItemTemplate(item->GetEntry()) == true || ROWOW->IsCompanionPetCarrierUsableInROForm(player, item->GetTemplate()) == true)
-            return true;
-        // ... and with Midgard Worldwalker the character's own (what it still wears: its bags are put away).  What its spell may not do in the RO
-        // world is refused as the cast is checked (ROWOW_IdentityAllSpellScript::OnSpellCheckCast)
-        if (ROWOW->IsWorldwalkerOpen(player) == true)
+        // Only RO items work in the form, and the carriers of RO companion pets (18.24c, D622: no achievement opens the character's own)
+        if (item == nullptr || ROWOW->IsInROForm(player) == false || ROWOW->IsROItemTemplate(item->GetEntry()) == true || ROWOW->IsROCompanionPetCarrier(item->GetTemplate()) == true)
             return true;
         SendNotInROFormMessage(player);
         return false;
@@ -1187,23 +1146,9 @@ public:
         if (caster == nullptr || caster->IsPlayer() == false || ROWOW->IsInROForm(caster->ToPlayer()) == false)
             return;
         if (spell->m_CastItem != nullptr)
-        {
-            // ... but for what Midgard Worldwalker never opens, from the character's own items too (a hearthstone, a rocket boot)
-            if (ROWOW->IsWorldwalkerOpen(caster->ToPlayer()) == true && ROWOW->IsROItemTemplate(spell->m_CastItem->GetEntry()) == false
-                && ROWOW->IsCompanionPetCarrierUsableInROForm(caster->ToPlayer(), spell->m_CastItem->GetTemplate()) == false
-                && IsSpellRefusedWithWorldwalker(caster->ToPlayer(), spell->GetSpellInfo()) == true)
-                res = SPELL_FAILED_NOT_HERE;
+            return; // (OnPlayerCanCastItemUseSpell)
+        if (ROWOW->IsSpellKeptInROForm(spell->GetSpellInfo()) == true || ROWOW->IsIdentitySkillSpell(caster->ToPlayer(), spell->GetSpellInfo()->Id) == true)
             return;
-        }
-        if (ROWOW->IsSpellKeptInROForm(caster->ToPlayer(), spell->GetSpellInfo()) == true || ROWOW->IsIdentitySkillSpell(caster->ToPlayer(), spell->GetSpellInfo()->Id) == true)
-            return;
-        // Midgard Worldwalker: the character's own spells too, but for the ones the RO world has no place for (IsSpellRefusedWithWorldwalker)
-        if (ROWOW->IsWorldwalkerOpen(caster->ToPlayer()) == true)
-        {
-            if (IsSpellRefusedWithWorldwalker(caster->ToPlayer(), spell->GetSpellInfo()) == true)
-                res = SPELL_FAILED_NOT_HERE;
-            return;
-        }
         // A skill item (Abracadabra's pick) is cast at its own level without being learned (SkillCastAbraSkill)
         uint16 skillID = 0;
         uint16 skillLevel = 0;
@@ -1234,12 +1179,8 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
             ROWOW->SendRagnarokContentMissingMessage(player);
             return SPELL_FAILED_DONT_REPORT;
         }
-        // The way in is the character window's Ragnarok page (its Enter button, .ro enter), not the spell itself (an old action button, a macro)
-        if (ROWOW->IsROMap(player->GetMapId()) == false && ROWOW->IsWorldTravelRequested(player) == false)
-        {
-            ChatHandler(player->GetSession()).SendSysMessage("Travel to Ragnarok Online from the Ragnarok page of your character window.");
-            return SPELL_FAILED_DONT_REPORT;
-        }
+        // (R4, research 15e W.4, D643: cast from the book, a button or a macro in every world, as from the Ragnarok page's Enter; combat is the spell's
+        // attribute, refused by the core before this)
         ROWOWPosition destination;
         if (ROWOW->GetWorldTravelDestination(player, destination) == false)
             return SPELL_FAILED_NOT_HERE;

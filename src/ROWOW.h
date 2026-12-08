@@ -2075,11 +2075,12 @@ struct ROWOWIdentitySlot
 };
 
 // The Midgard achievements (Nathan 2026-11-09): earned on the WoW character by what any of its identities reached (the converter's Ragnarok
-// AchievementData.csv has the rows, in Other Worlds > Ragnarok; they have no criteria, so only GrantMidgardAchievements gives them).  Each unlocks
-// something of the character's identities across the worlds, which HasMidgardPathfinder, HasMidgardWayfarer and HasMidgardWorldwalker tell
-#define ROWOW_ACHIEVEMENT_MIDGARD_PATHFINDER              5300 // The Ragnarok identity may be shown outside the RO world
-#define ROWOW_ACHIEVEMENT_MIDGARD_WAYFARER                5301 // A non-Ragnarok identity may be shown in the RO world
-#define ROWOW_ACHIEVEMENT_MIDGARD_WORLDWALKER             5302 // The character's own (Azeroth and Norrath) abilities may be used in the RO world
+// AchievementData.csv has the rows, in Other Worlds > Ragnarok; they have no criteria, so only GrantMidgardAchievements gives them).  They have no
+// effect since 18.24c (D622, D747: what they unlocked is free or closed for every character); HasMidgardPathfinder, HasMidgardWayfarer and
+// HasMidgardWorldwalker stay as plain queries (Wayfarer is the Ragnarok Secondary lock from 18.24a)
+#define ROWOW_ACHIEVEMENT_MIDGARD_PATHFINDER              5300 // Base level 10
+#define ROWOW_ACHIEVEMENT_MIDGARD_WAYFARER                5301 // Base level 30 (the Ragnarok Secondary lock from 18.24a)
+#define ROWOW_ACHIEVEMENT_MIDGARD_WORLDWALKER             5302 // A Transcendent second job at Job level 70
 #define ROWOW_ACHIEVEMENT_MIDGARD_PATHFINDER_BASE_LEVEL   10
 #define ROWOW_ACHIEVEMENT_MIDGARD_WAYFARER_BASE_LEVEL     30
 // Midgard Worldwalker is no Base level's (Nathan 2026-11-11, was Base level 90): a Transcendent second job (Lord Knight .. Gypsy, their Peco forms
@@ -2114,8 +2115,7 @@ enum ROWOWWorldIdentityType : uint8
 };
 #define ROWOW_WORLD_IDENTITY_COUNT_WITHOUT_COH      3       // The identities a server without mod-cityofheroes tells the client of
 #define ROWOW_WORLD_IDENTITY_LOCK_NONE              '0'
-#define ROWOW_WORLD_IDENTITY_LOCK_PATHFINDER        'P'     // Needs Midgard Pathfinder (the Ragnarok identity out of Midgard)
-#define ROWOW_WORLD_IDENTITY_LOCK_WAYFARER          'W'     // Needs Midgard Wayfarer (another identity in Midgard)
+// 'P' (Midgard Pathfinder) and 'W' (Midgard Wayfarer) are retired since 18.24c (D747) and never reused: an older client still holds their texts
 #define ROWOW_WORLD_IDENTITY_LOCK_NO_RO_CHARACTER   'C'     // No Ragnarok Online character in any save slot
 #define ROWOW_WORLD_IDENTITY_LOCK_NO_EVERQUEST      'E'     // The character has no EverQuest look
 #define ROWOW_WORLD_IDENTITY_LOCK_BATTLEGROUND      'B'     // In a battleground or arena: the Warcraft identity is shown there, and can't be changed
@@ -2136,7 +2136,6 @@ struct ROWOWWorldIdentityState : public DataMap::Base
     uint8 Chosen[ROWOW_WORLD_COUNT] = { ROWOW_WORLD_IDENTITY_WARCRAFT, ROWOW_WORLD_IDENTITY_EVERQUEST, ROWOW_WORLD_IDENTITY_RAGNAROK, ROWOW_WORLD_IDENTITY_CITY_OF_HEROES }; // What was picked (the world's own until then)
     uint32 CheckTimer = ROWOW_WORLD_IDENTITY_CHECK_TIME_IN_MS; // Starts due
     std::string SentMessage; // The last ROWOWIDENT the client was sent: sent again only when it changes
-    bool IsWorldwalkerOpen = false; // In the RO form with Midgard Worldwalker: the character's own spells were left known (EnterROForm, OpenWorldwalker)
     bool IsOnMount = false; // Was on a WoW mount at the last update: the look is made right at once when it changes (UpdateWorldIdentity)
     uint32 MountSpellID = 0; // ... and the spell of that mount's aura (one mount cast over another never leaves the character off a mount)
     uint32 HiddenMountDisplayID = 0; // The mount's own display while the Peco is shown in its place (RefreshWorldIdentityMount): put back when it no longer is
@@ -2368,7 +2367,7 @@ struct ROWOWIdentity : public DataMap::Base
     // and combat puts the set away with the page still open.  A save slot picked on an open page shows that slot's bags (SelectIdentitySlot)
     bool IsPageShown = false;
     std::string PageAreaName; // The page's MAP: the area the identity is in in the RO world, found when the page asks for its bags (world thread)
-    uint64 WorldTravelRequestTick = 0; // When the Ragnarok page's Enter button asked for the world travel spell (.ro enter), the only way into the RO world
+    uint64 WorldTravelRequestTick = 0; // When the Ragnarok page's Enter button asked for the world travel spell (.ro enter): a busy test (IsWorldTravelRequested)
     bool IsLeavingForReset = false; // .ro identity reset takes the form off, on an RO map too, where CompleteROFormChange would put it back on
     bool IsArrivalFloorCheckPending = false; // Arrived on an RO map: the next update checks it isn't left in the air (CheckArrivalFloor)
     bool IsTeleportEntryLookPending = false; // An RO teleport (CLR_TELEPORT) is under way: its entry effect plays once it has landed (UpdateTeleportEntryLook)
@@ -2712,11 +2711,11 @@ public:
     void SendIdentitySlotsToClient(Player* player);
     std::string GetIdentitySlotDefaultName(uint8 slot) const { return fmt::format("Slot {}", slot); }
 
-    // The Midgard achievements (see ROWOW_ACHIEVEMENT_MIDGARD_*).  The three Has functions are the gates of what each unlocks: whether the character
-    // has earned the achievement, nothing else (false too while the achievement isn't in the server's Achievement.dbc)
-    bool HasMidgardPathfinder(Player const* player) const; // Base level 10: may show the Ragnarok identity outside the RO world
-    bool HasMidgardWayfarer(Player const* player) const; // Base level 30: may show a non-Ragnarok identity in the RO world
-    bool HasMidgardWorldwalker(Player const* player) const; // Transcendent second job at Job level 70: may use its own (Azeroth and Norrath) abilities in the RO world
+    // The Midgard achievements (see ROWOW_ACHIEVEMENT_MIDGARD_*).  The three Has functions tell whether the character has earned the achievement,
+    // nothing else (false too while the achievement isn't in the server's Achievement.dbc).  No effect since 18.24c (D622); repurposed later
+    bool HasMidgardPathfinder(Player const* player) const; // Base level 10
+    bool HasMidgardWayfarer(Player const* player) const; // Base level 30 (the Ragnarok Secondary lock from 18.24a)
+    bool HasMidgardWorldwalker(Player const* player) const; // Transcendent second job at Job level 70
     uint32 GetHighestBaseLevel(Player* player); // The highest Base level of the character's identities, every save slot's (0 with none)
     bool IsMidgardWorldwalkerJob(uint16 jobID, uint32 jobLevel) const; // A Transcendent second job at its max Job level (70)
     bool HasMidgardWorldwalkerJob(Player* player); // ... of any of the character's identities, every save slot's
@@ -2748,8 +2747,8 @@ public:
     // one in another save slot the new one has their head, whatever is passed
     bool CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor);
     void StartWorldTravel(Player* player); // The page's Enter button (.ro enter): the world travel spell's 8 second cast into the RO world
-    bool IsWorldTravelRequested(Player* player) const; // Out of the RO world, the world travel spell is only the Enter button's
-    void SendWorldTravelSpellsToClient(Player* player) const; // The book shows World Return in the RO world, and neither travel spell out of it
+    bool IsWorldTravelRequested(Player* player) const; // .ro enter's request, or a travel cast under way: a class or identity change waits (R4)
+    void SendWorldTravelSpellsToClient(Player* player) const; // The book shows the travel spell in every world (R4), World Return only in the RO world
 
     // Turning into the form and back, on arriving in and leaving the RO world (and at login).  These change the character's values,
     // spells and action bars, which works before the character is added to the map, so the client is first sent the character already
@@ -2794,7 +2793,7 @@ public:
     bool IsWorldIdentityLookAura(Player const* player, uint32 spellID) const; // An aura an identity put on (client hidden)
     void RefreshWorldIdentityLook(Player* player, bool isArriving = false); // The look of the identity for the world the character is in, put on (and any other it put on taken off); isArriving: on its way onto a map, before any client is sent the character
     Aura* AddWorldIdentityAura(Player* player, uint32 spellID); // A look's aura: client hidden, on a dead character too
-    void UpdateWorldIdentity(Player* player, uint32 diffInMS); // Once a second: the look, Worldwalker, and the client told of any change
+    void UpdateWorldIdentity(Player* player, uint32 diffInMS); // Once a second: the look, and the client told of any change
     void SendWorldIdentityToClient(Player* player, bool isForced); // ROWOWIDENT
     std::string GetJobDisplayName(uint16 jobID) const; // An RO job as players read it (Lord_Knight as "Lord Knight"), empty for no job
     std::string GetPlayerJobDisplayName(Player* player); // The job a player in the RO form shows (who list, unit tooltip), empty out of the form
@@ -2820,9 +2819,7 @@ public:
     bool GetContentWayOut(Player* player, uint32& mapIDOut, float& xOut, float& yOut, float& zOut, float& oOut); // Off the RO world: its return point, else home
     void SendRagnarokContentMissingMessage(Player* player) const; // Why it can't go to Midgard
     bool HandleContentCommand(ChatHandler* handler, std::string const& modeText, std::string const& nameText); // .ro content [on|off|auto] [player or account]
-    // Midgard Worldwalker's effect: in the RO form the character's own (Azeroth and Norrath) spells stay known, their passives stay on and they may be cast
-    bool IsWorldwalkerOpen(Player const* player) const;
-    uint32 GetROFormPowerMask(Player const* player, bool isWorldwalkerOpen) const; // The core's form power mask for the RO form (Player::SetFormPowerMask)
+    uint32 GetROFormPowerMask() const; // The core's form power mask for the RO form (Player::SetFormPowerMask): SP alone
     // The power a unit's RO SP is in: a player's is its own power index (POWER_RO_SP, MergedWorlds power step P5), a monster's, homunculus's,
     // mercenary's or follower's is its mana.  Any thread that may read the unit
     static Powers SPPower(Unit const* unit);
@@ -2830,25 +2827,17 @@ public:
     // in the form, alive, the SP maximum known (above 0) and not about to die again after its login.  Anything else (the maxima not ready yet,
     // dead: death empties the power) would write 0 over the saved SP.  The player's map thread
     void SyncIdentitySP(Player* player, ROWOWIdentity& identity) const;
-    // Midgard Worldwalker: a stock power in the RO form's power mask is the character's own and live in the form (not saved and put back).  Its
-    // value at this moment goes into the values put back on leaving and saved with the character row (the core's: Player::SetGameFormOwnPower).  The player's map thread
-    void KeepLiveWoWPowers(Player* player, ROWOWIdentity& identity) const;
-    void OpenWorldwalker(Player* player); // For a character already in the form (it just earned the achievement): its hidden spells and passives back
     void InitNewIdentity(ROWOWIdentity& identity) const; // A level 1 Novice (rAthena's new character), saving at the start point
     void GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity); // Its general bags, then its start items, worn where they go
     void GiveStartBags(Player* player); // A new identity's general bags: in the empty bag slots, then the bags, then by mail
     void GiveStartItemOrMail(Player* player, uint32 itemTemplateID, uint32 amount, Item** itemOut); // Into the bags, or by mail when there's no room
     void RestoreWoWShapeshift(Player* player, ROWOWIdentity& identity); // Leaving the form: the stance or form the character came in with
     bool IsInNpcClickRange(Player const* player, Creature const* creature) const; // npc_checknear: an RO NPC on an RO map answers from here
-    bool IsSpellKeptInROForm(SpellInfo const* spellInfo) const;
-    bool IsSpellKeptInROForm(Player const* player, SpellInfo const* spellInfo) const; // ... and with Midgard Wayfarer any companion pet's summon
+    bool IsSpellKeptInROForm(SpellInfo const* spellInfo) const; // The same for every character (18.24c, D623: no other companion pet's summon)
     bool IsROCompanionPetSpell(SpellInfo const* spellInfo) const; // An RO companion pet's summon, which the form keeps
     bool IsCompanionPetSpell(SpellInfo const* spellInfo) const; // Any companion pet's summon (a minipet's), RO's or not
-    bool IsROCompanionPetCarrier(ItemTemplate const* itemTemplate) const; // An item teaching an RO companion pet, which the form can use
-    bool IsCompanionPetCarrier(ItemTemplate const* itemTemplate) const; // An item teaching any companion pet
+    bool IsROCompanionPetCarrier(ItemTemplate const* itemTemplate) const; // An item teaching an RO companion pet, which the form can use (the only carrier it can)
     bool IsSoldForZeny(uint32 itemTemplateID) const; // An RO item or an RO companion pet's carrier: an RO shop's, sold and bought back for zeny in the form only
-    bool IsCompanionPetCarrierUsableInROForm(Player const* player, ItemTemplate const* itemTemplate) const; // RO's always, any with Midgard Wayfarer
-    void OpenWayfarerCompanions(Player* player); // For a character in the form that just earned Midgard Wayfarer: its hidden companion pets back
 
     // RO status (ROWOW_Status.cpp): the port of rAthena's pre-renewal status calculation for a player (status.cpp)
     void CalculateIdentityStatus(Player* player, ROWOWIdentity& identity) const; // status_calc_pc_sub
@@ -2888,7 +2877,7 @@ public:
 
     // RO natural HP and SP regen (status_natural_heal), in place of WoW's while in the form
     void UpdateNaturalRegen(Player* player, uint32 diff);
-    // Druid forms in the RO form (Midgard Worldwalker): which spells are one (no flight form), and what each update keeps right for one (the
+    // Druid forms in the RO form (Midgard Worldwalker's; unreachable since 18.24c, kept for A8b's audit): which spells are one (no flight form), and what each update keeps right for one (the
     // RO attack delay, and the energy and rage of Cat and Bear Form)
     static bool IsDruidFormSpell(SpellInfo const* spellInfo);
     void UpdateDruidForm(Player* player, uint32 diff);
