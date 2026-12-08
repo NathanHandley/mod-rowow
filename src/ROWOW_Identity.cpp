@@ -2325,7 +2325,7 @@ void ROWOWMod::EnterROForm(Player* player)
         {
             if (links->IsFormEntryPending == false)
                 LOG_ERROR("module.ROWOW", "EnterROForm refused: {} ({}) on map {}: its Primary {} {} has no link at the arrival (the next login's repair links it)",
-                    player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, GetROClassName(primary.cls.id));
+                    player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, primary.cls.id)));
             links->IsFormEntryPending = true; // (Logged once; the session update finds no link and leaves it)
             return;
         }
@@ -2333,7 +2333,7 @@ void ROWOWMod::EnterROForm(Player* player)
         {
             if (links->IsFormEntryPending == false)
                 LOG_INFO("module.ROWOW", "EnterROForm refused: {} ({}) on map {}: the form waits for the identity of its Primary {} {} ({}; identity {} is in use): the "
-                    "session update puts it in use", player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, GetROClassName(primary.cls.id),
+                    "session update puts it in use", player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, primary.cls.id)),
                     linkIter->second.IdentityID, identity->IdentityID);
             links->IsIdentitySelectPending = true;
             links->IsFormEntryPending = true;
@@ -2346,7 +2346,7 @@ void ROWOWMod::EnterROForm(Player* player)
     if (identity->IdentityID == 0 || identity->ClassID == 0)
     {
         LOG_INFO("module.ROWOW", "EnterROForm refused: {} ({}) on map {}: the identity in use is {} (the form plays a Ragnarok class's identity)", player->GetName(),
-            player->GetGUID().GetCounter(), player->GetMapId(), identity->IdentityID == 0 ? std::string("the empty one") : Acore::StringFormat("{}, linked to no class",
+            player->GetGUID().GetCounter(), player->GetMapId(), identity->IdentityID == 0 ? std::string("the empty one") : fmt::format("{}, linked to no class",
             identity->IdentityID));
         return;
     }
