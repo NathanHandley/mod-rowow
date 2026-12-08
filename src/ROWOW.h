@@ -3240,7 +3240,7 @@ public:
     bool IsLinkedIdentityMade(Player* player, ROWOWIdentity const& identity, ObjectGuid::LowType identityID);
     // The world tick counter (ROWOW_WorldScript::OnUpdate, after the sessions' updates) and the tick of the last adoption attempt.  World thread only
     uint32 WorldTick = 0;
-    uint32 AdoptionTick = 0;
+    uint32 AdoptionTick = 0xFFFFFFFF; // (No attempt yet: never equal to the first tick)
     static uint8 GetWornSlot(uint32 equipPosition); // The lowest position bit's number (ROWOW_WORN_SLOT_COUNT for none)
     static uint32 GetWornEquipPosition(uint8 slot, ROWOWItem const* roItem); // The positions an item in a slot is worn in
     uint32 GetWornEquipPositionOfSlot(ROWOWIdentity const& identity, uint8 slot) const; // The index entry whose item is in a slot, 0 for none

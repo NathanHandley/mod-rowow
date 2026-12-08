@@ -3680,6 +3680,9 @@ public:
         // MW-DEV chunk W3b phase B (O-162, 15.2): the cart's items and the legacy worn rows (items still waiting to be worn) go with the new object
         std::array<ROWOWCartItem, ROWOW_MAX_CART> cartItems = oldIdentity->CartItems;
         int32 cartNum = oldIdentity->CartNum;
+        // The cart in memory is the cart only when it was read (a made identity) or kept by an earlier reset in this session; a reset of one not made
+        // again yet after a relog has none in memory, so its creation reads the kept rows (else an empty copy would be saved over them)
+        bool isCartInMemory = oldIdentity->Exists == true || oldIdentity->IsCartKeptByReset == true;
         std::map<uint32, ObjectGuid::LowType> legacyEquipmentRows = oldIdentity->LegacyEquipmentRows;
         // MW-DEV chunk R2 (R2-PLAN A14): the reset identity's summary goes (not made now), by its ID, in a save slot or not (a Ragnarok class's identity in
         // use may be in no save slot); its next put away writes it again (UpdateIdentitySummary)
@@ -3710,7 +3713,7 @@ public:
         identity->AccountVariables = accountVariables;
         identity->CartItems = cartItems;
         identity->CartNum = cartNum;
-        identity->IsCartKeptByReset = true; // MakeNewIdentity: the cart in memory is the cart (no read, no rewrite)
+        identity->IsCartKeptByReset = isCartInMemory; // MakeNewIdentity: true, the cart in memory is the cart (no read, no rewrite); false, it reads the rows
         identity->LegacyEquipmentRows = legacyEquipmentRows;
         // The kept worn set: with the identity not made it is put away under its key (ActivateIdentityEquipment), so memory and the set agree until the
         // new one is made, which puts it back on (GiveNewIdentityStartItems)

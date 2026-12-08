@@ -32,6 +32,7 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Timer.h"
 #include "Tokenize.h"
 #include "World.h"
 #include "WorldPacket.h"
