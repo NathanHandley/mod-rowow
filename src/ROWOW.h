@@ -2110,10 +2110,12 @@ enum ROWOWWorldIdentityType : uint8
 #define ROWOW_WORLD_IDENTITY_LOCK_NO_RO_CHARACTER   'C'     // No made Ragnarok Online character (MW-DEV R2: any identity, in a save slot or not)
 #define ROWOW_WORLD_IDENTITY_LOCK_NO_EVERQUEST      'E'     // The character has no EverQuest look
 #define ROWOW_WORLD_IDENTITY_LOCK_BATTLEGROUND      'B'     // In a battleground or arena: the Warcraft identity is shown there, and can't be changed
-#define ROWOW_WORLD_IDENTITY_LOCK_COMBAT            'F'     // In combat: no identity can be changed
+#define ROWOW_WORLD_IDENTITY_LOCK_COMBAT            'F'     // In combat (since 18.32 an RO fight too: IsInWorldIdentityCombat): no identity can be changed
 #define ROWOW_WORLD_IDENTITY_LOCK_NO_COH_HERO       'H'     // The character has made no City of Heroes hero yet
-#define ROWOW_WORLD_IDENTITY_LOCK_PRIMAL_EARTH      'O'     // In Primal Earth only the City of Heroes identity is shown (the CoH form's own look)
-#define ROWOW_WORLD_IDENTITY_LOCK_COH_IN_MIDGARD    'M'     // The City of Heroes identity isn't shown in Midgard
+// MW-DEV chunk 18.32 (D747): any identity may show in any world.  'O' is kept only for the Warcraft identity in Primal Earth, while mod-cityofheroes
+// has no form body call (COH_IDENTITY_FORM_BODY_API: HasCityOfHeroesFormBodyCall); it is retired once that call is there, and never reused
+#define ROWOW_WORLD_IDENTITY_LOCK_PRIMAL_EARTH      'O'     // Warcraft in Primal Earth, only while mod-cityofheroes has no form body call
+// 'M' (the City of Heroes identity in Midgard) is retired since 18.32 (D747) and never reused: an older client still holds its text
 #define ROWOW_WORLD_IDENTITY_CHECK_TIME_IN_MS       1000    // How often a character's look is checked against its identity (UpdateWorldIdentity)
 // MW-DEV chunk 18.32 (research 18 R4.6, D748): the identity override's mode, one per character (mod_rowow_world_identity_mode; no row is Always).  Only
 // out of combat: in combat the world's own identity is shown in place of the pick, which is kept (the pick itself never changes)
@@ -3053,6 +3055,8 @@ public:
     bool HasCityOfHeroes() const; // mod-cityofheroes is built in and on: Primal Earth and the City of Heroes identity exist
     bool HasCityOfHeroesHero(Player* player) const; // The character has made its City of Heroes hero (the creator finished)
     void SetCityOfHeroesIdentityLook(Player* player, bool isWanted) const; // The hero's costume shown out of the CoH form (or taken off)
+    bool HasCityOfHeroesFormBodyCall() const; // MW-DEV chunk 18.32: mod-cityofheroes is on and exports COH_IDENTITY_FORM_BODY_API (the CoH half of 18.32, G1)
+    void SetCityOfHeroesFormBody(Player* player, bool isHeroShown) const; // ... the CoH form's body: the hero, or (false, Warcraft shown) the race body.  Nothing without the call
     ROWOWWorldIdentityState* GetWorldIdentityState(Player* player);
     char GetWorldIdentityLock(Player* player, uint8 world, uint8 worldIdentity); // ROWOW_WORLD_IDENTITY_LOCK_*: why it can't be shown there now
     char GetWorldIdentityChangeLock(Player* player, uint8 world, uint8 worldIdentity); // ... and why it can't be picked now: in combat, in a battleground, or that

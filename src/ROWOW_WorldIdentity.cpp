@@ -68,11 +68,22 @@ using namespace std;
 //
 // City of Heroes (Nathan 2026-11-16, play test item 8; COHWOW): with mod-cityofheroes there is a fourth world, Primal Earth (City of Heroes' maps,
 // the core's map world 2), and a fourth identity, City of Heroes: the character's hero in its costume.  As Midgard and the RO form, Primal Earth
-// always has the character in the CoH form (its powers, endurance, the City of Heroes spell book and windows) and its look is the form's own, so
-// only the City of Heroes identity can be shown there.  Out of it the City of Heroes identity is a look alone (the hero's body and costume, no
-// powers), once the character has made its hero; not in Midgard.  mod-cityofheroes shows that look as the character's native display rather than
-// an aura (no spell is needed for it), so it never shows up among the transforms below (ROWOW_WorldIdentityCityOfHeroes.cpp).  Without
-// mod-cityofheroes the client is told only the first three worlds and identities, as before
+// always has the character in the CoH form (its powers, endurance, the City of Heroes spell book and windows).  Out of it the City of Heroes
+// identity is a look alone (the hero's body and costume, no powers), once the character has made its hero.  mod-cityofheroes shows that look as
+// the character's native display rather than an aura (no spell is needed for it), so it never shows up among the transforms below
+// (ROWOW_WorldIdentityCityOfHeroes.cpp).  Without mod-cityofheroes the client is told only the first three worlds and identities, as before
+//
+// The identity override (MW-DEV chunk 18.32; research 18 R4.6, D747, D748).  Any identity the character has may show in any world: the City of
+// Heroes identity in Midgard too (lock M is retired), and any identity in Primal Earth.  There the CoH form's body stays the hero (its native
+// display) and an RO sprite or the EverQuest guise shows over it as a transform, so a viewer that can't show the transform sees the hero; only the
+// Warcraft identity needs the race body, which mod-cityofheroes makes on mod-rowow's call (SetCityOfHeroesFormBody, the CoH half of 18.32).
+// Until mod-cityofheroes has that call, lock O keeps Warcraft from Primal Earth.  Locks C, E, H, B and F stay.  Only the look changes: the form,
+// the class rule, stats and abilities never do.
+// Each character also has a mode (mod_rowow_world_identity_mode; no row is Always): Always, or only out of combat.  In combat, only out of combat
+// shows the world's own identity (ComputeShownWorldIdentity), held a moment after the fight (ROWOW_WORLD_IDENTITY_FIGHT_WINDOW_IN_MS), then the
+// pick again.  This flip is no pick change: the pick is never touched, lock F doesn't stop it, and the client is still told the picks.  Combat is
+// Warcraft's, or an RO fight in the RO form (IsInWorldIdentityCombat), which lock F uses for every character.  What shows now is published by
+// GetShownWorldIdentity, a no-create read for any reader on the player's map (18.32b, 66g, 29-L4)
 
 namespace
 {
@@ -161,14 +172,21 @@ char ROWOWMod::GetWorldIdentityLock(Player* player, uint8 world, uint8 worldIden
     // - the Ragnarok identity out of Midgard needs a Ragnarok Online character (in any save slot).  In Midgard it is never locked: arriving there with
     //   no character makes one, as it always did
     // - any other identity is free in Midgard (18.24c, D747: Midgard Pathfinder and Wayfarer no longer gate either; their letters P and W are retired)
-    // - in Primal Earth only the City of Heroes identity (the CoH form's look); out of it that one needs a hero, and isn't shown in Midgard
-    // Warcraft and EverQuest are free in Azeroth and Norrath
-    if (world == ROWOW_WORLD_PRIMAL_EARTH)
-        return worldIdentity == ROWOW_WORLD_IDENTITY_CITY_OF_HEROES ? ROWOW_WORLD_IDENTITY_LOCK_NONE : ROWOW_WORLD_IDENTITY_LOCK_PRIMAL_EARTH;
+    // - the City of Heroes identity needs a hero, in any world but Primal Earth, where the CoH form always shows it
+    // Warcraft and EverQuest are free in Azeroth and Norrath.
+    // MW-DEV chunk 18.32 (research 18 R4.6, D747): any identity the character has may show in any world.  The City of Heroes identity shows in Midgard
+    // too (lock M is retired: the RO form never writes the native display, so the hero's look out of the CoH form stands under it), and any identity
+    // in Primal Earth: an RO sprite or the EverQuest guise is a transform, which shows over the CoH form's hero.  The Warcraft identity there needs
+    // the CoH form's body to be the race's, which only mod-cityofheroes can make (its form body call, the CoH half of 18.32): until it has it, lock O
+    // keeps Warcraft from Primal Earth.  Each world's own identity in its own world is never locked: Ragnarok in Midgard and City of Heroes in Primal
+    // Earth are the forms' own looks (mode 1's flip falls back on them)
+    if ((world == ROWOW_WORLD_MIDGARD && worldIdentity == ROWOW_WORLD_IDENTITY_RAGNAROK)
+        || (world == ROWOW_WORLD_PRIMAL_EARTH && worldIdentity == ROWOW_WORLD_IDENTITY_CITY_OF_HEROES))
+        return ROWOW_WORLD_IDENTITY_LOCK_NONE;
+    if (world == ROWOW_WORLD_PRIMAL_EARTH && worldIdentity == ROWOW_WORLD_IDENTITY_WARCRAFT && HasCityOfHeroesFormBodyCall() == false)
+        return ROWOW_WORLD_IDENTITY_LOCK_PRIMAL_EARTH;
     if (worldIdentity == ROWOW_WORLD_IDENTITY_CITY_OF_HEROES)
     {
-        if (world == ROWOW_WORLD_MIDGARD)
-            return ROWOW_WORLD_IDENTITY_LOCK_COH_IN_MIDGARD;
         if (HasCityOfHeroesHero(player) == false)
             return ROWOW_WORLD_IDENTITY_LOCK_NO_COH_HERO;
         return ROWOW_WORLD_IDENTITY_LOCK_NONE;
@@ -221,8 +239,7 @@ char const* ROWOWMod::GetWorldIdentityLockText(char lock) const
         case ROWOW_WORLD_IDENTITY_LOCK_NO_RO_CHARACTER: return "You have no Ragnarok Online character yet. Make one on the Ragnarok page of the character window.";
         case ROWOW_WORLD_IDENTITY_LOCK_NO_EVERQUEST: return "Your character has no EverQuest identity.";
         case ROWOW_WORLD_IDENTITY_LOCK_NO_COH_HERO: return "You have no City of Heroes hero yet. Make one on your first trip to Primal Earth (the Primal Earth spell).";
-        case ROWOW_WORLD_IDENTITY_LOCK_PRIMAL_EARTH: return "In Primal Earth you are your City of Heroes hero.";
-        case ROWOW_WORLD_IDENTITY_LOCK_COH_IN_MIDGARD: return "Your City of Heroes identity isn't shown in Midgard.";
+        case ROWOW_WORLD_IDENTITY_LOCK_PRIMAL_EARTH: return "Your Warcraft identity can't be shown in Primal Earth yet."; // MW-DEV chunk 18.32: Warcraft only (D747)
         default: return "";
     }
 }
@@ -696,6 +713,11 @@ void ROWOWMod::RefreshWorldIdentityLook(Player* player, bool isArriving /*= fals
     // The City of Heroes look out of Primal Earth (in it the CoH form's own look is shown, whatever this says), which mod-cityofheroes puts on as the
     // character's native display: any transform below still shows over it, and the body under them is the hero's
     SetCityOfHeroesIdentityLook(player, worldIdentity == ROWOW_WORLD_IDENTITY_CITY_OF_HEROES && world != ROWOW_WORLD_PRIMAL_EARTH && world < ROWOW_WORLD_COUNT);
+    // MW-DEV chunk 18.32 (D747, 1832-PLAN W11, Q6): in Primal Earth the CoH form's body is the hero under any identity but Warcraft (an RO sprite or
+    // the EverQuest guise shows over it, and a viewer without the transform sees the hero), and the race body for Warcraft.  Only with
+    // mod-cityofheroes' form body call (nothing without it: lock O keeps Warcraft from Primal Earth then).  Elsewhere it isn't called
+    if (world == ROWOW_WORLD_PRIMAL_EARTH)
+        SetCityOfHeroesFormBody(player, worldIdentity != ROWOW_WORLD_IDENTITY_WARCRAFT);
 
     // What is on now.  The RO illusions: in the form every one is the form's (the wanted one is made the identity's, any other goes); out of it only
     // the ones an identity put on are touched.  Any other hidden transform is an EverQuest look an identity put on, and any other visible one a look
@@ -885,7 +907,9 @@ void ROWOWMod::SendWorldIdentityToClient(Player* player, bool isForced)
     if (player == nullptr || player->GetSession() == nullptr)
         return;
     // With mod-cityofheroes four worlds (Primal Earth the fourth) and four identities (City of Heroes the fourth): sixteen lock letters, each world's
-    // four in turn.  A world with no identities (another game's map) is sent as the first number past the worlds told (3 without CoH, as before)
+    // four in turn, with H (no City of Heroes hero yet) and O (MW-DEV chunk 18.32: only Warcraft in Primal Earth, while mod-cityofheroes has no form
+    // body call; M, the City of Heroes identity in Midgard, is retired and never reused).  A world with no identities (another game's map) is sent
+    // as the first number past the worlds told (3 without CoH, as before)
     ROWOWWorldIdentityState* state = GetWorldIdentityState(player);
     uint8 worldCount = HasCityOfHeroes() == true ? ROWOW_WORLD_COUNT : ROWOW_WORLD_COUNT_WITHOUT_COH;
     uint8 worldIdentityCount = HasCityOfHeroes() == true ? ROWOW_WORLD_IDENTITY_COUNT : ROWOW_WORLD_IDENTITY_COUNT_WITHOUT_COH;
