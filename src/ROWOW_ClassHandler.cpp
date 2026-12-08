@@ -30,6 +30,7 @@
 #include "WorldSession.h"
 
 #include "ROWOW.h"
+#include "ROWOW_JobMapIDs.h"
 
 // MW-DEV stage 10 (MWDevNotes research 15 sections 3, 4, 4.5 and 8.1): what the core's class system knows of Ragnarok Online.
 //
@@ -1395,6 +1396,80 @@ bool ROWOWMod::CanResetLevelOnClassLine(Player* /*player*/, ROWOWIdentity const&
         return true;
     std::vector<MWClassStage> const& stages = sMWClassMgr->GetClassStages(MWClassId(MW_WORLD_MIDGARD, identity.ClassID));
     return identity.JobID == ROWOW_JOB_NOVICE_HIGH && GetJobStepOnClassLine(stages, ROWOW_JOB_NOVICE_HIGH) >= 0;
+}
+
+std::string ROWOWMod::GetBabyLineEndText(Player* player, ROWOWIdentity const& identity) const
+{
+    // MW-DEV chunk R6 (research 15e V.5, D573): the sentence the adoption popup adds to "This can't be undone.", built here because the server knows the
+    // line.  A Baby can never be reborn (the Valkyrie takes no Baby), and it can only become the Baby job of a step: so for a Baby its line ends at the
+    // last step, from the start, whose job is not transcendent and has a Baby job (pc_mapid2jobid of its class with JOBL_BABY, as pc_adoption takes it,
+    // and a job of the job table): a second job on a transcendent line, the Super Novice on its own, the Novice on the Gunslinger, Ninja, Star Gladiator
+    // and Soul Linker lines (pre-renewal has no Baby TaeKwon, Gunslinger or Ninja).  The line is the linked class's; an unaligned identity, or one off its
+    // line, is told every line its job is on (a first job's two), or, on more than two (the Novice's), only that it goes no further than a second job.
+    // Reads the identity (the caller's, on the thread that may read it), the class registry and the job table (both frozen at startup): no lock
+    bool isMale = ROWOWGetOwnGender(player) == GENDER_MALE;
+    auto getStageName = [this, isMale](MWClassStage const& stage)
+    {
+        // The registry's name, but the gender's own job for a step that differs by gender ("Bard / Dancer"): the job table's
+        if (stage.StageIdFemale == 0)
+            return stage.Name;
+        ROWOWJob const* job = GetJob(isMale == true ? stage.StageId : stage.StageIdFemale);
+        std::string name = job != nullptr ? job->Name : stage.Name;
+        std::replace(name.begin(), name.end(), '_', ' ');
+        return name;
+    };
+    auto getLineEndName = [this, isMale, &getStageName](std::vector<MWClassStage> const& stages)
+    {
+        std::string endName;
+        for (uint32 step = 0; step < stages.size(); step++) // Steps run from 0 with none missing: at most one a row
+        {
+            auto stageIter = std::find_if(stages.begin(), stages.end(), [step](MWClassStage const& stage) { return stage.Step == step; });
+            if (stageIter == stages.end())
+                break;
+            uint16 jobID = isMale == false && stageIter->StageIdFemale != 0 ? stageIter->StageIdFemale : stageIter->StageId;
+            ROWOWJob const* job = GetJob(jobID);
+            int64 jobClass = PCJobIDToMapID(int32(jobID));
+            int32 babyJobID = jobClass >= 0 ? PCMapIDToJobID(uint64(jobClass) | ROWOW_JOBL_BABY, isMale) : -1;
+            if (job == nullptr || job->IsUpper == true || babyJobID < 0 || GetJob(uint16(babyJobID)) == nullptr)
+                break;
+            endName = getStageName(*stageIter);
+        }
+        return endName;
+    };
+
+    std::string const notReborn = "A Baby can never be reborn: ";
+    if (identity.ClassID != 0)
+    {
+        std::vector<MWClassStage> const& stages = sMWClassMgr->GetClassStages(MWClassId(MW_WORLD_MIDGARD, identity.ClassID));
+        std::string endName = GetJobStepOnClassLine(stages, identity.JobID) >= 0 ? getLineEndName(stages) : std::string();
+        if (endName.empty() == false)
+        {
+            // The class's name, but the gender's own for a class whose last job differs by gender (a woman's "Clown / Gypsy" is her Gypsy line)
+            std::string className = GetROClassName(identity.ClassID);
+            for (MWClassStage const& stage : stages)
+                if (stage.StageId == identity.ClassID && stage.StageIdFemale != 0)
+                    className = getStageName(stage);
+            return notReborn + "as a Baby your " + className + " line ends at " + endName + ".";
+        }
+    }
+    std::string jobName;
+    std::vector<std::string> endNames;
+    for (uint16 classID : GetClassIDsOfJob(identity.JobID))
+    {
+        std::vector<MWClassStage> const& stages = sMWClassMgr->GetClassStages(MWClassId(MW_WORLD_MIDGARD, classID));
+        int32 step = GetJobStepOnClassLine(stages, identity.JobID);
+        for (MWClassStage const& stage : stages)
+            if (jobName.empty() == true && int32(stage.Step) == step)
+                jobName = getStageName(stage);
+        std::string endName = getLineEndName(stages);
+        if (endName.empty() == false && std::find(endNames.begin(), endNames.end(), endName) == endNames.end())
+            endNames.push_back(endName);
+    }
+    if (jobName.empty() == false && endNames.size() == 1)
+        return notReborn + "as a Baby your " + jobName + " line ends at " + endNames[0] + ".";
+    if (jobName.empty() == false && endNames.size() == 2)
+        return notReborn + "as a Baby your " + jobName + " line ends at " + endNames[0] + " or " + endNames[1] + ".";
+    return notReborn + "as a Baby you go no further than a second job.";
 }
 
 // The player's session update, once a world tick on the world thread while the maps are idle: the identity in use after a class switch, the check of a

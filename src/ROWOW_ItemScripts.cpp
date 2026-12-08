@@ -99,8 +99,8 @@ public:
 
     bool OnPlayerCanSendMail(Player* player, ObjectGuid /*receiverGuid*/, ObjectGuid /*mailbox*/, std::string& /*subject*/, std::string& /*body*/, uint32 /*money*/, uint32 COD, Item* item) override
     {
-        // RO mail (Nathan 2026-11-13: free, in the form): no cash on delivery from the form, as its payment would cross between zeny and the payer's
-        // money; an RO item is only mailed from the form (out of it one can't be in the character's own bags)
+        // RO mail (Nathan 2026-11-13, in the form; the stock postage in zeny since research 19 D663): no cash on delivery from the form, as its
+        // payment would cross between zeny and the payer's money; an RO item is only mailed from the form (out of it one can't be in the character's own bags)
         if (ROWOW->IsEnabled == true && ROWOW->IsInROForm(player) == true && COD != 0)
         {
             ChatHandler(player->GetSession()).SendSysMessage("Cash on delivery can't be asked in zeny.");
