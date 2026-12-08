@@ -133,7 +133,11 @@ void ROWOWMod::LoadFamilyData()
             family.IsRingRemovalPending = fields[5].Get<uint8>() != 0;
         } while (result->NextRow());
     }
-    if (QueryResult result = CharacterDatabase.Query("SELECT `identity`, `guid` FROM `mod_rowow_identity_slot`"))
+    // MW-DEV chunk R2 (R2-PLAN B3): whose identity each is, from every record of it: the save slot rows (a read-only record), the links and the placement
+    // rows (an identity in no save slot: a class's new one, one a GM unlinked), in one read.  A save slot row wins where two disagree (the answer of before
+    // R2 for an identity in a save slot; GetIdentityCharacterGUID's own read takes the slot row first too)
+    if (QueryResult result = CharacterDatabase.Query("SELECT `identity`, `guid`, 0 AS `record_order` FROM `mod_rowow_identity_slot` UNION SELECT `identity`, `guid`, 1 FROM "
+        "`mod_rowow_class_identity` UNION SELECT `identity`, `guid`, 2 FROM `mod_rowow_identity_placement` ORDER BY `record_order` DESC"))
     {
         do
         {
@@ -169,7 +173,8 @@ ROWOWFamily ROWOWMod::GetFamily(Player* player)
 
 ObjectGuid::LowType ROWOWMod::GetIdentityCharacterGUID(ObjectGuid::LowType identityID)
 {
-    // Slot 1's identity is the character's GUID; the others' are in mod_rowow_identity_slot (cached when loaded and when linked)
+    // Slot 1's identity is the character's GUID; the others' are in mod_rowow_identity_slot, mod_rowow_class_identity or mod_rowow_identity_placement
+    // (cached when loaded, MW-DEV chunk R2: from all three, and when linked).  The name is kept (R2-PLAN C5; 15e 6.4 called it GetIdentityOwnerGUID)
     if (identityID == 0)
         return 0;
     if (identityID < ROWOW_IDENTITY_ID_SLOT_START)

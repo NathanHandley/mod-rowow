@@ -877,20 +877,20 @@ bool ROWOWMod::SetIdentityHair(Player* player, uint32 style, uint32 color)
 
 void ROWOWMod::SaveSharedHair(Player* player)
 {
-    // The head changed (.ro hair, a stylist's setlook): the character's row, which every save slot reads its head from, and the slots' own copies.
-    // Written now, not with the identity's save: the slot in use may have no identity to save.  With no identity in any slot there's no row yet (the
-    // first identity's save makes it, with this head unless its creation picks another), and style 0 (rAthena's allows it) can't be told from no head,
-    // so it stays the slot's own
+    // The head changed (.ro hair, a stylist's setlook): the character's row, which every identity reads its head from, and the identities' own copies
+    // (MW-DEV chunk R2, D534: every made identity's, in a save slot or not, and the identity in use's).  Written now, not with the identity's save: the
+    // one in use may have no identity to save.  With no made identity there's no row yet (the first identity's save makes it, with this head unless its
+    // creation picks another), and style 0 (rAthena's allows it) can't be told from no head, so it stays the identity's own
     ROWOWIdentity* identity = GetIdentity(player);
-    if (HasAnyIdentity(*identity) == false || identity->HairStyle == 0)
+    if (HasAnyIdentity(player, *identity) == false || identity->HairStyle == 0)
         return;
     identity->IsHairShared = true;
     CharacterDatabase.Execute("UPDATE `mod_rowow_identity_character` SET `hair_style` = {}, `hair_color` = {} WHERE `guid` = {}", identity->HairStyle, identity->HairColor,
         identity->CharacterGUID);
-    std::string identityIDs;
-    for (ROWOWIdentitySlot const& identitySlot : identity->Slots)
-        if (identitySlot.IdentityID != 0)
-            identityIDs += fmt::format("{}{}", identityIDs.empty() == true ? "" : ",", identitySlot.IdentityID);
+    std::string identityIDs = identity->IdentityID != 0 ? fmt::format("{}", identity->IdentityID) : std::string();
+    for (auto const& summaryPair : GetIdentitySummaries(player)->ByID)
+        if (summaryPair.first != identity->IdentityID)
+            identityIDs += fmt::format("{}{}", identityIDs.empty() == true ? "" : ",", summaryPair.first);
     if (identityIDs.empty() == false)
         CharacterDatabase.Execute("UPDATE `mod_rowow_identity` SET `hair_style` = {}, `hair_color` = {} WHERE `guid` IN ({})", identity->HairStyle, identity->HairColor, identityIDs);
 }

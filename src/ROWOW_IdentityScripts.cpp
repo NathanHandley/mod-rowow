@@ -584,13 +584,16 @@ public:
         // (in account storage, with another character, in a mail or the guild bank): it goes only with no such egg.  Fame's lists had the character's name
         if (ROWOW->IsEnabled == false)
             return;
-        // A pet's OwnerGUID is the identity that last hatched it (any of the character's save slots'), before the slots' rows go
-        trans->Append("DELETE `pet` FROM `mod_rowow_pet` `pet` WHERE (`pet`.`OwnerGUID` = {} OR `pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {}) OR "
-            "`pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {}) OR "
-            "`pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_identity_placement` WHERE `guid` = {})) AND "
+        // A pet's OwnerGUID is the identity that last hatched it (any of the character's identities), before the identities' rows go.  MW-DEV chunk R2
+        // (R2-PLAN B2): the identities are GetCharacterIdentityIDs' (the GUID, the save slot rows, the links, the placement rows: the set the subqueries
+        // here read before; no cut markers), read as the transaction is built, as DeleteCharacterIdentityRows does
+        std::string ownerIDs;
+        for (ObjectGuid::LowType identityID : ROWOW->GetCharacterIdentityIDs(guid, false))
+            ownerIDs += Acore::StringFormat("{}{}", ownerIDs.empty() == true ? "" : ",", identityID);
+        trans->Append("DELETE `pet` FROM `mod_rowow_pet` `pet` WHERE `pet`.`OwnerGUID` IN ({}) AND "
             "NOT EXISTS (SELECT 1 FROM `item_instance` `egg` WHERE (`egg`.`owner_guid` <> {} OR `egg`.`guid` IN (SELECT `item` FROM `account_bank_item`)) AND "
             "SUBSTRING_INDEX(SUBSTRING_INDEX(`egg`.`enchantments`, ' ', {}), ' ', -1) COLLATE utf8mb4_bin = CAST(`pet`.`PetID` + {} AS CHAR) COLLATE utf8mb4_bin)",
-            guid, guid, guid, guid, guid, uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1, ROWOW_ITEM_PET_ENCHANTMENT_START); // MW-DEV 10.3: and a Ragnarok class's identity in no save slot; R1: and one with only a placement row (a GM's unlink)
+            ownerIDs, guid, uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1, ROWOW_ITEM_PET_ENCHANTMENT_START);
         ROWOW->DeleteCharacterIdentityRows(guid, trans);
         ROWOW->LoadFameLists(guid);
     }
@@ -3727,11 +3730,9 @@ public:
         bool isCarriedSetCut = oldIdentity->IsCarriedSetCut;
         bool isCharacterCarriedSetCut = oldIdentity->IsCharacterCarriedSetCut;
         uint8 recordedCarriedSet = oldIdentity->RecordedCarriedSet;
-        if (slots[slot - 1].IdentityID == identityID) // MW-DEV 10.3: a Ragnarok class's identity in use may be in no save slot (the slot's own is untouched)
-        {
-            slots[slot - 1].Exists = false;
-            slots[slot - 1].HasRiding = false;
-        }
+        // MW-DEV chunk R2 (R2-PLAN A14): the reset identity's summary goes (not made now), by its ID, in a save slot or not (a Ragnarok class's identity in
+        // use may be in no save slot); its next put away writes it again (UpdateIdentitySummary)
+        ROWOW->GetIdentitySummaries(player)->ByID.erase(identityID);
         player->CustomData.Erase("ROWOWIdentity");
         ROWOWIdentity* identity = player->CustomData.GetDefault<ROWOWIdentity>("ROWOWIdentity");
         identity->IsLoaded = true;
