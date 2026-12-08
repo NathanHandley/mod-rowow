@@ -3806,6 +3806,12 @@ public:
             handler->SendErrorMessage(blockedText);
             return false;
         }
+        // MW-DEV chunk R1's fix batch (R1-REVIEW S3): the core refuses a class record between the switch's two commits
+        if (player->IsClassSwitchPending() == true)
+        {
+            handler->SendErrorMessage("A class switch is under way: try again once it has ended.");
+            return false;
+        }
         if (ROWOW->GetClassLinks(player)->IsIdentitySelectPending == true)
         {
             handler->SendErrorMessage("The identity in use is about to change (a class switch just ended): try again in a moment.");

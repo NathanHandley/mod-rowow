@@ -2072,6 +2072,11 @@ struct ROWOWIdentitySlot
     uint32 JobLevel = 0;
     uint32 BaseLevel = 0; // (The Midgard achievements count every slot's: GetHighestBaseLevel)
     bool HasRiding = false; // It has learned Riding (KN_RIDING), as of when it was last the slot in use; the slot in use reads its own skills (HasLearnedPecoRiding)
+    // MW-DEV chunk R1's fix batch (R1-REVIEW S2): what the placement's rule for a class taken (PickAdoptedClassIdentity) reads on the player's map thread,
+    // with the job and levels above, so it needs no read there: the base exp (the class record's) and the Valkyrie's memo (ADVJOB).  Loaded with the
+    // slot list (LoadIdentitySlots) and kept at each put away (SwapIdentityInUse), as the lines above are
+    uint32 BaseExp = 0;
+    uint32 AdvJobID = 0;
 };
 
 // The Midgard achievements (Nathan 2026-11-09): earned on the WoW character by what any of its identities reached (the converter's Ragnarok
@@ -2437,6 +2442,11 @@ struct ROWOWClassLinks : public DataMap::Base
     std::set<uint16> ClosedClassIDsToMail;
     uint8 ClosedMailSaveRequests = 0;
     bool IsClosedCheckPending = false; // The links were read (a login): the session update marks every linked class closed and in no slot again
+    // MW-DEV chunk R1's fix batch (R1-REVIEW S2, R1-PLAN C2): the identities a placement row names that are in none of the save slots (a class's new
+    // identity, one a GM unlinked), so PickAdoptedClassIdentity on the map thread needs no read of the placement rows.  Set from the rows read by the
+    // login's placement pass (RunIdentityPlacement) and GM .ro placement list; added to by the links and the GM unlink and swap
+    std::set<ObjectGuid::LowType> PlacementOnlyIdentityIDs;
+    bool ArePlacementOnlyIdentityIDsRead = false;
 };
 
 // Marriage and adoption (ROWOW_Family.cpp, Nathan 2026-11-11): an RO identity's family, by the other identities' IDs (0 for none)
@@ -3032,9 +3042,11 @@ public:
     // are loaded: its job, levels and memo are read from its rows then
     ObjectGuid::LowType LinkClassIdentity(Player* player, ROWOWIdentity& identity, uint16 classID, char const* why, bool isInUseRowsLoaded = true);
     // MW-DEV chunk 10.12, re-made by R1 (research 15e 3.5's last paragraph, D536): LinkClassIdentity's choice of a waiting identity of the character (not
-    // the one in use) for a class with no link: the deepest eligible one (IsIdentityEligibleForClass, Babies included), 0 for none.  Reads their rows
-    // (blocking: the player's own thread)
-    ObjectGuid::LowType PickAdoptedClassIdentity(Player* player, ROWOWIdentity const& identity, ROWOWClassLinks const& links, uint16 classID, ROWOWIdentityFacts& adoptedFacts);
+    // the one in use) for a class with no link: the deepest eligible one (IsIdentityEligibleForClass, Babies included), 0 for none.  R1's fix batch
+    // (R1-REVIEW S2): isLoginRepair (the world thread, the caller flushed) reads the rows; else (a class taken: the player's map thread) the save slots'
+    // identities from memory (their slot lines) and only the placement-only identities' rows (ROWOWClassLinks::PlacementOnlyIdentityIDs), never a flush
+    ObjectGuid::LowType PickAdoptedClassIdentity(Player* player, ROWOWIdentity const& identity, ROWOWClassLinks& links, uint16 classID, ROWOWIdentityFacts& adoptedFacts,
+        bool isLoginRepair);
     // MW-DEV chunk 10.12's fix batch (review M1), re-made by R1: whether the identity in use can be the class's: linked to no class, and eligible
     // (IsIdentityEligibleForClass) as it is in memory (one not made yet: a Novice with no memo).  made, factsOut (when given): what it is.  Memory only
     bool IsInUseIdentityOpenForClass(Player const* player, ROWOWIdentity const& identity, ROWOWClassLinks const& links, uint16 classID, bool* made = nullptr,

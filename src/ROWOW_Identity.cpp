@@ -1611,12 +1611,14 @@ void ROWOWMod::LoadIdentitySlots(Player* player, ROWOWIdentity& identity)
         identity.Slot = 1;
     identity.IdentityID = identity.Slots[identity.Slot - 1].IdentityID;
 
-    // What the slot list shows of each identity
+    // What the slot list shows of each identity.  MW-DEV chunk R1's fix batch (R1-REVIEW S2): with its base exp and the Valkyrie's memo (ADVJOB, kept in
+    // lowercase by SetIdentityVariable), in the same read, for the placement's rule for a class taken (PickAdoptedClassIdentity: memory only)
     std::string identityIDs;
     for (ROWOWIdentitySlot const& identitySlot : identity.Slots)
         if (identitySlot.IdentityID != 0)
             identityIDs += fmt::format("{}{}", identityIDs.empty() == true ? "" : ",", identitySlot.IdentityID);
-    if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `job`, `job_level`, `zeny`, `base_level` FROM `mod_rowow_identity` WHERE `guid` IN ({})", identityIDs))
+    if (QueryResult result = CharacterDatabase.Query("SELECT i.`guid`, i.`job`, i.`job_level`, i.`zeny`, i.`base_level`, i.`base_exp`, v.`value` FROM `mod_rowow_identity` i "
+        "LEFT JOIN `mod_rowow_identity_variable` v ON v.`guid` = i.`guid` AND LOWER(v.`name`) = 'advjob' AND v.`index` = 0 WHERE i.`guid` IN ({})", identityIDs))
     {
         do
         {
@@ -1630,6 +1632,8 @@ void ROWOWMod::LoadIdentitySlots(Player* player, ROWOWIdentity& identity)
                 identitySlot.JobID = fields[1].Get<uint16>();
                 identitySlot.JobLevel = fields[2].Get<uint8>();
                 identitySlot.BaseLevel = fields[4].Get<uint8>();
+                identitySlot.BaseExp = fields[5].Get<uint32>();
+                identitySlot.AdvJobID = fields[6].IsNull() == true ? 0 : uint32(std::clamp<int64>(fields[6].Get<int64>(), 0, int64(0xFFFFFFFF)));
             }
             // From before the shared zeny: the identity's own is the shared zeny
             if (identity.IsZenyShared == false && identityID == identity.IdentityID)
@@ -3076,6 +3080,9 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
         identitySlot.JobLevel = identity->JobLevel;
         identitySlot.BaseLevel = identity->Exists == true ? identity->BaseLevel : 0;
         identitySlot.HasRiding = identity->Exists == true && PCCheckSkill(*identity, ROWOW_SKILL_KN_RIDING) > 0;
+        // MW-DEV chunk R1's fix batch (R1-REVIEW S2): what PickAdoptedClassIdentity reads from memory on the map thread (this save is queued)
+        identitySlot.BaseExp = identity->Exists == true ? identity->BaseExp : 0;
+        identitySlot.AdvJobID = identity->Exists == true ? uint32(std::clamp<int64>(GetIdentityVariable(*identity, "ADVJOB"), 0, int64(0xFFFFFFFF))) : 0;
     }
     // A character that never had an identity: the zeny its first one starts with is the slots' from now
     if (identity->IsZenyShared == false)

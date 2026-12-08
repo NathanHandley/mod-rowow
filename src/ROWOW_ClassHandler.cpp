@@ -137,6 +137,16 @@ namespace
         return false;
     }
 
+    // MW-DEV chunk R1's fix batch: whether the identity is one of the character's save slots' (else a placement-only one: a class's new identity, one a GM
+    // unlinked).  Memory
+    bool IsIdentityInSaveSlot(ROWOWIdentity const& identity, ObjectGuid::LowType identityID)
+    {
+        for (ROWOWIdentitySlot const& identitySlot : identity.Slots)
+            if (identitySlot.IdentityID != 0 && identitySlot.IdentityID == identityID)
+                return true;
+        return false;
+    }
+
     // A job's name as players read it: the owner's name of its step on a line (mw_class_stage.name: "High Mage", not rAthena's Mage_High), else the job
     // table's with "_" made spaces (a Baby job, Bard and Dancer, Clown and Gypsy, a job on no line)
     std::string GetROJobNameText(uint16 jobID)
@@ -363,7 +373,8 @@ namespace
         bool ClassOwnsSkill(uint16 /*classId*/, uint32 /*skillId*/) const override { return false; }
 
         // Inside the switch, after its transactions (the player's map thread): the link in its own transaction; the identity in use follows at the
-        // player's next update, after the switch ended (UpdateClassIdentity)
+        // player's next update, after the switch ended (UpdateClassIdentity).  MW-DEV chunk R1's fix batch (R1-REVIEW S2): the choice of its identity is
+        // made from memory here (PickAdoptedClassIdentity: no flush; only a placement-only identity's rows are read, and only when there is one)
         void OnClassActivated(Player* player, uint8 slot, MWClassId cls, bool /*firstTime*/) override
         {
             if (ROWOW->IsEnabled == false || cls.world != MW_WORLD_MIDGARD)
@@ -651,8 +662,10 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     // one not made yet (a first-timer's save slot) is the class's new identity, made at its first arrival in Midgard; else (MW-DEV chunk R1, research
     // 15e 3.5's last paragraph, D536) the deepest eligible waiting identity of the character, Babies included (PickAdoptedClassIdentity); else a new
     // identity ID (Q7: no limit of three), the identity made as any other.  The link, the record and the identity's placement row (outcome 2: the
-    // identity -> character index stays whole) in one transaction of their own, waited for (the player's own thread).  0 when it could not be done.
-    // isInUseRowsLoaded false: the login's repair, before the identity in use's rows are loaded (GetIdentity sets IsLoaded first): its rows are read
+    // identity -> character index stays whole) in one transaction of their own, waited for (the player's own thread).  0 when it could not be done
+    // (R1's fix batch, R1-REVIEW S3: also when the core refuses the record, a class switch pending: nothing is committed).
+    // isInUseRowsLoaded false: the login's repair, before the identity in use's rows are loaded (GetIdentity sets IsLoaded first): its rows are read,
+    // after one flush (the world thread).  True (a class taken, the player's map thread): no flush, memory first (PickAdoptedClassIdentity)
     ROWOWClassLinks* links = GetClassLinks(player);
     if (auto linkIter = links->LinksByClassID.find(classID); linkIter != links->LinksByClassID.end())
         return linkIter->second.IdentityID;
@@ -672,9 +685,10 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     bool inUseOpen = false;
     if (isInUseRowsLoaded == true)
         inUseOpen = IsInUseIdentityOpenForClass(player, identity, *links, classID, nullptr, &inUseFacts);
-    else if (identity.IdentityID != 0 && GetIdentityClassID(player, identity.IdentityID) == 0)
+    else
+        FlushCharacterWrites(guid); // The login's repair (the world thread): once, for the identity in use's rows and PickAdoptedClassIdentity's
+    if (isInUseRowsLoaded == false && identity.IdentityID != 0 && GetIdentityClassID(player, identity.IdentityID) == 0)
     {
-        FlushCharacterWrites(guid);
         std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID = ReadIdentityFacts({ identity.IdentityID });
         if (auto factsIter = factsByID.find(identity.IdentityID); factsIter != factsByID.end())
             inUseFacts = factsIter->second;
@@ -699,7 +713,7 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     {
         // 2. The deepest eligible waiting identity (D536), else 3. a new identity
         ROWOWIdentityFacts adoptedFacts;
-        ObjectGuid::LowType adoptedID = PickAdoptedClassIdentity(player, identity, *links, classID, adoptedFacts);
+        ObjectGuid::LowType adoptedID = PickAdoptedClassIdentity(player, identity, *links, classID, adoptedFacts, isInUseRowsLoaded == false);
         if (adoptedID != 0)
         {
             identityID = adoptedID;
@@ -734,7 +748,14 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})",
         guid, classID, identityID, linkedAt, uint32(source));
-    player->SetClassProgress(cls, level, xp, trans);
+    // R1's fix batch (R1-REVIEW S3): a record the core refuses (it logged why: a class switch pending) is no link: the transaction is dropped, nothing
+    // changed (no UndoClassProgress: the refusal kept nothing to undo)
+    if (player->SetClassProgress(cls, level, xp, trans) == false)
+    {
+        LOG_ERROR("module.ROWOW", "{} ({}): the core refused Ragnarok class {} {}'s record for identity {}, so its link was not committed and the class has no identity yet ({}; "
+            "the next login's repair or the next time it is taken tries again)", player->GetName(), guid, classID, GetROClassName(classID), identityID, why);
+        return 0;
+    }
     AppendPlacementRow(trans, guid, row);
     if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
     {
@@ -751,39 +772,83 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     link.Source = source;
     if (identity.IdentityID == identityID)
         identity.ClassID = classID;
+    if (IsIdentityInSaveSlot(identity, identityID) == false)
+        links->PlacementOnlyIdentityIDs.insert(identityID); // Its placement row was just written
     LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} {}: linked to {} identity {} (record level {} xp {}; its placement row: outcome 2)", player->GetName(), guid,
         classID, GetROClassName(classID), why, source == ROWOW_CLASS_LINK_SOURCE_ADOPTED ? Acore::StringFormat("its {} {} ({})", identityID == identity.IdentityID ?
         "in use" : "waiting", GetROJobNameText(linkedFacts.JobID), linkedFacts.JobID) : std::string("a new"), identityID, uint32(level), xp);
     return identityID;
 }
 
-ObjectGuid::LowType ROWOWMod::PickAdoptedClassIdentity(Player* player, ROWOWIdentity const& identity, ROWOWClassLinks const& links, uint16 classID,
-    ROWOWIdentityFacts& adoptedFacts)
+ObjectGuid::LowType ROWOWMod::PickAdoptedClassIdentity(Player* player, ROWOWIdentity const& identity, ROWOWClassLinks& links, uint16 classID,
+    ROWOWIdentityFacts& adoptedFacts, bool isLoginRepair)
 {
     // MW-DEV chunk R1 (research 15e 3.5's last paragraph, D536): the placement's rule for one class.  The character's identities but the one in use (its
     // save slots', and the placement rows' (an identity a GM unlinked, in no save slot)), linked to no class, made, eligible for the class
-    // (IsIdentityEligibleForClass: Babies as their adult job, the Valkyrie's memo, open); the deepest by research 15e 3.3's key.  Their rows are read
-    // after a flush (an identity put away this session is saved by a queued commit), so nothing older than memory is used
+    // (IsIdentityEligibleForClass: Babies as their adult job, the Valkyrie's memo, open); the deepest by research 15e 3.3's key.
+    // R1's fix batch (R1-REVIEW S2): where they are read from.
+    //   - The login's repair (isLoginRepair: the world thread; LinkClassIdentity flushed): the slots' and the placement rows' identities' rows.
+    //   - A class taken (OnClassActivated: the player's map thread, inside the switch): no flush and no read for the save slots' identities: their slot
+    //     lines (job, levels, base exp, memo; loaded with the slots, kept at each put away by SwapIdentityInUse, so as fresh as a flushed read).  The
+    //     placement-only identities (ROWOWClassLinks::PlacementOnlyIdentityIDs, set by the login's pass) are not in memory: their rows are read, only
+    //     when one is a candidate, with no flush (each was unlinked by a GM command, which flushed first, and an unlinked identity in no save slot is
+    //     never in use, so nothing of it is queued)
     adoptedFacts = ROWOWIdentityFacts();
     ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
-    std::vector<ObjectGuid::LowType> identityIDs;
-    auto addID = [&](ObjectGuid::LowType identityID)
+    auto isCandidate = [&identity, &links](ObjectGuid::LowType identityID) -> bool
     {
-        if (identityID == 0 || identityID == identity.IdentityID || std::find(identityIDs.begin(), identityIDs.end(), identityID) != identityIDs.end())
-            return;
+        if (identityID == 0 || identityID == identity.IdentityID)
+            return false;
         for (auto const& linkPair : links.LinksByClassID)
             if (linkPair.second.IdentityID == identityID)
-                return;
-        identityIDs.push_back(identityID);
+                return false;
+        return true;
     };
-    for (ROWOWIdentitySlot const& identitySlot : identity.Slots)
-        addID(identitySlot.IdentityID);
-    for (auto const& rowPair : ReadPlacementRows(guid))
-        addID(rowPair.first);
-    if (identityIDs.empty() == true)
-        return 0;
-    FlushCharacterWrites(guid);
-    std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID = ReadIdentityFacts(identityIDs);
+    std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID;
+    if (isLoginRepair == true)
+    {
+        std::vector<ObjectGuid::LowType> identityIDs;
+        auto addID = [&](ObjectGuid::LowType identityID)
+        {
+            if (isCandidate(identityID) == true && std::find(identityIDs.begin(), identityIDs.end(), identityID) == identityIDs.end())
+                identityIDs.push_back(identityID);
+        };
+        for (ROWOWIdentitySlot const& identitySlot : identity.Slots)
+            addID(identitySlot.IdentityID);
+        for (auto const& rowPair : ReadPlacementRows(guid))
+            addID(rowPair.first);
+        factsByID = ReadIdentityFacts(identityIDs);
+    }
+    else
+    {
+        for (ROWOWIdentitySlot const& identitySlot : identity.Slots)
+        {
+            if (identitySlot.Exists == false || isCandidate(identitySlot.IdentityID) == false || factsByID.count(identitySlot.IdentityID) != 0)
+                continue;
+            ROWOWIdentityFacts& facts = factsByID[identitySlot.IdentityID];
+            facts.IsMade = true;
+            facts.JobID = identitySlot.JobID;
+            facts.BaseLevel = identitySlot.BaseLevel;
+            facts.BaseExp = identitySlot.BaseExp;
+            facts.JobLevel = identitySlot.JobLevel;
+            facts.AdvJobID = identitySlot.AdvJobID;
+        }
+        if (links.ArePlacementOnlyIdentityIDsRead == false)
+        {
+            // The login's pass did not run (nothing else sets it): the rows' IDs once, with no flush
+            for (auto const& rowPair : ReadPlacementRows(guid))
+                if (IsIdentityInSaveSlot(identity, rowPair.first) == false)
+                    links.PlacementOnlyIdentityIDs.insert(rowPair.first);
+            links.ArePlacementOnlyIdentityIDsRead = true;
+        }
+        std::vector<ObjectGuid::LowType> placementOnlyIDs;
+        for (ObjectGuid::LowType identityID : links.PlacementOnlyIdentityIDs)
+            if (isCandidate(identityID) == true && IsIdentityInSaveSlot(identity, identityID) == false)
+                placementOnlyIDs.push_back(identityID);
+        if (placementOnlyIDs.empty() == false)
+            for (auto const& factsPair : ReadIdentityFacts(placementOnlyIDs))
+                factsByID.insert(factsPair);
+    }
     ObjectGuid::LowType adoptedID = 0;
     int32 adoptedStep = -1;
     for (auto const& factsPair : factsByID)
@@ -959,7 +1024,17 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
     ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
     ROWOWIdentity* identity = GetIdentity(player);
     ROWOWClassLinks* links = GetClassLinks(player);
+    // R1's fix batch (R1-REVIEW S4): a GM's run reads the rows after a flush (the last pass's rows are queued commits).  Not the login's: its one read
+    // stays the only cost of a settled character, and nothing of this character is queued before its first pass but what a logout's save left
+    if (isGMRun == true)
+        FlushCharacterWrites(guid);
     std::map<ObjectGuid::LowType, ROWOWPlacementRow> rows = ReadPlacementRows(guid);
+    // R1's fix batch (R1-REVIEW S2): the placement-only identities, for PickAdoptedClassIdentity on the map thread
+    links->PlacementOnlyIdentityIDs.clear();
+    for (auto const& rowPair : rows)
+        if (IsIdentityInSaveSlot(*identity, rowPair.first) == false)
+            links->PlacementOnlyIdentityIDs.insert(rowPair.first);
+    links->ArePlacementOnlyIdentityIDsRead = true;
 
     struct Member
     {
@@ -1018,10 +1093,15 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
         addOther(identity->IdentityID);
     for (Member& member : members)
         member.LinkClassID = GetIdentityClassID(player, member.IdentityID);
+    uint16 const activeClassID = GetActiveROClassID(player);
 
     bool isTriggered = isGMRun;
     for (Member const& member : members)
     {
+        // R1's fix batch (R1-REVIEW N1): the identity in use, made and unlinked while a Ragnarok class is active, is skipped (below) and gets no row, so
+        // it never triggers the pass by itself (it is the login's repair's)
+        if (member.IdentityID == identity->IdentityID && identity->Exists == true && member.LinkClassID == 0 && activeClassID != 0)
+            continue;
         auto rowIter = rows.find(member.IdentityID);
         if (rowIter == rows.end())
             isTriggered = true;
@@ -1038,15 +1118,15 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
     if (isTriggered == false)
         return gmLines;
 
-    // The identities' rows (the identity in use from memory: the form's own values), after a flush
-    FlushCharacterWrites(guid);
+    // The identities' rows (the identity in use from memory: the form's own values), after a flush (a GM's run flushed above)
+    if (isGMRun == false)
+        FlushCharacterWrites(guid);
     std::vector<ObjectGuid::LowType> storedIDs;
     for (Member const& member : members)
         if (member.IdentityID != identity->IdentityID || identity->Exists == false)
             storedIDs.push_back(member.IdentityID);
     std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID = ReadIdentityFacts(storedIDs);
     bool const hasAttributes = player->HasClassMatrixAttributes();
-    uint16 const activeClassID = GetActiveROClassID(player);
     for (Member& member : members)
     {
         member.Facts.JobID = ROWOW_JOB_NOVICE;
@@ -1077,7 +1157,8 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
         if (member.Facts.IsMade == false)
         {
             member.Outcome = ROWOW_PLACEMENT_OUTCOME_NOT_MADE;
-            member.Reason = "its save slot was picked but it was never made";
+            // R1's fix batch (R1-REVIEW N5): one in no save slot is a class's new identity a GM unlinked before it was ever played
+            member.Reason = member.Slot != 0 ? "its save slot was picked but it was never made" : "it was never made, and it is in no save slot";
             continue;
         }
         if (member.IdentityID == identity->IdentityID && activeClassID != 0)
@@ -1102,8 +1183,11 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
             continue;
         }
         member.IsWaiting = true;
+        // R1's fix batch (R1-REVIEW S1): a class in one of the character's slots with no link is never the pass's: the login's repair links it to the
+        // identity the form plays (SelectActiveClassIdentityAtLoad), and a waiting identity's level would become the character's
         for (uint16 classID : offeredLines)
-            if (links->LinksByClassID.count(classID) == 0 && (hasAttributes == false || player->GetClassClosedReasons(MWClassId(MW_WORLD_MIDGARD, classID)) == 0))
+            if (links->LinksByClassID.count(classID) == 0 && IsROClassInSlot(player, classID) == false &&
+                (hasAttributes == false || player->GetClassClosedReasons(MWClassId(MW_WORLD_MIDGARD, classID)) == 0))
                 member.Candidates.push_back(classID);
     }
 
@@ -1178,6 +1262,11 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
                     closedBy = (closedReasons & MW_CLASS_CLOSED_GENDER) != 0 ? "your gender" : "the class matrix";
                 lineText = GetROClassName(classID) + " is closed by " + closedBy;
             }
+            else if (links->LinksByClassID.count(classID) == 0 && IsROClassInSlot(player, classID) == true)
+            {
+                hasOpenLine = true; // (R1's fix batch, R1-REVIEW S1: held by the class slot, not by another identity)
+                lineText = GetROClassName(classID) + " is in one of your class slots with no Ragnarok character linked yet";
+            }
             else
             {
                 hasOpenLine = true;
@@ -1251,13 +1340,23 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
             uint8 const level = uint8(std::clamp<uint32>(member.Facts.BaseLevel, 1, 255));
             trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})", guid, member.ClassID,
                 member.IdentityID, row.UpdatedAt, uint32(ROWOW_CLASS_LINK_SOURCE_PLACEMENT));
-            player->SetClassProgress(cls, level, member.Facts.BaseExp, trans);
+            // R1's fix batch (R1-REVIEW S3): a record the core refuses (it logged why) is no link: the transaction is dropped, no row, no line
+            if (player->SetClassProgress(cls, level, member.Facts.BaseExp, trans) == false)
+            {
+                LOG_ERROR("module.ROWOW", "{} ({}): placement: the core refused Ragnarok class {} {}'s record for {}, so its link was not committed and it stays waiting (the next "
+                    "login tries again)", player->GetName(), guid, member.ClassID, GetROClassName(member.ClassID), describeText);
+                if (isGMRun == true)
+                    gmLines.push_back(Acore::StringFormat("identity {}: NOT linked: the core refused the class record (a class switch pending?); it stays waiting", member.IdentityID));
+                continue;
+            }
             AppendPlacementRow(trans, guid, row);
             if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
             {
                 LOG_ERROR("module.ROWOW", "{} ({}): placement: the link of {} to Ragnarok class {} {} did not commit, so it stays waiting (the next login tries again)",
                     player->GetName(), guid, describeText, member.ClassID, GetROClassName(member.ClassID));
                 player->UndoClassProgress(cls); // MW-DEV chunk 10.10b
+                if (isGMRun == true)
+                    gmLines.push_back(Acore::StringFormat("identity {}: NOT linked: the commit failed (see the server log); it stays waiting", member.IdentityID));
                 continue;
             }
             ROWOWClassLink& link = links->LinksByClassID[member.ClassID];
@@ -2087,6 +2186,7 @@ void ROWOWMod::ListIdentityPlacement(Player* player, std::vector<std::string>& l
     ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
     ROWOWIdentity* identity = GetIdentity(player);
     ROWOWClassLinks* links = GetClassLinks(player);
+    FlushCharacterWrites(guid); // R1's fix batch (R1-REVIEW S4): before the rows too (the pass's are queued commits)
     std::map<ObjectGuid::LowType, ROWOWPlacementRow> rows = ReadPlacementRows(guid);
     std::vector<ObjectGuid::LowType> identityIDs;
     auto addID = [&identityIDs](ObjectGuid::LowType identityID)
@@ -2101,7 +2201,6 @@ void ROWOWMod::ListIdentityPlacement(Player* player, std::vector<std::string>& l
     for (auto const& rowPair : rows)
         addID(rowPair.first);
     addID(identity->IdentityID);
-    FlushCharacterWrites(guid);
     std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID = ReadIdentityFacts(identityIDs);
     lines.push_back(Acore::StringFormat("{}'s Ragnarok identities ({}; roles and alignment {}):", player->GetName(), identityIDs.size(),
         player->HasClassMatrixAttributes() == true ? "set" : "not set"));
@@ -2141,6 +2240,9 @@ namespace
     {
         if (char const* blockedText = ROWOW->GetIdentitySlotBlockedText(player, identity))
             return blockedText;
+        // R1's fix batch (R1-REVIEW S3): the core refuses a class record between the switch's two commits (SetClassProgress)
+        if (player->IsClassSwitchPending() == true)
+            return "A class switch is under way: try again once it has ended.";
         if (ROWOW->GetClassLinks(player)->IsIdentitySelectPending == true)
             return "The identity in use is about to change (a class switch just ended): try again in a moment.";
         if (classID != 0 && IsROClassInSlot(player, classID) == true)
@@ -2177,6 +2279,7 @@ bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType ide
         reply = Acore::StringFormat("{} has identity {} already (use swap).", GetROClassName(classID), linkIter->second.IdentityID);
         return false;
     }
+    FlushCharacterWrites(guid); // (R1's fix batch, R1-REVIEW S4: before the rows too)
     std::map<ObjectGuid::LowType, ROWOWPlacementRow> rows = ReadPlacementRows(guid);
     bool isOwn = rows.count(identityID) != 0;
     for (ROWOWIdentitySlot const& identitySlot : identity->Slots)
@@ -2187,7 +2290,6 @@ bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType ide
         reply = Acore::StringFormat("Identity {} is none of {}'s (its save slots and placement rows).", identityID, player->GetName());
         return false;
     }
-    FlushCharacterWrites(guid);
     std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID = ReadIdentityFacts({ identityID });
     auto factsIter = factsByID.find(identityID);
     if (factsIter == factsByID.end())
@@ -2221,7 +2323,13 @@ bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType ide
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})", guid, classID, identityID,
         row.UpdatedAt, uint32(ROWOW_CLASS_LINK_SOURCE_PLACEMENT));
-    player->SetClassProgress(cls, uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255)), facts.BaseExp, trans);
+    if (player->SetClassProgress(cls, uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255)), facts.BaseExp, trans) == false) // (R1's fix batch, R1-REVIEW S3)
+    {
+        LOG_ERROR("module.ROWOW", "{} ({}): GM account {}'s .ro placement link of identity {} to Ragnarok class {} {}: the core refused the class record, so nothing was committed",
+            player->GetName(), guid, accountID, identityID, classID, GetROClassName(classID));
+        reply = "The core refused the class record (see the server log): nothing changed.";
+        return false;
+    }
     AppendPlacementRow(trans, guid, row);
     if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
     {
@@ -2302,6 +2410,8 @@ bool ROWOWMod::UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint3
     }
     links->LinksByClassID.erase(classID);
     links->ClosedClassIDsToMail.erase(classID);
+    if (IsIdentityInSaveSlot(*identity, identityID) == false)
+        links->PlacementOnlyIdentityIDs.insert(identityID); // (R1's fix batch: PickAdoptedClassIdentity's on the map thread)
     LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement unlink: Ragnarok class {} {} has no identity now; identity {} ({}) waits (outcome 9); the record is left as it is",
         player->GetName(), guid, accountID, classID, GetROClassName(classID), identityID, GetROJobNameText(facts.JobID));
     reply = Acore::StringFormat("{} is unlinked; identity {} ({}) waits (outcome 9). The next login places it again unless another identity is linked to a class it fits "
@@ -2339,6 +2449,7 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
         reply = "That identity holds the class already.";
         return false;
     }
+    FlushCharacterWrites(guid); // (R1's fix batch, R1-REVIEW S4: before the rows too)
     std::map<ObjectGuid::LowType, ROWOWPlacementRow> rows = ReadPlacementRows(guid);
     bool isOwn = rows.count(identityID) != 0;
     for (ROWOWIdentitySlot const& identitySlot : identity->Slots)
@@ -2349,7 +2460,6 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
         reply = Acore::StringFormat("Identity {} is none of {}'s (its save slots and placement rows).", identityID, player->GetName());
         return false;
     }
-    FlushCharacterWrites(guid);
     std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID = ReadIdentityFacts({ identityID, oldIdentityID });
     auto factsIter = factsByID.find(identityID);
     if (factsIter == factsByID.end())
@@ -2402,7 +2512,13 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {} AND `class_id` = {} AND `identity` = {}", guid, classID, oldIdentityID);
     trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})", guid, classID, identityID, now,
         uint32(ROWOW_CLASS_LINK_SOURCE_PLACEMENT));
-    player->SetClassProgress(cls, uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255)), facts.BaseExp, trans);
+    if (player->SetClassProgress(cls, uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255)), facts.BaseExp, trans) == false) // (R1's fix batch, R1-REVIEW S3)
+    {
+        LOG_ERROR("module.ROWOW", "{} ({}): GM account {}'s .ro placement swap of Ragnarok class {} {} (identity {} for {}): the core refused the class record, so nothing was "
+            "committed", player->GetName(), guid, accountID, classID, GetROClassName(classID), identityID, oldIdentityID);
+        reply = "The core refused the class record (see the server log): nothing changed.";
+        return false;
+    }
     AppendPlacementRow(trans, guid, oldRow);
     AppendPlacementRow(trans, guid, row);
     if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
@@ -2418,6 +2534,8 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     link.LinkedAt = now;
     link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
     links->ClosedClassIDsToMail.erase(classID);
+    if (IsIdentityInSaveSlot(*identity, oldIdentityID) == false)
+        links->PlacementOnlyIdentityIDs.insert(oldIdentityID); // (R1's fix batch: PickAdoptedClassIdentity's on the map thread)
     LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement swap: Ragnarok class {} {} is identity {}'s ({} {}, base {} exp {}; outcome 8) in place of identity {} (outcome 9)",
         player->GetName(), guid, accountID, classID, GetROClassName(classID), identityID, facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.BaseExp,
         oldIdentityID);
