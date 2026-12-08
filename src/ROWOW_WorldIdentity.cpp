@@ -49,7 +49,8 @@ using namespace std;
 // the unit frame's menu and Options > Interface > Display send.
 //
 // Only the body shown changes: in Midgard the character is in the RO form whatever it looks like (RO stats, skills and bars), and out of it the
-// Ragnarok identity is a look alone.  What may be shown where is gated by the Midgard achievements (GetWorldIdentityLock).
+// Ragnarok identity is a look alone.  What may be shown where is told by GetWorldIdentityLock (the Midgard achievements gate nothing since 18.24c,
+// D622, D747).
 //
 // A look is kept on the character as a client hidden aura (the core's Aura::SetClientHidden): no buff icon for anyone, nothing to click off, and
 // never saved.  RefreshWorldIdentityLook puts on what is wanted and takes off what it put on before, on every arrival and change, and once a second
@@ -142,9 +143,9 @@ char ROWOWMod::GetWorldIdentityLock(Player* player, uint8 world, uint8 worldIden
 {
     // Why the identity can't be shown in the world now, ROWOW_WORLD_IDENTITY_LOCK_NONE when it can:
     // - the EverQuest identity needs an EverQuest look (none on a server without mod-everquest, or for a race it has no look for)
-    // - the Ragnarok identity out of Midgard needs a Ragnarok Online character (in any save slot) and Midgard Pathfinder.  In Midgard it is never
-    //   locked: arriving there with no character makes one, as it always did
-    // - any other identity in Midgard needs Midgard Wayfarer
+    // - the Ragnarok identity out of Midgard needs a Ragnarok Online character (in any save slot).  In Midgard it is never locked: arriving there with
+    //   no character makes one, as it always did
+    // - any other identity is free in Midgard (18.24c, D747: Midgard Pathfinder and Wayfarer no longer gate either; their letters P and W are retired)
     // - in Primal Earth only the City of Heroes identity (the CoH form's look); out of it that one needs a hero, and isn't shown in Midgard
     // Warcraft and EverQuest are free in Azeroth and Norrath
     if (world == ROWOW_WORLD_PRIMAL_EARTH)
@@ -165,12 +166,8 @@ char ROWOWMod::GetWorldIdentityLock(Player* player, uint8 world, uint8 worldIden
             return ROWOW_WORLD_IDENTITY_LOCK_NONE;
         if (HasAnyIdentity(*GetIdentity(player)) == false)
             return ROWOW_WORLD_IDENTITY_LOCK_NO_RO_CHARACTER;
-        if (HasMidgardPathfinder(player) == false)
-            return ROWOW_WORLD_IDENTITY_LOCK_PATHFINDER;
         return ROWOW_WORLD_IDENTITY_LOCK_NONE;
     }
-    if (world == ROWOW_WORLD_MIDGARD && HasMidgardWayfarer(player) == false)
-        return ROWOW_WORLD_IDENTITY_LOCK_WAYFARER;
     return ROWOW_WORLD_IDENTITY_LOCK_NONE;
 }
 
@@ -198,8 +195,6 @@ char const* ROWOWMod::GetWorldIdentityLockText(char lock) const
     {
         case ROWOW_WORLD_IDENTITY_LOCK_COMBAT: return "You can't change your identity while you are in combat.";
         case ROWOW_WORLD_IDENTITY_LOCK_BATTLEGROUND: return "Your Warcraft identity is shown in battlegrounds and arenas. Your choice is kept and shows again when you leave.";
-        case ROWOW_WORLD_IDENTITY_LOCK_PATHFINDER: return "You need the achievement Midgard Pathfinder to show your Ragnarok identity outside of Midgard.";
-        case ROWOW_WORLD_IDENTITY_LOCK_WAYFARER: return "You need the achievement Midgard Wayfarer to show another identity in Midgard. It also lets you use your non-Ragnarok companion pets there.";
         case ROWOW_WORLD_IDENTITY_LOCK_NO_RO_CHARACTER: return "You have no Ragnarok Online character yet. Make one on the Ragnarok page of the character window.";
         case ROWOW_WORLD_IDENTITY_LOCK_NO_EVERQUEST: return "Your character has no EverQuest identity.";
         case ROWOW_WORLD_IDENTITY_LOCK_NO_COH_HERO: return "You have no City of Heroes hero yet. Make one on your first trip to Primal Earth (the Primal Earth spell).";
@@ -260,7 +255,7 @@ uint32 ROWOWMod::GetWorldIdentityRagnarokLookSpellID(Player* player)
 {
     // The Ragnarok identity's body: the job sprite shown (GetIdentityLookIllusionSpellID: the one picked, else the job of the save slot in use), in the
     // form riding its Peco.  Out of Midgard with nothing picked and no character in the slot in use, the first slot's that has one.
-    // On a WoW mount (Midgard Worldwalker's, in the form) a Peco rider shows its body on foot, which sits on the mount's back (the body on its Peco
+    // On a WoW mount (in the form: unreachable since 18.24c, kept for A8b's audit) a Peco rider shows its body on foot, which sits on the mount's back (the body on its Peco
     // has no place there); it still rides its Peco, and shows it again once off the mount (UpdateWorldIdentity).
     // Out of Midgard (Nathan 2026-11-10) the body is the one on foot, whatever the RO character's Peco option, but for one case: on a ground mount
     // a job sprite that has a Peco body, of a character that has learned Riding, is shown on its Peco, in the mount's place (IsPecoShownForMount;
@@ -603,8 +598,7 @@ Aura* ROWOWMod::AddWorldIdentityAura(Player* player, uint32 spellID)
 
 void ROWOWMod::UpdateWorldIdentity(Player* player, uint32 diffInMS)
 {
-    // Once a second: the look kept as the identity wants it, Worldwalker opened for a character that just earned it in Midgard, and the client told
-    // when anything it shows changed (the world, a choice, a lock)
+    // Once a second: the look kept as the identity wants it, and the client told when anything it shows changed (the world, a choice, a lock)
     if (IsEnabled == false || player == nullptr || player->IsInWorld() == false || player->IsBeingTeleported() == true)
         return;
     ROWOWWorldIdentityState* state = GetWorldIdentityState(player);
@@ -640,10 +634,6 @@ void ROWOWMod::UpdateWorldIdentity(Player* player, uint32 diffInMS)
     if (state->CheckTimer < ROWOW_WORLD_IDENTITY_CHECK_TIME_IN_MS)
         return;
     state->CheckTimer = 0;
-    if (state->IsWorldwalkerOpen == false && IsInROForm(player) == true && HasMidgardWorldwalker(player) == true)
-        OpenWorldwalker(player);
-    if (IsInROForm(player) == true && HasMidgardWayfarer(player) == true)
-        OpenWayfarerCompanions(player);
     RefreshWorldIdentityLook(player);
     SendWorldIdentityToClient(player, false);
 }
@@ -652,10 +642,10 @@ void ROWOWMod::SendWorldIdentityToClient(Player* player, bool isForced)
 {
     // ROWOWIDENT: "<world the character is in: 0 Azeroth, 1 Norrath, 2 Midgard><tab><the identity shown in Azeroth, in Norrath and in Midgard, a digit
     // each: 0 Warcraft, 1 EverQuest, 2 Ragnarok><tab><nine lock letters, the three identities of Azeroth, then Norrath's, then Midgard's: 0 may be
-    // picked, P needs Midgard Pathfinder, W needs Midgard Wayfarer, C needs a Ragnarok Online character, E the character has no EverQuest identity,
-    // B not in a battleground or arena, F not in combat><tab><1 while Midgard Worldwalker has the character's own abilities open in the RO form,
-    // else 0>".  Sent when asked for (.identity), each time the client's interface has loaded (ROWOW_IdentityServerScript), on every arrival and
-    // whenever it changes
+    // picked, C needs a Ragnarok Online character, E the character has no EverQuest identity, B not in a battleground or arena, F not in combat
+    // (P and W, Midgard Pathfinder's and Wayfarer's, are retired since 18.24c and never reused)><tab><always 0 since 18.24c (was Midgard
+    // Worldwalker's; kept so an older client reads the message as before)>".  Sent when asked for (.identity), each time the client's interface
+    // has loaded (ROWOW_IdentityServerScript), on every arrival and whenever it changes
     if (player == nullptr || player->GetSession() == nullptr)
         return;
     // With mod-cityofheroes four worlds (Primal Earth the fourth) and four identities (City of Heroes the fourth): sixteen lock letters, each world's
@@ -674,22 +664,13 @@ void ROWOWMod::SendWorldIdentityToClient(Player* player, bool isForced)
     uint8 worldOfMap = GetWorldOfMap(player->GetMapId());
     if (worldOfMap >= worldCount)
         worldOfMap = worldCount;
-    std::string addonMessage = fmt::format("ROWOWIDENT\t{}\t{}\t{}\t{}", worldOfMap, shown, locks, IsWorldwalkerOpen(player) == true ? 1 : 0);
+    std::string addonMessage = fmt::format("ROWOWIDENT\t{}\t{}\t{}\t0", worldOfMap, shown, locks);
     if (isForced == false && addonMessage == state->SentMessage)
         return;
     state->SentMessage = addonMessage;
     WorldPacket data;
     ChatHandler::BuildChatPacket(data, CHAT_MSG_SYSTEM, LANG_ADDON, nullptr, nullptr, addonMessage);
     player->SendDirectMessage(&data);
-}
-
-bool ROWOWMod::IsWorldwalkerOpen(Player const* player) const
-{
-    // In the RO form with Midgard Worldwalker: the character's own spells stay known and may be cast (EnterROForm, OpenWorldwalker)
-    if (player == nullptr || IsInROForm(player) == false)
-        return false;
-    ROWOWWorldIdentityState const* state = player->CustomData.Get<ROWOWWorldIdentityState>("ROWOWWorldIdentity");
-    return state != nullptr && state->IsWorldwalkerOpen == true;
 }
 
 void ROWOWMod::DeleteWorldIdentityRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans)

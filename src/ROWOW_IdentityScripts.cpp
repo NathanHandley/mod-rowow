@@ -58,44 +58,6 @@ namespace
         ChatHandler(player->GetSession()).SendSysMessage("You can't do that as your Ragnarok Online self.");
     }
 
-    bool IsSpellRefusedWithWorldwalker(Player const* player, SpellInfo const* spellInfo)
-    {
-        // Midgard Worldwalker opens the character's own (Azeroth and Norrath) spells in the RO world, but not the ones that would break its rules: a
-        // stance or shapeshift form other than a Druid's (Nathan 2026-11-28; ROWOWMod::IsDruidFormSpell, never a flight form: no one flies in the RO
-        // world), a teleport, a leap, blink or charge (RO has its own ways to travel, and its maps their own rules for them: noteleport, nowarp, noreturn,
-        // nomemo), a resurrection (an RO death is RO's), and anything at all where the map allows no skills (noskill)
-        if (spellInfo->HasAura(SPELL_AURA_MOD_SHAPESHIFT) == true && ROWOW->IsDruidFormSpell(spellInfo) == false)
-            return true;
-        if (ROWOW->HasMapFlag(player, "noskill") == true)
-            return true;
-        for (uint8 effectIndex = 0; effectIndex < MAX_SPELL_EFFECTS; effectIndex++)
-        {
-            switch (spellInfo->Effects[effectIndex].Effect)
-            {
-                case SPELL_EFFECT_TELEPORT_UNITS:
-                case SPELL_EFFECT_TELEPORT_UNITS_FACE_CASTER:
-                case SPELL_EFFECT_BIND:
-                case SPELL_EFFECT_STUCK:
-                case SPELL_EFFECT_SUMMON_PLAYER:
-                case SPELL_EFFECT_LEAP:
-                case SPELL_EFFECT_LEAP_BACK:
-                case SPELL_EFFECT_JUMP:
-                case SPELL_EFFECT_JUMP_DEST:
-                case SPELL_EFFECT_CHARGE:
-                case SPELL_EFFECT_CHARGE_DEST:
-                case SPELL_EFFECT_PULL_TOWARDS:
-                case SPELL_EFFECT_PULL_TOWARDS_DEST:
-                case SPELL_EFFECT_RESURRECT:
-                case SPELL_EFFECT_RESURRECT_NEW:
-                case SPELL_EFFECT_SELF_RESURRECT:
-                    return true;
-                default:
-                    break;
-            }
-        }
-        return false;
-    }
-
     bool IsAuctionSaleRestricted(Player* player, WorldPacket const& packet)
     {
         // CMSG_AUCTION_SELL_ITEM: the auctioneer, the item count, then each item's GUID and count.  A short packet throws as the handler's
@@ -571,17 +533,20 @@ public:
         if (ROWOW->IsEnabled == false)
             return;
 
-        // Every character has the world travel spells (new ones start with the first), which the spell book shows only in the RO world (World Return).
-        // Added without learnSpell's learn packet: the client puts a spell it's told was learned on an empty action bar button (up to level 10), and
-        // these are never the character's own buttons (the form's bars are its identity's, and the way in is the Ragnarok page).  The client is told
-        // quietly after, by SendWorldTravelSpellsToClient
+        // Every character has the world travel spells (new ones start with the first).  The travel spell is in the spell book in every world (R4,
+        // research 15e W.4, D643); World Return and Order only in the RO world.  Added without learnSpell's learn packet: the client puts a spell it's
+        // told was learned on an empty action bar button (up to level 10), and World Return and Order are never the character's own buttons (the form's
+        // bars are its identity's).  The client is told quietly after, by SendWorldTravelSpellsToClient
         bool isTravelSpellOnButtons = false;
         for (uint32 spellID : { uint32(ROWOW_SPELL_WORLD_TRAVEL), uint32(ROWOW_SPELL_WORLD_RETURN), uint32(ROWOW_SPELL_FOLLOWER_ORDER) })
         {
             if (player->HasSpell(spellID) == false && sSpellMgr->GetSpellInfo(spellID) != nullptr && sScriptMgr->OnPlayerCanLearnSpell(player, spellID) == true)
                 if (player->addSpell(spellID, SPEC_MASK_ALL, true) == true)
                     sScriptMgr->OnPlayerLearnSpell(player, spellID);
-            // One the client placed before (characters made before this) comes off the character's own buttons
+            // One the client placed before (characters made before this) comes off the character's own buttons; the travel spell stays where the
+            // player put it (R4: it is cast from the book or a button in every world)
+            if (spellID == ROWOW_SPELL_WORLD_TRAVEL)
+                continue;
             for (uint8 button = 0; button < MAX_ACTION_BUTTONS; ++button)
             {
                 ActionButton const* actionButton = player->GetActionButton(button);
@@ -599,9 +564,10 @@ public:
         // The Midgard achievements of a character whose identities (any save slot's) are already past their levels
         ROWOW->CheckMidgardAchievements(player);
 
-        // MW-DEV stage 10 chunk 10.3 (research 15 section 3.3): the fill links the identities whose job is on one Ragnarok class's line only (held, no slot
-        // changes; ROWOW_ClassHandler.cpp), and the identity in use is looked at again by the next update
-        ROWOW->RunClassIdentityFill(player);
+        // MW-DEV chunk R1 (research 15e sections 3 and 4; in the 10.3 fill's place): the placement links the character's waiting identities to classes by
+        // depth and list order (held, no slot changes; ROWOW_ClassHandler.cpp RunIdentityPlacement), before the border's arrival repair (the player's first
+        // update); and the identity in use is looked at again by the next update
+        ROWOW->RunIdentityPlacement(player);
         ROWOW->GetClassLinks(player)->IsIdentitySelectPending = true;
 
         // The pet loads after the character is placed on the map, so it's put away again here
@@ -620,10 +586,11 @@ public:
             return;
         // A pet's OwnerGUID is the identity that last hatched it (any of the character's save slots'), before the slots' rows go
         trans->Append("DELETE `pet` FROM `mod_rowow_pet` `pet` WHERE (`pet`.`OwnerGUID` = {} OR `pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {}) OR "
-            "`pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {})) AND "
+            "`pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {}) OR "
+            "`pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_identity_placement` WHERE `guid` = {})) AND "
             "NOT EXISTS (SELECT 1 FROM `item_instance` `egg` WHERE (`egg`.`owner_guid` <> {} OR `egg`.`guid` IN (SELECT `item` FROM `account_bank_item`)) AND "
             "SUBSTRING_INDEX(SUBSTRING_INDEX(`egg`.`enchantments`, ' ', {}), ' ', -1) COLLATE utf8mb4_bin = CAST(`pet`.`PetID` + {} AS CHAR) COLLATE utf8mb4_bin)",
-            guid, guid, guid, guid, uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1, ROWOW_ITEM_PET_ENCHANTMENT_START); // MW-DEV 10.3: and a Ragnarok class's identity in no save slot
+            guid, guid, guid, guid, guid, uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1, ROWOW_ITEM_PET_ENCHANTMENT_START); // MW-DEV 10.3: and a Ragnarok class's identity in no save slot; R1: and one with only a placement row (a GM's unlink)
         ROWOW->DeleteCharacterIdentityRows(guid, trans);
         ROWOW->LoadFameLists(guid);
     }
@@ -741,8 +708,6 @@ public:
         ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
         if (identity == nullptr)
             return;
-        if (identity->IsInForm == true)
-            ROWOW->KeepLiveWoWPowers(player, *identity); // With Midgard Worldwalker its own powers are live in the form: saved as they are now
         ROWOW->SaveIdentity(player, trans, values.IsInventorySaved);
     }
 
@@ -781,7 +746,7 @@ public:
     void OnPlayerAfterUpdateMaxPower(Player* player, Powers& power, float& value) override
     {
         // The form's SP maximum (its own power index, which the form's power mask makes active: the core asks for it only then).  The mana is
-        // the character's own (with Midgard Worldwalker) or has no maximum in the form
+        // the character's own, which has no maximum in the form (18.24c, D622: no achievement keeps it live there)
         ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
         if (identity != nullptr && identity->IsInForm == true && power == POWER_RO_SP)
             value = float(identity->Status.MaxSP);
@@ -800,7 +765,7 @@ public:
     void OnPlayerClassSetChanged(Player* player) override
     {
         // A class switch sent the client the whole spell book again (the core's live profile reload): World Return and Order are shown only
-        // in the RO world, and the travel spell never, so they're quietly taken off it again as after the login's (MWDevNotes TODO T28)
+        // in the RO world, so they're quietly taken off it again as after the login's (MWDevNotes TODO T28); the travel spell stays (R4)
         if (ROWOW->IsEnabled == false || player->IsInWorld() == false)
             return;
         ROWOW->SendWorldTravelSpellsToClient(player);
@@ -828,12 +793,8 @@ public:
 
     bool OnPlayerCanCastItemUseSpell(Player* player, Item* item, SpellCastTargets const& /*targets*/, uint8 /*cast_count*/, uint32 /*glyphIndex*/) override
     {
-        // Only RO items work in the form, and the carriers of RO companion pets (with Midgard Wayfarer, of any companion pet)
-        if (item == nullptr || ROWOW->IsInROForm(player) == false || ROWOW->IsROItemTemplate(item->GetEntry()) == true || ROWOW->IsCompanionPetCarrierUsableInROForm(player, item->GetTemplate()) == true)
-            return true;
-        // ... and with Midgard Worldwalker the character's own (what it still wears: its bags are put away).  What its spell may not do in the RO
-        // world is refused as the cast is checked (ROWOW_IdentityAllSpellScript::OnSpellCheckCast)
-        if (ROWOW->IsWorldwalkerOpen(player) == true)
+        // Only RO items work in the form, and the carriers of RO companion pets (18.24c, D622: no achievement opens the character's own)
+        if (item == nullptr || ROWOW->IsInROForm(player) == false || ROWOW->IsROItemTemplate(item->GetEntry()) == true || ROWOW->IsROCompanionPetCarrier(item->GetTemplate()) == true)
             return true;
         SendNotInROFormMessage(player);
         return false;
@@ -1187,23 +1148,9 @@ public:
         if (caster == nullptr || caster->IsPlayer() == false || ROWOW->IsInROForm(caster->ToPlayer()) == false)
             return;
         if (spell->m_CastItem != nullptr)
-        {
-            // ... but for what Midgard Worldwalker never opens, from the character's own items too (a hearthstone, a rocket boot)
-            if (ROWOW->IsWorldwalkerOpen(caster->ToPlayer()) == true && ROWOW->IsROItemTemplate(spell->m_CastItem->GetEntry()) == false
-                && ROWOW->IsCompanionPetCarrierUsableInROForm(caster->ToPlayer(), spell->m_CastItem->GetTemplate()) == false
-                && IsSpellRefusedWithWorldwalker(caster->ToPlayer(), spell->GetSpellInfo()) == true)
-                res = SPELL_FAILED_NOT_HERE;
+            return; // (OnPlayerCanCastItemUseSpell)
+        if (ROWOW->IsSpellKeptInROForm(spell->GetSpellInfo()) == true || ROWOW->IsIdentitySkillSpell(caster->ToPlayer(), spell->GetSpellInfo()->Id) == true)
             return;
-        }
-        if (ROWOW->IsSpellKeptInROForm(caster->ToPlayer(), spell->GetSpellInfo()) == true || ROWOW->IsIdentitySkillSpell(caster->ToPlayer(), spell->GetSpellInfo()->Id) == true)
-            return;
-        // Midgard Worldwalker: the character's own spells too, but for the ones the RO world has no place for (IsSpellRefusedWithWorldwalker)
-        if (ROWOW->IsWorldwalkerOpen(caster->ToPlayer()) == true)
-        {
-            if (IsSpellRefusedWithWorldwalker(caster->ToPlayer(), spell->GetSpellInfo()) == true)
-                res = SPELL_FAILED_NOT_HERE;
-            return;
-        }
         // A skill item (Abracadabra's pick) is cast at its own level without being learned (SkillCastAbraSkill)
         uint16 skillID = 0;
         uint16 skillLevel = 0;
@@ -1234,10 +1181,12 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
             ROWOW->SendRagnarokContentMissingMessage(player);
             return SPELL_FAILED_DONT_REPORT;
         }
-        // The way in is the character window's Ragnarok page (its Enter button, .ro enter), not the spell itself (an old action button, a macro)
-        if (ROWOW->IsROMap(player->GetMapId()) == false && ROWOW->IsWorldTravelRequested(player) == false)
+        // (R4, research 15e W.4, D643: cast from the book, a button or a macro in every world, as from the Ragnarok page's Enter; combat is the spell's
+        // attribute, refused by the core before this)
+        // Not on a boat or zeppelin: the way back is where the cast left from (OnPlayerBeforeTeleport), and a transport's spot is open sea or air
+        if (ROWOW->IsROMap(player->GetMapId()) == false && player->GetTransport() != nullptr)
         {
-            ChatHandler(player->GetSession()).SendSysMessage("Travel to Ragnarok Online from the Ragnarok page of your character window.");
+            ChatHandler(player->GetSession()).SendSysMessage("You can't travel to Ragnarok Online from a boat or zeppelin. Wait until you are ashore.");
             return SPELL_FAILED_DONT_REPORT;
         }
         ROWOWPosition destination;
@@ -1276,6 +1225,16 @@ public:
         static ChatCommandTable identityCommandTable =
         {
             { "reset", HandleROIdentityResetCommand, SEC_GAMEMASTER, Console::No },
+        };
+
+        // MW-DEV chunk R1 (research 15e 4.4): the placement of the selected player's (or your own) Ragnarok identities; online only
+        static ChatCommandTable placementCommandTable =
+        {
+            { "list",   HandleROPlacementListCommand,   SEC_GAMEMASTER, Console::No },
+            { "run",    HandleROPlacementRunCommand,    SEC_GAMEMASTER, Console::No },
+            { "link",   HandleROPlacementLinkCommand,   SEC_GAMEMASTER, Console::No },
+            { "unlink", HandleROPlacementUnlinkCommand, SEC_GAMEMASTER, Console::No },
+            { "swap",   HandleROPlacementSwapCommand,   SEC_GAMEMASTER, Console::No },
         };
 
         static ChatCommandTable npcCommandTable =
@@ -1443,6 +1402,7 @@ public:
             { "sclist",   HandleROStatusChangeListCommand, SEC_GAMEMASTER, Console::No },
             { "striprate", HandleROStripRateCommand, SEC_GAMEMASTER, Console::No },
             { "identity", identityCommandTable },
+            { "placement", placementCommandTable },
             { "npc",      npcCommandTable },
             { "quest",    questCommandTable },
             { "room",     roomCommandTable },
@@ -3743,6 +3703,7 @@ public:
         player->CustomData.Erase("ROWOWIdentity");
         ROWOWIdentity* identity = player->CustomData.GetDefault<ROWOWIdentity>("ROWOWIdentity");
         identity->IsLoaded = true;
+        identity->AreRowsLoaded = true; // MW-DEV chunk R1 batch 2 (N4): a new identity, its rows deleted: nothing to read (it starts as a new one does)
         identity->CharacterGUID = player->GetGUID().GetCounter();
         identity->Slots = slots;
         identity->Slot = slot;
@@ -3765,6 +3726,97 @@ public:
             ROWOW->EnterROForm(player);
         ROWOW->SendSpriteJobsToClient(player); // With no identity left in any slot, the options page's job sprite is off
         handler->PSendSysMessage("Reset {}'s Ragnarok Online identity.", player->GetName());
+        return true;
+    }
+
+    // MW-DEV chunk R1 (research 15e 4.4; ROWOW_ClassHandler.cpp): .ro placement list | run | link <identity> <class> | unlink <class> | swap <class> <identity>,
+    // on the selected player or yourself (online).  The world thread while the maps are idle (a chat command)
+    static bool HandleROPlacementListCommand(ChatHandler* handler)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false)
+            return false;
+        std::vector<std::string> lines;
+        ROWOW->ListIdentityPlacement(player, lines);
+        for (std::string const& line : lines)
+            handler->SendSysMessage(line);
+        return true;
+    }
+
+    static bool HandleROPlacementRunCommand(ChatHandler* handler)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
+            return false;
+        // The same guards as a save slot change (the form, Midgard, combat, a trade, travel, an NPC run)
+        if (char const* blockedText = ROWOW->GetIdentitySlotBlockedText(player, *ROWOW->GetIdentity(player)))
+        {
+            handler->SendErrorMessage(blockedText);
+            return false;
+        }
+        // MW-DEV chunk R1's fix batch (R1-REVIEW S3): the core refuses a class record between the switch's two commits
+        if (player->IsClassSwitchPending() == true)
+        {
+            handler->SendErrorMessage("A class switch is under way: try again once it has ended.");
+            return false;
+        }
+        if (ROWOW->GetClassLinks(player)->IsIdentitySelectPending == true)
+        {
+            handler->SendErrorMessage("The identity in use is about to change (a class switch just ended): try again in a moment.");
+            return false;
+        }
+        std::vector<std::string> lines = ROWOW->RunIdentityPlacement(player, handler->GetSession()->GetAccountId());
+        handler->PSendSysMessage("Placement of {}'s Ragnarok identities ({} lines; a row changes only when its outcome, class or reason did):", player->GetName(), lines.size());
+        for (std::string const& line : lines)
+            handler->SendSysMessage(line);
+        return true;
+    }
+
+    static bool HandleROPlacementLinkCommand(ChatHandler* handler, uint32 identityID, uint16 classID)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
+            return false;
+        std::string reply;
+        bool isDone = ROWOW->LinkIdentityPlacementByGM(player, identityID, classID, handler->GetSession()->GetAccountId(), reply);
+        if (isDone == false)
+        {
+            handler->SendErrorMessage(reply, false);
+            return false;
+        }
+        handler->SendSysMessage(reply);
+        return true;
+    }
+
+    static bool HandleROPlacementUnlinkCommand(ChatHandler* handler, uint16 classID)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
+            return false;
+        std::string reply;
+        bool isDone = ROWOW->UnlinkIdentityPlacementByGM(player, classID, handler->GetSession()->GetAccountId(), reply);
+        if (isDone == false)
+        {
+            handler->SendErrorMessage(reply, false);
+            return false;
+        }
+        handler->SendSysMessage(reply);
+        return true;
+    }
+
+    static bool HandleROPlacementSwapCommand(ChatHandler* handler, uint16 classID, uint32 identityID)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
+            return false;
+        std::string reply;
+        bool isDone = ROWOW->SwapIdentityPlacementByGM(player, classID, identityID, handler->GetSession()->GetAccountId(), reply);
+        if (isDone == false)
+        {
+            handler->SendErrorMessage(reply, false);
+            return false;
+        }
+        handler->SendSysMessage(reply);
         return true;
     }
 

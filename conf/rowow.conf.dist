@@ -74,12 +74,14 @@ ROWOW.WeightLimit = 0
 # 	ROWOW.BabyJobs
 #		Whether a character can become a Baby (Baby Novice and the Baby jobs), which only adoption
 #		does.  0: adoption is refused, so nobody new becomes a Baby (a character that already is
-#		one stays one).  1: adoption as in rAthena
-#	Default: 0
+#		one stays one).  1: adoption as in rAthena (the release's setting).  A Baby keeps its
+#		class: it goes on to the Baby job of each next step, up to its line's second job
+#		(no rebirth).  A file without this line counts as 1
+#	Default: 1
 #
 ###################################################################################################
 
-ROWOW.BabyJobs = 0
+ROWOW.BabyJobs = 1
 
 ###################################################################################################
 #
