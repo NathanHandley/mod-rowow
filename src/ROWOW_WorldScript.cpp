@@ -66,6 +66,7 @@ public:
         ROWOW->LoadMapGridData();
         ROWOW->LoadIdentityData();
         ROWOW->LoadLastIdentityID();
+        ROWOW->CheckCharacterWorkerThreads(); // MW-DEV chunk R3's fix batch (R3-REVIEW S3): the identity swap's flush assumes CharacterDatabase.WorkerThreads = 1
         ROWOW->RunCarriedSetCut(); // MW-DEV chunk W3a: the cut when ROWOW.CarriedSetCut is on, and the markers' state the gates read (no session yet)
         ROWOW->LoadStatusData();
         ROWOW->LoadBattleData();

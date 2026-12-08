@@ -2319,7 +2319,12 @@ void ROWOWMod::EnterROForm(Player* player)
     MWActiveClass const& primary = player->GetPrimaryClass();
     if (primary.IsSet() && primary.cls.world == MW_WORLD_MIDGARD)
     {
-        ROWOWClassLinks* links = GetClassLinks(player);
+        // MW-DEV chunk R3's fix batch (R3-REVIEW N1): the links from memory only (this also runs on the map thread, EnterGameFormNow: never a database
+        // read).  They are always read by now (GetIdentity with a class active, else OnPlayerLogin, both on the world thread first); if not, no form now
+        // and no log (the core's next EnterGameFormNow or the next arrival asks again)
+        ROWOWClassLinks* links = GetClassLinksInMemory(player);
+        if (links == nullptr)
+            return;
         auto linkIter = links->LinksByClassID.find(primary.cls.id);
         if (linkIter == links->LinksByClassID.end())
         {
@@ -2343,11 +2348,18 @@ void ROWOWMod::EnterROForm(Player* player)
     // MW-DEV chunk R3 (R3-PLAN N3; research 15e K12): never the empty identity (its rows would be made and saved under ID 0) nor an unlinked one.  With a
     // Midgard Primary the test above has put its link in use, so this is a guard: a character standing on a Ragnarok map with no Midgard Primary (the core
     // refuses the form then too, and its arrival repair seats one)
+    // (R3-REVIEW N2: logged once per ROWOW_FORM_REFUSAL_LOG_TIME_IN_MS per identity object: a character with no seatable class is refused at every
+    // CompleteROFormChange)
     if (identity->IdentityID == 0 || identity->ClassID == 0)
     {
-        LOG_INFO("module.ROWOW", "EnterROForm refused: {} ({}) on map {}: the identity in use is {} (the form plays a Ragnarok class's identity)", player->GetName(),
-            player->GetGUID().GetCounter(), player->GetMapId(), identity->IdentityID == 0 ? std::string("the empty one") : fmt::format("{}, linked to no class",
-            identity->IdentityID));
+        uint64 const now = GetTick();
+        if (identity->FormRefusalLogTick == 0 || now - identity->FormRefusalLogTick >= ROWOW_FORM_REFUSAL_LOG_TIME_IN_MS)
+        {
+            identity->FormRefusalLogTick = std::max<uint64>(now, 1);
+            LOG_INFO("module.ROWOW", "EnterROForm refused: {} ({}) on map {}: the identity in use is {} (the form plays a Ragnarok class's identity)", player->GetName(),
+                player->GetGUID().GetCounter(), player->GetMapId(), identity->IdentityID == 0 ? std::string("the empty one") : fmt::format("{}, linked to no class",
+                identity->IdentityID));
+        }
         return;
     }
     // MW-DEV stage 10 chunk 10.2 (T24): the character's own values (level, experience, money, health, powers, power type) are the core's: it takes
@@ -2355,7 +2367,15 @@ void ROWOWMod::EnterROForm(Player* player)
     // to another world, or off a Ragnarok map (a form that must end at once loses the character's action bar)
     player->InterruptNonMeleeSpells(false);
     if (player->BeginGameForm(MW_WORLD_MIDGARD) == false)
+    {
+        // MW-DEV chunk R3's fix batch (R3-REVIEW S4): the core refused with the Primary's identity in use (the arrival's swap, or the session update's):
+        // the session update tries again (UpdateClassIdentity, every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS), beside the core's own EnterGameFormNow.  The
+        // core logs the refusal; no line here.  Memory only
+        if (IsROMap(player->GetMapId()) == true && primary.IsSet() && primary.cls.world == MW_WORLD_MIDGARD)
+            if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+                links->IsFormEntryPending = true;
         return;
+    }
 
     // An arrival with no identity makes one (the Ragnarok page makes them, but a GM's teleport may come first).  The start items are given once the
     // character is in the world
@@ -3131,7 +3151,9 @@ char const* ROWOWMod::GetMidgardEntryBlockedText(Player* player, ROWOWIdentity c
     // MW-DEV chunk R3 (R3-PLAN C5; R3-DESIGN-CHECK S3, S4, S8): the one exception to "out of the Ragnarok world only": the Primary's identity coming into use
     // on a Ragnarok map, out of the form, so the form can start (the arrival, or the session update after it).  From the empty identity nothing is saved
     // and no item moves, so only an NPC run holding it refuses (S4: a character that arrives in combat or dies is not left without the form for it).  From
-    // a made identity (a stale one, S8: its exit swap was still waiting; or an astral Secondary's) the swap saves it: every other guard stays
+    // a made identity (a stale one, S8: its exit swap was still waiting; or an astral Secondary's) the swap saves it: every other guard stays.  (R3-REVIEW
+    // N3: so such a character waits out of the form while its WoW body is in combat with Ragnarok monsters or dead; not stuck, it ends with the combat
+    // or the death, and the session update swaps then)
     if (identity.IsInForm == true)
         return "You can't change your Ragnarok Online character in the Ragnarok Online world.";
     if (identity.IdentityID == 0)
@@ -3181,8 +3203,11 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     bool isZenyShared = identity->IsZenyShared;
     // MW-DEV chunk R3 (R3-DESIGN-CHECK M1): the way back of this trip.  Into Midgard the departure (OnPlayerBeforeTeleport) wrote it to the identity in
     // use then, the empty one; the Primary's identity comes into use only at the arrival or the next session update (C5), so it takes it over here,
-    // on a Ragnarok map only (a refused trip's leftover is never given to an identity coming into use elsewhere).  Its next save writes it
-    ROWOWPosition const tripReturnPosition = isFromEmpty == true && IsROMap(player->GetMapId()) == true ? identity->ReturnPosition : ROWOWPosition();
+    // on a Ragnarok map only (a refused trip's leftover is never given to an identity coming into use elsewhere).  Its next save writes it.  MW-DEV
+    // chunk R3's fix batch (R3-REVIEW S1 a): from any identity out of the form, made or not (was the empty one only, R3-BUILD L5).  A stale made
+    // identity in use at the departure (its exit swap still waiting; an astral Secondary's) had the trip's return point written to it then, as the
+    // empty one would: we are on a Ragnarok map, so the trip happened.  It is saved above with it, and the new identity takes it too
+    ROWOWPosition const tripReturnPosition = identity->IsInForm == false && IsROMap(player->GetMapId()) == true ? identity->ReturnPosition : ROWOWPosition();
     uint32 mapKey = identity->MapKey;
     std::set<uint16> jobHistoryJobIDs = identity->JobHistoryJobIDs;
     int32 spriteJobID = identity->SpriteJobID;
@@ -3230,6 +3255,31 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
         identity->IsZenyShared = true;
     }
     return identity;
+}
+
+void ROWOWMod::AppendPendingTripReturnPosition(Player* player, CharacterDatabaseTransaction trans)
+{
+    // MW-DEV chunk R3's fix batch (R3-REVIEW S1 b): the trip's return point is carried in memory at the swap (SwapIdentityInUse).  When the swap is
+    // deferred (an NPC run held the empty identity, a stale made identity was in use, the core seated the Primary on the map thread) and the character
+    // logs out before the session update runs it, the empty identity is never saved and a stale one's row is not the one the next login loads (the
+    // active class's link).  So every save in that state (the logout's included: it runs before OnPlayerLogout) writes the trip's return point to the
+    // waited-for identity's row too.  Only its return_* columns; nothing when that identity is not made yet (no row: the UPDATE changes nothing, and
+    // the form makes it with no return point, World Return then goes to the bind point); never keyed by 0 (linkID is not 0).  Memory only (the map
+    // thread saves too).  The swap later flushes and reads that row back with the same value, and still carries it in memory as well
+    ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    if (IsEnabled == false || identity == nullptr || identity->IsInForm == true || identity->ReturnPosition.IsSet == false || IsROMap(player->GetMapId()) == false ||
+        IsLoginRefused(player) == true)
+        return;
+    ROWOWClassLinks const* links = GetClassLinksInMemory(player);
+    MWActiveClass const& primary = player->GetPrimaryClass();
+    if (links == nullptr || links->IsFormEntryPending == false || primary.IsSet() == false || primary.cls.world != MW_WORLD_MIDGARD)
+        return;
+    ObjectGuid::LowType const linkID = GetClassLinkInMemory(player, primary.cls.id);
+    if (linkID == 0 || linkID == identity->IdentityID)
+        return;
+    ROWOWPosition const& returnPosition = identity->ReturnPosition;
+    trans->Append("UPDATE `mod_rowow_identity` SET `return_map` = {}, `return_x` = {}, `return_y` = {}, `return_z` = {}, `return_o` = {} WHERE `guid` = {}",
+        GetPositionMapValue(returnPosition), returnPosition.X, returnPosition.Y, returnPosition.Z, returnPosition.O, linkID);
 }
 
 void ROWOWMod::StartWorldTravel(Player* player)
@@ -3455,6 +3505,21 @@ bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinat
             destinationOut = identity->ReturnPosition;
             return true;
         }
+        // MW-DEV chunk R3's fix batch (R3-REVIEW S2): with the empty identity in use and no return point of its own (a character from before the
+        // switch-over standing in Midgard with no seatable class), the old pick's, from its summary, as GetContentWayOut does (ROWOW_Content.cpp).  This
+        // is the spell's CheckCast on the map thread: memory only (CustomData.Get)
+        if (identity->IdentityID == 0)
+        {
+            if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"))
+            {
+                if (auto summaryIter = summaries->ByID.find(summaries->GetRecordedPickIdentityID()); summaryIter != summaries->ByID.end() &&
+                    summaryIter->second.ReturnPosition.IsSet == true)
+                {
+                    destinationOut = summaryIter->second.ReturnPosition;
+                    return true;
+                }
+            }
+        }
         destinationOut.IsSet = true;
         destinationOut.MapID = player->m_homebindMapId;
         destinationOut.X = player->m_homebindX;
@@ -3469,7 +3534,10 @@ bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinat
     // core's resolver (Player::ResolveBorderSet, memory only) for Midgard at the training ground's place, as the departure judges its destination map
     // (its world and plane: MapWorlds), then the Primary's link; that identity's positions from memory when it is in use, else from its summary (kept at
     // each put away).  This is the spell's CheckCast on the map thread: no database read.  No Midgard Primary, no link, or one not made yet: the start
-    // point.  (If the remembered set changes between the cast and the departure, the border may seat another class: the character then lands at this
+    // point.  MW-DEV chunk R3's fix batch (R3-REVIEW S5, R3-BUILD L4, kept): the plane is the training ground map's (StartMapID), not the caster's.
+    // Nothing rewrites the trip's map to the caster's plane: HandleTravel teleports to the destination's map as stored (a physical map), and
+    // Player::TeleportTo judges the border at that map's world and plane.  The caster's own plane would ask about a place the trip never goes to (an
+    // astral caster).  If an identity's last position could ever be an astral twin of a Ragnarok map, resolve again at that map's plane  (If the remembered set changes between the cast and the departure, the border may seat another class: the character then lands at this
     // identity's spot and the arrival puts the seated one's identity in use; harmless)
     ROWOWPosition lastPosition;
     ROWOWPosition savePoint;

@@ -118,7 +118,8 @@ uint8 ROWOWMod::GetWorldOfMap(uint32 mapID) const
 
 ROWOWWorldIdentityState* ROWOWMod::GetWorldIdentityState(Player* player)
 {
-    // Its own data on the player, not the RO identity's: that one is the save slot's, and is made anew when the slot changes
+    // Its own data on the player, not the RO identity's: that one is the identity in use's, and is made anew when the identity in use changes (MW-DEV
+    // chunk R3: the active Ragnarok class's link, or the empty identity)
     ROWOWWorldIdentityState* state = player->CustomData.GetDefault<ROWOWWorldIdentityState>("ROWOWWorldIdentity");
     if (state->IsLoaded == true)
         return state;

@@ -16,6 +16,7 @@
 
 #include "Bag.h"
 #include "Chat.h"
+#include "Configuration/Config.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "Item.h"
@@ -647,12 +648,38 @@ void ROWOWMod::FlushCharacterWrites(ObjectGuid::LowType guid) const
     // are current (as MailClosedClassIdentity does).  Waited for: the caller's thread may block.  MW-DEV chunk R3 (R3-DESIGN-CHECK M2): a member now, so
     // SwapIdentityInUse flushes with it.  ONE waited commit, never a loop until the whole queue is empty (a world-thread stall on a loaded server).  It
     // relies on CharacterDatabase.WorkerThreads = 1 (this env's worldserver.conf and the dist default): the one connection runs the async queue in
-    // order, so this commit returns only after everything queued before it.  With more worker threads it would have to wait on each connection
+    // order, so this commit returns only after everything queued before it.  With more worker threads it would have to wait on each connection.
+    // MW-DEV chunk R3's fix batch (R3-REVIEW S3, a lane decision): the setting is read at startup (CheckCharacterWorkerThreads).  With 1 (Live today)
+    // nothing changes here.  With another value the startup has logged one error naming the risk (a swap that reads an identity's rows before its
+    // queued save is written, whose next save then writes the old values back: a rollback of exp, levels, stats, skills, positions, variables), and
+    // this waits for the whole queue instead (WaitForQueuedCharacterWrites, as the carried-set cut does): waited commits until the queue is empty.
+    // That narrows the window but does not close it (a write another connection already took off the queue may still be running): a mitigation, not
+    // a fix; the setting must be 1.  The core refuses to start with more than one anyway (World.cpp, the account bank's gate), so this is a backstop
+    if (IsCharacterWriteOrderUnsure == true)
+    {
+        if (WaitForQueuedCharacterWrites() == false)
+            LOG_ERROR("module.ROWOW", "FlushCharacterWrites ({}): the characters database's async queue is still not empty after 10 waits; the identity's rows "
+                "read now may be older than its queued save (CharacterDatabase.WorkerThreads is not 1)", guid);
+        return;
+    }
     CharacterDatabaseTransaction flushTrans = CharacterDatabase.BeginTransaction();
     CharacterDatabasePreparedStatement* lockStmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
     lockStmt->SetData(0, guid);
     flushTrans->Append(lockStmt);
     CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
+}
+
+void ROWOWMod::CheckCharacterWorkerThreads()
+{
+    // MW-DEV chunk R3's fix batch (R3-REVIEW S3): OnStartup, once (one thread, no session yet).  The same read as the core's (DatabaseLoader, World.cpp)
+    // and mod-everquest's warning.  1: nothing changes.  Else one error at start, and FlushCharacterWrites waits for the whole queue (see there)
+    int32 const workerThreads = sConfigMgr->GetOption<int32>("CharacterDatabase.WorkerThreads", 1);
+    IsCharacterWriteOrderUnsure = workerThreads != 1;
+    if (IsCharacterWriteOrderUnsure == true)
+        LOG_ERROR("module.ROWOW", "ROWOWMod expects CharacterDatabase.WorkerThreads to be 1 (it is {}). With more than one, a Ragnarok identity read back right after "
+            "it was put away (a Midgard round trip, a class change) can miss its queued save, and its next save writes the old values back (exp, levels, stats, "
+            "skills, positions, variables). Each identity change now waits for the whole characters queue, which narrows this but does not close it: set it to 1.",
+            workerThreads);
 }
 
 ROWOWClassLinks* ROWOWMod::GetClassLinks(Player* player)
@@ -1531,7 +1558,8 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
 {
     // The player's session update (ROWOW_ClassSessionScript: the world thread, while the maps are idle, as the identity's swap needs): what a load, a
     // report or a class switch left, for a moment the player is settled.  It runs for every session every world tick, so with nothing pending it is one
-    // lookup of the player's links and three flags
+    // lookup of the player's links and its flags.  MW-DEV chunk R3's fix batch (R3-REVIEW S4): IsFormEntryPending is one of them, so a form entry the core
+    // refused after the swap is tried again (below, every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS)
     if (IsEnabled == false)
         return;
     ROWOWClassLinks* links = player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey);
@@ -1539,7 +1567,7 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     // refused login never)
     if (links == nullptr || (links->IsCheckPending == false && links->IsReportPending == false && links->IsIdentitySelectPending == false &&
         links->ClosedClassIDsToMail.empty() == true && links->IsClosedCheckPending == false && links->AdoptionClassIDs.empty() == true &&
-        links->IsRefillPending == false && links->IsStartStorePending == false) || IsLoginRefused(player) == true)
+        links->IsRefillPending == false && links->IsStartStorePending == false && links->IsFormEntryPending == false) || IsLoginRefused(player) == true)
         return;
     if (player->IsInWorld() == false || player->IsBeingTeleported() == true || player->IsClassSwitchPending() == true || player->IsProfileSwapReloading() == true ||
         player->GetSession() == nullptr || player->GetSession()->PlayerLoading() == true || player->GetSession()->PlayerLogout() == true)
@@ -1601,7 +1629,9 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
             links->ClosedMailSaveRequests = 0; // Done with this class however it ended: the next one gets its own two saves
         }
     }
-    if (links->IsIdentitySelectPending == false)
+    // MW-DEV chunk R3's fix batch (R3-REVIEW S4): a pending form entry goes on too (a retry: the identity select was done, EnterROForm was refused)
+    bool const isFormEntryRetry = links->IsIdentitySelectPending == false;
+    if (isFormEntryRetry == true && links->IsFormEntryPending == false)
         return;
     // The identity in use: the active Ragnarok class's, else (MW-DEV chunk R3, R3-PLAN P22, research 15e D531) the empty identity, 0: no save slot is
     // picked any more
@@ -1624,12 +1654,21 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     MWActiveClass const& primary = player->GetPrimaryClass();
     bool const isMidgardEntry = IsROMap(player->GetMapId()) == true && identity->IsInForm == false && primary.IsSet() && primary.cls.world == MW_WORLD_MIDGARD &&
         primary.cls.id == classID;
+    if (isFormEntryRetry == true && isMidgardEntry == false)
+        return; // (R3-REVIEW S4: a retry only ever does the Midgard entry; no other identity change without a select pending)
     if (wantedID == identity->IdentityID) // (R3: a swap to 0 is one too; the early return was "wantedID == 0 ||" before)
     {
         links->IsIdentitySelectPending = false;
         identity->ClassID = GetIdentityClassID(player, identity->IdentityID);
-        if (isMidgardEntry == true && links->IsFormEntryPending == true)
-            EnterROForm(player); // (Swapped in elsewhere since the refusal)
+        // (Swapped in elsewhere since the refusal; or R3-REVIEW S4, the retry: the core refused the form after the swap.  Not every tick: EnterROForm
+        // interrupts the casts and the core logs each refusal, so every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS, and never during a cast, World Return's included.
+        // The core's own arrival repair and hold's end call EnterGameFormNow too: this is the module's own way, not the only one)
+        if (isMidgardEntry == true && links->IsFormEntryPending == true && (isFormEntryRetry == false || (GetTick() - links->FormEntryRetryTick >=
+            ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS && player->IsNonMeleeSpellCast(false) == false)))
+        {
+            links->FormEntryRetryTick = GetTick();
+            EnterROForm(player);
+        }
         return;
     }
     // Out of the form and its world, with nothing under way (as the page's slot change was, an NPC run holding the identity included): else at a later
@@ -1640,8 +1679,18 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     {
         links->IsIdentitySelectPending = false;
         if (isMidgardEntry == true)
+        {
+            links->FormEntryRetryTick = GetTick(); // (R3-REVIEW S4: a refusal now is tried again after ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS)
             EnterROForm(player); // In the world: CompleteROFormChange finishes the arrival's part at once; IsFormEntryPending is cleared when the form is on
+        }
     }
+}
+
+ROWOWClassLinks* ROWOWMod::GetClassLinksInMemory(Player* player) const
+{
+    // MW-DEV chunk R3's fix batch (R3-REVIEW N1): CustomData.Get only; null when missing or not read yet (GetClassLinks reads them at the first call)
+    ROWOWClassLinks* links = player != nullptr ? player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey) : nullptr;
+    return links != nullptr && links->IsLoaded == true ? links : nullptr;
 }
 
 ObjectGuid::LowType ROWOWMod::GetClassLinkInMemory(Player const* player, uint16 classID) const

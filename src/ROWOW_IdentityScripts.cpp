@@ -638,6 +638,7 @@ public:
         if (identity == nullptr)
             return;
         ROWOW->SaveIdentity(player, trans, values.IsInventorySaved);
+        ROWOW->AppendPendingTripReturnPosition(player, trans); // MW-DEV chunk R3's fix batch (R3-REVIEW S1 b): a deferred Midgard entry's way back
     }
 
     bool OnPlayerCanLoseDurability(Player* player) override

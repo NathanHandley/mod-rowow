@@ -667,20 +667,12 @@ namespace
 
     // Review S5: startup steps before OnStartup queue asynchronous characters transactions (old mails returned or deleted, the purge of deleted
     // characters), and the cut reads through the synchronous connections.  A waited transaction behind them, again while the queue is not empty: with
-    // one async worker (the default) every queued write is done when it returns
+    // one async worker (the default) every queued write is done when it returns.  MW-DEV chunk R3's fix batch (R3-REVIEW S3): the waits are
+    // ROWOWMod::WaitForQueuedCharacterWrites now (below), shared with FlushCharacterWrites; the cut's line is unchanged
     void WaitForQueuedCharacterWrites()
     {
-        for (uint32 round = 0; round < 10; round++)
-        {
-            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
-            CharacterDatabasePreparedStatement* lockStmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
-            lockStmt->SetData(0, uint32(0)); // No character has guid 0: a statement that waits its turn and changes nothing
-            trans->Append(lockStmt);
-            CharacterDatabase.AsyncCommitTransaction(trans).m_future.get();
-            if (CharacterDatabase.QueueSize() == 0)
-                return;
-        }
-        LOG_ERROR("module.ROWOW", "Carried-set cut: the characters database's async queue is still not empty after 10 waits; the cut reads what is committed now");
+        if (ROWOWMod::WaitForQueuedCharacterWrites() == false)
+            LOG_ERROR("module.ROWOW", "Carried-set cut: the characters database's async queue is still not empty after 10 waits; the cut reads what is committed now");
     }
 
     void CutCarriedSets(ROWOWCarriedCutContext const& context)
@@ -768,6 +760,23 @@ namespace
     {
         handler->SendSysMessage(line);
     }
+}
+
+bool ROWOWMod::WaitForQueuedCharacterWrites()
+{
+    // The cut's waits (review S5), moved here unchanged by MW-DEV chunk R3's fix batch (R3-REVIEW S3) so FlushCharacterWrites can use them when
+    // CharacterDatabase.WorkerThreads is not 1.  A waited transaction behind what is queued, again while the queue is not empty, at most 10 times
+    for (uint32 round = 0; round < 10; round++)
+    {
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        CharacterDatabasePreparedStatement* lockStmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
+        lockStmt->SetData(0, uint32(0)); // No character has guid 0: a statement that waits its turn and changes nothing
+        trans->Append(lockStmt);
+        CharacterDatabase.AsyncCommitTransaction(trans).m_future.get();
+        if (CharacterDatabase.QueueSize() == 0)
+            return true;
+    }
+    return false;
 }
 
 void ROWOWMod::ReadCarriedSetCutStateLocked() const

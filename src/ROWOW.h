@@ -370,6 +370,8 @@ struct ROWOWDataTable
 #define ROWOW_SPELL_ARROW_ATTACK                    200014  // The arrow flying to the target of a bow attack (a visual-only missile)
 #define ROWOW_SPELL_WORLD_RETURN                    200015  // The world travel spell as the RO world's spell book shows it, World Return
 #define ROWOW_WORLD_TRAVEL_REQUEST_TIME_IN_MS       15000   // How long the Ragnarok page's Enter button lets the world travel spell start and finish
+#define ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS           10000   // MW-DEV chunk R3 (R3-REVIEW S4): how often the session update tries a pending form entry again
+#define ROWOW_FORM_REFUSAL_LOG_TIME_IN_MS           60000   // MW-DEV chunk R3 (R3-REVIEW N2): EnterROForm's refusal for the empty or an unlinked identity, at most once per this
 #define ROWOW_IDENTITY_NEW_HP_SP                    0x7FFFFFFF // A new identity's HP and SP, past any maximum: full on its first arrival
 #define ROWOW_SPELL_ID_FIXED_END                    200099  // The fixed RO spells end here (generated ones follow)
 #define ROWOW_SPELL_ID_RO_START                     200000  // RO spells are 200000-248999
@@ -2201,9 +2203,9 @@ struct ROWOWIdentity : public DataMap::Base
     bool IsSavePlaceSent = false;
     uint8 HairStyle = 1;
     uint8 HairColor = 0;
-    // The character's look, shared by its save slots (Nathan 2026-11-09; mod_rowow_identity_character and mod_rowow_identity_job_history, kept through
-    // a slot change and an identity reset).  One head: HairStyle and HairColor above are the character's once one of its slots has an identity
-    // (IsHairShared; before that they're what a new identity starts with), and the job sprite shown is the job of the slot in use, or one picked from
+    // The character's look, shared by its identities (Nathan 2026-11-09; mod_rowow_identity_character and mod_rowow_identity_job_history, kept through
+    // a change of the identity in use and an identity reset).  One head: HairStyle and HairColor above are the character's once one of its identities is made
+    // (IsHairShared; before that they're what a new identity starts with), and the job sprite shown is the job of the identity in use, or one picked from
     // the jobs the character's identities are or have been (see GetIdentityLookJob)
     bool IsHairShared = false;
     std::set<uint16> JobHistoryJobIDs; // Every job reached in any slot, with the jobs leading to it (RecordJobHistory)
@@ -2379,6 +2381,10 @@ struct ROWOWIdentity : public DataMap::Base
     bool IsPageShown = false;
     std::string PageAreaName; // The page's MAP: the area the identity is in in the RO world, found when the page asks for its bags (world thread)
     uint64 WorldTravelRequestTick = 0; // When the Ragnarok page's Enter button asked for the world travel spell (.ro enter): a busy test (IsWorldTravelRequested)
+    // MW-DEV chunk R3 (R3-REVIEW N2): when EnterROForm last logged its refusal for the empty or an unlinked identity (0: never).  Once per
+    // ROWOW_FORM_REFUSAL_LOG_TIME_IN_MS: a character with no seatable class is refused at every CompleteROFormChange.  A swap makes the object again,
+    // so a new identity in use logs again at once
+    uint64 FormRefusalLogTick = 0;
     bool IsLeavingForReset = false; // .ro identity reset takes the form off, on an RO map too, where CompleteROFormChange would put it back on
     bool IsArrivalFloorCheckPending = false; // Arrived on an RO map: the next update checks it isn't left in the air (CheckArrivalFloor)
     bool IsTeleportEntryLookPending = false; // An RO teleport (CLR_TELEPORT) is under way: its entry effect plays once it has landed (UpdateTeleportEntryLook)
@@ -2443,8 +2449,12 @@ struct ROWOWClassLinks : public DataMap::Base
     // MW-DEV chunk R3 (R3-PLAN C5 b; R3-DESIGN-CHECK S5): EnterROForm was refused on a Ragnarok map because the Primary's identity is not the one in use
     // yet (the core's arrival repair, a swap the arrival could not do): the session update swaps it in there (UpdateClassIdentity, the Midgard entry) and
     // enters the form.  Here, not on ROWOWIdentity, which the swap makes again.  Set with IsIdentitySelectPending; cleared when the form is entered, at
-    // an arrival off the Ragnarok maps (CompleteROFormChange) and at logout, one log line when set and one when cleared (ClearFormEntryPending)
+    // an arrival off the Ragnarok maps (CompleteROFormChange) and at logout, one log line when set and one when cleared (ClearFormEntryPending).  MW-DEV
+    // chunk R3's fix batch (R3-REVIEW S4): the session update looks at it on its own too (UpdateClassIdentity's early return), so an entry the core
+    // refused after the swap (BeginGameForm: the set does not fit the place yet, a hold) is tried again, every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS and
+    // never while a spell is being cast (EnterROForm interrupts the casts).  FormEntryRetryTick: the last try (GetTick)
     bool IsFormEntryPending = false;
+    uint64 FormEntryRetryTick = 0;
     bool IsReportPending = false; // A report the core refused for now (a class switch pending): sent again at the next update
     // MW-DEV stage 10 chunk 10.5: the classes a change of roles or alignment closed (OnClassClosed), whose identity's worn set (W3b) the session
     // update mails (MailClosedClassIdentity) once the player is settled; and the saves asked for while the identity had something unsaved.  Memory
@@ -2517,8 +2527,8 @@ struct ROWOWBagRefusalNotice : public DataMap::Base
 
 // MW-DEV chunk R2 (research 15e 5.1, 6.1; R2-PLAN C2): what each made identity of the character is, for the readers that used the save slots' lines (the
 // Midgard achievements, Riding, the look's job history and fallback, the shared hair, the options and the lock letter, the page's slot list, and
-// PickAdoptedClassIdentity on the map thread).  Kept on the player apart from ROWOWIdentity (which a save slot change, a class's identity coming into
-// use and an identity reset make again), as ROWOWClassLinks is.  Shape (R2-DESIGN-CHECK S6; 15e 5.1 had a class id, an outcome and unmade entries):
+// PickAdoptedClassIdentity on the map thread).  Kept on the player apart from ROWOWIdentity (which a class's identity coming into use, the empty
+// identity's too since R3, and an identity reset make again), as ROWOWClassLinks is.  Shape (R2-DESIGN-CHECK S6; 15e 5.1 had a class id, an outcome and unmade entries):
 //   - made identities only: an entry exists iff the identity's mod_rowow_identity row exists, so the summaries are NOT an id set (an identity a GM
 //     unlinked that was never made has none: its placement row names it; GetCharacterIdentityIDs is the set);
 //   - no class id and no outcome: the links (ROWOWClassLinks) and the placement rows answer those, so a link, an unlink, a GM swap or an adoption never
@@ -2865,8 +2875,21 @@ public:
     // Everything queued for the character before this is written (a save, the commit of an identity put away), so its identities' rows read after it
     // are current: ONE waited commit behind what was queued before it (MW-DEV chunk R3, R3-DESIGN-CHECK M2: a ROWOWMod member, was ROWOW_ClassHandler.cpp's
     // own; SwapIdentityInUse flushes before every load of a made identity, S1).  It assumes CharacterDatabase.WorkerThreads = 1 (this env's and the dist
-    // default): one connection runs the queue in order.  With more workers the flush must wait per connection.  The caller's thread blocks
+    // default): one connection runs the queue in order.  MW-DEV chunk R3's fix batch (R3-REVIEW S3): CheckCharacterWorkerThreads reads the setting at
+    // startup; with another value it logs one error and this waits for the whole queue instead (WaitForQueuedCharacterWrites, a mitigation only).  The
+    // core already refuses to start with more than one (World.cpp, the account bank's gate), so that branch is a backstop.  The caller's thread blocks
     void FlushCharacterWrites(ObjectGuid::LowType guid) const;
+    void CheckCharacterWorkerThreads(); // OnStartup: CharacterDatabase.WorkerThreads read once (IsCharacterWriteOrderUnsure)
+    bool IsCharacterWriteOrderUnsure = false; // CharacterDatabase.WorkerThreads is not 1: FlushCharacterWrites waits for the whole queue
+    // MW-DEV chunk R3's fix batch (R3-REVIEW S3): the carried-set cut's wait (ROWOW_CarriedSetCut.cpp, its review S5), shared: waited commits until the
+    // characters database's async queue is empty, at most 10.  False when it is still not empty then.  With one worker every queued write is done when it
+    // returns true; with more, a write another connection took off the queue may still be running (QueueSize counts what waits, not what runs)
+    static bool WaitForQueuedCharacterWrites();
+    // MW-DEV chunk R3's fix batch (R3-REVIEW S1 b): in the character's save (OnPlayerSaveCharacterValues, a logout's too), the trip's return point of an
+    // identity in use that is not the one the form waits for (the empty one, or a stale made one), written to the waited-for identity's row as well:
+    // the Primary's link, on a Ragnarok map out of the form with IsFormEntryPending.  So a logout before the session update's swap does not lose it.  An
+    // UPDATE of that row's return_* columns only (nothing when the link is not made yet; never keyed by 0); memory only
+    void AppendPendingTripReturnPosition(Player* player, CharacterDatabaseTransaction trans);
 
     // The identity's load (GetIdentity, in this order).  MW-DEV chunk R3: the save-slot picker is gone; its tables are a read-only record (see
     // ROWOWIdentitySummaries::RecordedSlotIdentityIDs), read here and never written
@@ -2897,7 +2920,7 @@ public:
 
     // MW-DEV chunk W3b (research 19 option B, D580; RB1, RB2, RB5-RB7, RK7): the carried sets are gone.  The character's bags are its four carried
     // inventories (the core's stage 9): Shared and each class's, a Ragnarok class's too (UsesClassInventory, phase B).  Nothing is put away or swapped at a
-    // form's start or end (D665), at a save slot change, or on the Ragnarok page; W1's registration with the core's freeze is gone too (T228 d)
+    // form's start or end (D665), at a change of the identity in use, or on the Ragnarok page; W1's registration with the core's freeze is gone too (T228 d)
     // RE2's predicate (D587): Ragnarok gear can be worn and taken off (in the form or out of it) only by the identity in use, made and linked to a
     // Ragnarok class that is in a class slot (Primary, Secondary or Bonus).  A plain read of memory (never GetIdentity, which loads): the player's thread
     bool IsROGearWearable(Player const* player) const;
@@ -3248,6 +3271,9 @@ public:
     // empty identity in use, the link is swapped in now (nothing saved, no item moved); otherwise the deferred path (EnterROForm refuses, the session
     // update swaps).  The identity in use after it.  ClearFormEntryPending: ROWOWClassLinks::IsFormEntryPending off, logged when it was on (memory only)
     ObjectGuid::LowType GetClassLinkInMemory(Player const* player, uint16 classID) const;
+    // MW-DEV chunk R3's fix batch (R3-REVIEW N1): the links object from memory only (CustomData.Get), null when it is missing or not read yet: never a
+    // database read (EnterROForm runs on the map thread too, through the core's EnterGameFormNow)
+    ROWOWClassLinks* GetClassLinksInMemory(Player* player) const;
     ROWOWIdentity* UseMidgardPrimaryIdentityAtArrival(Player* player);
     void ClearFormEntryPending(Player* player, char const* why) const;
     // The identity in use saved (W3b: no bags change), its summary written (by identity ID; MW-DEV R2), and the given identity loaded in its place with

@@ -210,7 +210,7 @@ std::string ROWOWMod::GetIdentityCharacterName(ObjectGuid::LowType identityID)
 
 Player* ROWOWMod::FindIdentityPlayer(ObjectGuid::LowType identityID, bool isInFormRequired)
 {
-    // map_charid2sd: the identity's character online with that save slot in use (and in the RO world, when asked: rAthena's map server only has those)
+    // map_charid2sd: the identity's character online with that identity in use (and in the RO world, when asked: rAthena's map server only has those)
     ObjectGuid::LowType characterGUID = GetIdentityCharacterGUID(identityID);
     if (characterGUID == 0)
         return nullptr;
