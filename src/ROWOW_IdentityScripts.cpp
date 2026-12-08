@@ -1237,6 +1237,13 @@ public:
             { "swap",   HandleROPlacementSwapCommand,   SEC_GAMEMASTER, Console::No },
         };
 
+        // MW-DEV chunk W3a (research 19 section 3.4): read only, by name or guid, so the console reaches them (`mw gm`)
+        static ChatCommandTable carriedCommandTable =
+        {
+            { "list",  HandleROCarriedListCommand,  SEC_GAMEMASTER, Console::Yes },
+            { "check", HandleROCarriedCheckCommand, SEC_GAMEMASTER, Console::Yes },
+        };
+
         static ChatCommandTable npcCommandTable =
         {
             { "talk",   HandleRONpcTalkCommand,   SEC_GAMEMASTER, Console::No },
@@ -1403,6 +1410,7 @@ public:
             { "striprate", HandleROStripRateCommand, SEC_GAMEMASTER, Console::No },
             { "identity", identityCommandTable },
             { "placement", placementCommandTable },
+            { "carried",  carriedCommandTable },
             { "npc",      npcCommandTable },
             { "quest",    questCommandTable },
             { "room",     roomCommandTable },
@@ -3487,6 +3495,21 @@ public:
         return ROWOW->HandleContentCommand(handler, modeText.value_or(""), nameText.value_or(""));
     }
 
+    // MW-DEV chunk W3a: .ro carried list <character name or guid> | check (ROWOW_CarriedSetCut.cpp)
+    static bool HandleROCarriedListCommand(ChatHandler* handler, std::string characterText)
+    {
+        if (ROWOW->IsEnabled == false)
+            return false;
+        return ROWOW->HandleCarriedListCommand(handler, characterText);
+    }
+
+    static bool HandleROCarriedCheckCommand(ChatHandler* handler)
+    {
+        if (ROWOW->IsEnabled == false)
+            return false;
+        return ROWOW->HandleCarriedCheckCommand(handler);
+    }
+
     // The page's save slot drop-down (Nathan 2026-11-09): the slot picked (1 to 3), and the rename of the slot in use
     static bool HandleROSlotCommand(ChatHandler* handler, uint32 slot)
     {
@@ -3659,6 +3682,8 @@ public:
         // form's values for the character's own), so the character's own values and carried set are back on it and the identity's set is put away
         ROWOW->GetIdentity(player)->IsLeavingForReset = true;
         ROWOW->LeaveROForm(player);
+        // (MW-DEV W3a, review N7: a cut identity passes this test only because its CarriedSet is NONE in memory: its set is in the pending table, the
+        // character's own set in its bags, and its put away rows are a record that DeleteIdentityRows keeps)
         if (ROWOW->GetIdentity(player)->CarriedSet == ROWOW_CARRIED_SET_RO) // The put away set is the character's own: deleting it would lose it
         {
             ROWOW->GetIdentity(player)->IsLeavingForReset = false;
@@ -3677,7 +3702,7 @@ public:
         oldIdentity->ItemGUIDsByEquipPosition.clear();
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
         player->SaveToDB(trans, false, false);
-        ROWOW->DeleteIdentityRows(oldIdentity->IdentityID, trans);
+        ROWOW->DeleteIdentityRows(oldIdentity->IdentityID, player->GetGUID().GetCounter(), false, trans);
         CharacterDatabase.CommitTransaction(trans); // Before the new identity's save, which is queued after it
         ROWOWScriptVariables accountVariables = oldIdentity->AccountVariables;
         std::array<ROWOWIdentitySlot, ROWOW_IDENTITY_SLOT_COUNT> slots = oldIdentity->Slots;
@@ -3695,6 +3720,11 @@ public:
         bool isWarcraftHPRegen = oldIdentity->IsWarcraftHPRegen;
         bool isFiveSecondRuleSPRegen = oldIdentity->IsFiveSecondRuleSPRegen;
         uint8 hiddenLookMask = oldIdentity->HiddenLookMask;
+        // MW-DEV chunk W3a (review M1 b, S8): the ID is used again and its marker stays, so the new identity is cut too (it never swaps), and its saves
+        // write the record's carried_set back
+        bool isCarriedSetCut = oldIdentity->IsCarriedSetCut;
+        bool isCharacterCarriedSetCut = oldIdentity->IsCharacterCarriedSetCut;
+        uint8 recordedCarriedSet = oldIdentity->RecordedCarriedSet;
         if (slots[slot - 1].IdentityID == identityID) // MW-DEV 10.3: a Ragnarok class's identity in use may be in no save slot (the slot's own is untouched)
         {
             slots[slot - 1].Exists = false;
@@ -3721,6 +3751,9 @@ public:
         identity->IsWarcraftHPRegen = isWarcraftHPRegen;
         identity->IsFiveSecondRuleSPRegen = isFiveSecondRuleSPRegen;
         identity->HiddenLookMask = hiddenLookMask;
+        identity->IsCarriedSetCut = isCarriedSetCut;
+        identity->IsCharacterCarriedSetCut = isCharacterCarriedSetCut;
+        identity->RecordedCarriedSet = recordedCarriedSet;
         identity->AccountVariables = accountVariables;
         if (wasInForm == true)
             ROWOW->EnterROForm(player);

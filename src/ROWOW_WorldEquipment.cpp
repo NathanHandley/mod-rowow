@@ -162,6 +162,9 @@ void ROWOWMod::ActivateIdentityEquipment(Player* player, ROWOWIdentity& identity
         LOG_ERROR("module.ROWOW", "ActivateIdentityEquipment: {}'s identity {} equipment couldn't be put in use ({})", player->GetName(), identity.IdentityID, uint32(result));
 
     // Migration: each item where it is (the bags, or the put away carried set) into its slot, unless that's taken.  Nothing is ever displaced
+    // MW-DEV chunk W3a (research 19 section 3.5): a cut identity has no put away list (its set waits in the pending table), so an item found nowhere
+    // keeps its legacy rows: chunk W3b's class inventory can still move it
+    bool isLegacyItemNotFound = false;
     for (auto const& legacyRow : identity.LegacyEquipmentRows)
     {
         uint8 slot = GetWornSlot(legacyRow.first);
@@ -190,11 +193,17 @@ void ROWOWMod::ActivateIdentityEquipment(Player* player, ROWOWIdentity& identity
         }
         LOG_INFO("module.ROWOW", "ActivateIdentityEquipment: {}'s identity {}: worn item {} (position {:#x}) {}", player->GetName(), identity.IdentityID,
             legacyRow.second, legacyRow.first, migrateResult == EQUIP_ERR_OK ? "moved to its equipment slot" : fmt::format("left where it is ({})", uint32(migrateResult)));
+        if (migrateResult == EQUIP_ERR_ITEM_NOT_FOUND)
+            isLegacyItemNotFound = true;
     }
     if (identity.LegacyEquipmentRows.empty() == false)
     {
         identity.LegacyEquipmentRows.clear();
-        identity.IsLegacyEquipmentDeletePending = true;
+        if (identity.IsCarriedSetCut == true && isLegacyItemNotFound == true)
+            LOG_INFO("module.ROWOW", "ActivateIdentityEquipment: {}'s identity {} is cut from the old carried sets and a legacy worn item is not in the bags: its legacy "
+                "rows are kept", player->GetName(), identity.IdentityID);
+        else
+            identity.IsLegacyEquipmentDeletePending = true;
     }
     RebuildWornEquipment(player, identity);
 }

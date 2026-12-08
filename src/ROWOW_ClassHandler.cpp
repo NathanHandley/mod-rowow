@@ -1691,8 +1691,9 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
             isUnsaved = true;
     if (isInUse == true)
     {
-        // CarriedSet against SavedCarriedSet: the page's bags put away again (StopViewingROSet) is not saved until the next save with the inventory
-        if (identity.AreStowedItemsChanged == true || identity.CarriedSet != identity.SavedCarriedSet)
+        // CarriedSet against SavedCarriedSet: the page's bags put away again (StopViewingROSet) is not saved until the next save with the inventory.
+        // (MW-DEV W3a: not for a cut identity, whose column is a record and whose memory holds NONE for both)
+        if (identity.AreStowedItemsChanged == true || (identity.IsCarriedSetCut == false && identity.CarriedSet != identity.SavedCarriedSet))
             isUnsaved = true;
         if (identity.CarriedSet == ROWOW_CARRIED_SET_WOW)
             for (ROWOWStowedItem const& stowedItem : identity.StowedItems)
@@ -1728,6 +1729,17 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
         flushTrans->Append(lockStmt);
         CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
     }
+    // MW-DEV chunk W3a (research 19 section 3.5, review M2): the CLOSED identity's marker, from the database (identityID is often not the identity in
+    // use, whose memory cannot answer for it).  A cut identity's carried_set and put away rows are a record: neither is read, its carried set is not
+    // mailed (it waits in the pending table for its class's inventory, chunk W3b) and only its worn set is
+    bool const isCut = IsIdentityCarriedSetCut(identityID);
+    if (isInUse == true && isCut != identity.IsCarriedSetCut)
+    {
+        LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {}'s identity {} is in use and {} cut from the old carried sets in memory but {} in the database, so nothing of "
+            "it is mailed and nothing changed", player->GetName(), guid, classID, className, identityID, identity.IsCarriedSetCut == true ? "is" : "is not",
+            isCut == true ? "is" : "is not");
+        return true;
+    }
     uint8 storedCarriedSet = ROWOW_CARRIED_SET_NONE;
     bool hasIdentityRow = false;
     if (QueryResult result = CharacterDatabase.Query("SELECT `carried_set` FROM `mod_rowow_identity` WHERE `guid` = {}", identityID))
@@ -1735,15 +1747,18 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
         storedCarriedSet = result->Fetch()[0].Get<uint8>();
         hasIdentityRow = true;
     }
-    if (isInUse == true && storedCarriedSet != identity.SavedCarriedSet)
-        return askSave("its carried set state in memory and in its row differ");
-    if (storedCarriedSet == ROWOW_CARRIED_SET_RO)
+    if (isCut == false)
     {
-        LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {}'s identity {} is not in use but its row says the form's carried set is on the character (carried_set 2): its "
-            "put away set is the character's own, so nothing of it is mailed and nothing changed", player->GetName(), guid, classID, className, identityID);
-        return true;
+        if (isInUse == true && storedCarriedSet != identity.SavedCarriedSet)
+            return askSave("its carried set state in memory and in its row differ");
+        if (storedCarriedSet == ROWOW_CARRIED_SET_RO)
+        {
+            LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {}'s identity {} is not in use but its row says the form's carried set is on the character (carried_set 2): its "
+                "put away set is the character's own, so nothing of it is mailed and nothing changed", player->GetName(), guid, classID, className, identityID);
+            return true;
+        }
     }
-    bool const isCarriedMailed = hasIdentityRow == true && storedCarriedSet == ROWOW_CARRIED_SET_WOW;
+    bool const isCarriedMailed = isCut == false && hasIdentityRow == true && storedCarriedSet == ROWOW_CARRIED_SET_WOW;
 
     std::map<uint8, ObjectGuid::LowType> wornRows;
     if (QueryResult result = CharacterDatabase.Query("SELECT `slot`, `item` FROM `character_world_item` WHERE `guid` = {} AND `kind` = 0 AND `world` = {} AND `set_key` = {}", guid,
@@ -1865,26 +1880,32 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     if (wornIDs.empty() == true && carriedIDs.empty() == true)
     {
         LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed: its identity {} wears nothing{}, so nothing is mailed", player->GetName(), guid, classID, className,
-            identityID, isCarriedMailed == true ? " and has no put away set" : (hasIdentityRow == false ? " (the identity is not made yet)" :
-            " and its things were never set apart from the character's bags (carried_set 0): they stay where they are"));
+            identityID, isCarriedMailed == true ? " and has no put away set" : (isCut == true ? " and is cut from the old carried sets (its Ragnarok bags wait in the pending "
+            "table, not mailed)" : (hasIdentityRow == false ? " (the identity is not made yet)" :
+            " and its things were never set apart from the character's bags (carried_set 0): they stay where they are")));
         return true;
     }
     std::string allIDs = wornIDs + (wornIDs.empty() == false && carriedIDs.empty() == false ? "," : "") + carriedIDs;
     std::string otherRowsText;
-    if (QueryResult result = CharacterDatabase.Query("SELECT (SELECT COUNT(*) FROM `character_inventory` WHERE `item` IN ({0})), (SELECT COUNT(*) FROM `account_bank_item` WHERE `item` "
-        "IN ({0})), (SELECT COUNT(*) FROM `auctionhouse` WHERE `itemguid` IN ({0})), (SELECT COUNT(*) FROM `mail_items` WHERE `item_guid` IN ({0})), (SELECT COUNT(*) FROM "
-        "`guild_bank_item` WHERE `item_guid` IN ({0})), (SELECT COUNT(*) FROM `character_world_item` WHERE `item` IN ({0})), (SELECT COUNT(*) FROM "
-        "`mod_rowow_identity_stowed_item` WHERE `item_guid` IN ({0})), (SELECT COUNT(*) FROM `item_instance` WHERE `guid` IN ({0}) AND `owner_guid` = {1}), (SELECT COUNT(*) FROM "
-        "`mw_character_inventory` WHERE `item` IN ({0})), (SELECT COUNT(*) FROM `mw_character_combo_inventory` WHERE `item` IN ({0}))", allIDs, guid))
+    // MW-DEV chunk W3a: a cut identity's record rows are not put away rows (they may name a worn item without holding it), and a pending row holds its item
+    char const* const stowedCountSql = AreCarriedSetCutTablesReady == true ? "(SELECT COUNT(*) FROM `mod_rowow_identity_stowed_item` WHERE `item_guid` IN ({0}) AND `guid` NOT "
+        "IN (SELECT `identity` FROM `mod_rowow_identity_carried_migration`))" : "(SELECT COUNT(*) FROM `mod_rowow_identity_stowed_item` WHERE `item_guid` IN ({0}))";
+    char const* const pendingCountSql = AreCarriedSetCutTablesReady == true ? "(SELECT COUNT(*) FROM `mod_rowow_identity_carried_pending` WHERE `item` IN ({0}))" : "0";
+    std::string const otherRowsSql = Acore::StringFormat("SELECT (SELECT COUNT(*) FROM `character_inventory` WHERE `item` IN ({{0}})), (SELECT COUNT(*) FROM "
+        "`account_bank_item` WHERE `item` IN ({{0}})), (SELECT COUNT(*) FROM `auctionhouse` WHERE `itemguid` IN ({{0}})), (SELECT COUNT(*) FROM `mail_items` WHERE `item_guid` IN "
+        "({{0}})), (SELECT COUNT(*) FROM `guild_bank_item` WHERE `item_guid` IN ({{0}})), (SELECT COUNT(*) FROM `character_world_item` WHERE `item` IN ({{0}})), {}, (SELECT "
+        "COUNT(*) FROM `item_instance` WHERE `guid` IN ({{0}}) AND `owner_guid` = {{1}}), (SELECT COUNT(*) FROM `mw_character_inventory` WHERE `item` IN ({{0}})), (SELECT "
+        "COUNT(*) FROM `mw_character_combo_inventory` WHERE `item` IN ({{0}})), {}", stowedCountSql, pendingCountSql);
+    if (QueryResult result = CharacterDatabase.Query(otherRowsSql, allIDs, guid))
     {
         Field* fields = result->Fetch();
         uint64 const wornCount = wornItems.size();
         uint64 const carriedCount = carriedItems.size();
         if (fields[0].Get<uint64>() != 0 || fields[1].Get<uint64>() != 0 || fields[2].Get<uint64>() != 0 || fields[3].Get<uint64>() != 0 || fields[4].Get<uint64>() != 0 ||
-            fields[8].Get<uint64>() != 0 || fields[9].Get<uint64>() != 0)
-            otherRowsText = Acore::StringFormat("{} bag, {} bank, {} auction, {} mail, {} guild bank, {} class inventory and {} engine inbox rows hold some of them",
+            fields[8].Get<uint64>() != 0 || fields[9].Get<uint64>() != 0 || fields[10].Get<uint64>() != 0)
+            otherRowsText = Acore::StringFormat("{} bag, {} bank, {} auction, {} mail, {} guild bank, {} class inventory, {} engine inbox and {} pending rows hold some of them",
                 fields[0].Get<uint64>(), fields[1].Get<uint64>(), fields[2].Get<uint64>(), fields[3].Get<uint64>(), fields[4].Get<uint64>(), fields[8].Get<uint64>(),
-                fields[9].Get<uint64>());
+                fields[9].Get<uint64>(), fields[10].Get<uint64>());
         else if (fields[5].Get<uint64>() != wornCount || fields[6].Get<uint64>() != carriedCount)
             otherRowsText = Acore::StringFormat("{} world item rows for {} worn and {} put away rows for {} carried", fields[5].Get<uint64>(), wornCount, fields[6].Get<uint64>(), carriedCount);
         else if (fields[7].Get<uint64>() != wornCount + carriedCount)
@@ -2020,7 +2041,8 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     player->FinishClassEquipmentMail(plan);
     LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed: its identity {} ({}) had its {} worn and {} carried items mailed{}; the identity, its link and its record stay",
         player->GetName(), guid, classID, className, identityID, isInUse == true ? "in use" : "put away", wornItems.size(), carriedItems.size(), isCarriedMailed == true ? "" :
-        " (its things were never set apart from the character's bags, carried_set 0: none of them was mailed)");
+        (isCut == true ? " (it is cut from the old carried sets: its Ragnarok bags wait in the pending table, not mailed)" :
+        " (its things were never set apart from the character's bags, carried_set 0: none of them was mailed)"));
     links.ClosedMailSaveRequests = 0;
     return true;
 }

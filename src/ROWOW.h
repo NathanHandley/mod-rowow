@@ -2336,6 +2336,13 @@ struct ROWOWIdentity : public DataMap::Base
     uint8 SavedCarriedSet = ROWOW_CARRIED_SET_NONE; // ... as last saved, which is with the inventory's rows (a save of the money alone keeps it)
     std::vector<ROWOWStowedItem> StowedItems; // The other carried set, put away
     bool AreStowedItemsChanged = false; // The sets changed since the last save with the inventory: the next update saves (see OnPlayerUpdate)
+    // MW-DEV chunk W3a (research 19 section 3.4; ROWOW_CarriedSetCut.cpp): the identity has a row in mod_rowow_identity_carried_migration, so its
+    // carried_set column and put away rows are a record, never read again: CarriedSet and SavedCarriedSet are NONE in memory, StowedItems stays empty,
+    // and RecordedCarriedSet (the column as found) is what its saves write back.  IsCharacterCarriedSetCut: the character has any identity cut, so no
+    // identity of it swaps a carried set (UpdateCarriedSet): a cut identity's record rows still name items by guid, the put away table's key
+    bool IsCarriedSetCut = false;
+    bool IsCharacterCarriedSetCut = false;
+    uint8 RecordedCarriedSet = ROWOW_CARRIED_SET_NONE;
     bool IsCarriedFreezeMessagePending = false; // MW-DEV chunk W1: the form's set went into or out of the stock slots (or was found in them at the load)
                                                 // where the client couldn't be told: told at the player's next update (SendCarriedFreezeChange)
 
@@ -2736,7 +2743,9 @@ public:
     // The player's identity, loaded on first use (a row of defaults until the identity exists): the one in the save slot picked
     ROWOWIdentity* GetIdentity(Player* player);
     void SaveIdentity(Player* player, CharacterDatabaseTransaction trans, bool isInventorySaved);
-    void DeleteIdentityRows(ObjectGuid::LowType identityID, CharacterDatabaseTransaction trans); // One identity's (its ID: a slot's)
+    // One identity's (its ID: a slot's).  characterGUID: its character's, for the owner test of a cut identity's pending items (W3a); isCharacterDeleted:
+    // the character goes too, so a cut identity's record rows and its marker go with it
+    void DeleteIdentityRows(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCharacterDeleted, CharacterDatabaseTransaction trans);
     void DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans); // A deleted character's: every slot's, and the slots
 
     // The save slots (see ROWOWIdentitySlot).  Picked and renamed from the Ragnarok page's drop-down (.ro slot, .ro slotname), the slot list sent with
@@ -2776,6 +2785,21 @@ public:
     // in the slots (in the form, on the Ragnarok page, and a character saved in the form before its arrival enters it).  Until chunk W3b retires the swap
     void RegisterCarriedSlotsUser(); // At startup (OnAfterConfigLoad), before any session exists
     void SendCarriedFreezeChange(Player* player, ROWOWIdentity& identity); // The core's 0x547 again if the set went in or out (IsCarriedFreezeMessagePending)
+
+    // MW-DEV chunk W3a (MWDevNotes research 19 sections 3.4 and 3.5, ROWOW_CarriedSetCut.cpp): the carried-set cut, dark.  At a start with
+    // ROWOW.CarriedSetCut on, each identity with no marker has its put away set moved into mod_rowow_identity_carried_pending (a character saved in the
+    // form gets its own set back into character_inventory) and a marker row (mod_rowow_identity_carried_migration), in one transaction.  The MARKER, never
+    // the switch, gates every reader and writer of the old column and rows, so a switch turned off again never brings them back
+    bool ConfigIsCarriedSetCutEnabled = false; // ROWOW.CarriedSetCut (default off): the cut runs at a start
+    bool AreCarriedSetCutTablesReady = false; // Both new tables exist (read at startup): every query naming them asks this first (a missing table aborts)
+    bool HasCarriedSetCutMarkers = false; // Any marker row at startup (markers are only written at a start): false, and every gate is a no-op with no query
+    void RunCarriedSetCut(); // OnStartup, after LoadLastIdentityID, before any session: the tables, the cut when on, the markers' state
+    bool IsIdentityCarriedSetCut(ObjectGuid::LowType identityID) const; // Its marker, read from the database (an identity not in use, offline paths)
+    bool IsCharacterCarriedSetCut(ObjectGuid::LowType guid) const; // Any marker of the character, from the database
+    void ReadCarriedSetCutMarkers(Player* player, ROWOWIdentity& identity) const; // IsCarriedSetCut, IsCharacterCarriedSetCut, RecordedCarriedSet (a load)
+    bool IsCarriedItemInCutRecord(Player* player) const; // An item in the carried slots is named by a cut identity's record row (a swap would clash)
+    bool HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText); // .ro carried list <character name or guid> (read only)
+    bool HandleCarriedCheckCommand(ChatHandler* handler); // .ro carried check: research 19 3.4's counts and the cut's invariants (read only)
 
     // The character window's Ragnarok page (the RO_Identity addon), out of the form: the identity's look, equipment and bags, making a new identity, and
     // the way into the RO world.  The page tells the client under the ROWOWPAGE prefix (see SendRagnarokPageToClient)

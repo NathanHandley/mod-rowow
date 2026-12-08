@@ -1946,6 +1946,9 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
     identity->ClassID = GetIdentityClassID(player, guid);
     if (identity->ClassID != 0)
         GetClassLinks(player)->IsCheckPending = true;
+    // MW-DEV chunk W3a (review M1): its marker and the character's, read before the row (a reset deletes the row but keeps the marker, and a new identity
+    // made on the reused ID must not swap either)
+    ReadCarriedSetCutMarkers(player, *identity);
     QueryResult result = CharacterDatabase.Query("SELECT `job`, `base_level`, `base_exp`, `job_level`, `job_exp`, `status_points`, `skill_points`, `str`, `agi`, `vit`, `int`, `dex`, `luk`, "
         "`hp`, `sp`, `zeny`, `save_map`, `save_x`, `save_y`, `save_z`, `save_o`, `last_map`, `last_x`, `last_y`, `last_z`, `last_o`, `return_map`, `return_x`, `return_y`, "
         "`return_z`, `return_o`, `hair_style`, `hair_color`, `in_form`, `option`, `fame`, `carried_set` FROM `mod_rowow_identity` WHERE `guid` = {}", guid);
@@ -1987,6 +1990,12 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
     identity->Option = fields[34].Get<uint32>();
     identity->Fame = fields[35].Get<int32>();
     identity->CarriedSet = fields[36].Get<uint8>();
+    if (identity->IsCarriedSetCut == true)
+    {
+        // MW-DEV chunk W3a: the column is a record, written back unchanged by its saves; in memory no set is apart and none is put away
+        identity->RecordedCarriedSet = identity->CarriedSet;
+        identity->CarriedSet = ROWOW_CARRIED_SET_NONE;
+    }
     identity->SavedCarriedSet = identity->CarriedSet;
     // MW-DEV chunk W1 (T127): saved with the form's set in the stock slots, the core's freeze starts with this load (IsROSetInCarriedSlots); the client's
     // flag is told by the player's next update (SendCarriedFreezeChange)
@@ -2036,7 +2045,8 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
         } while (statusResult->NextRow());
     }
     LoadIdentityCart(player, *identity);
-    LoadIdentityStowedItems(player, *identity);
+    if (identity->IsCarriedSetCut == false) // MW-DEV chunk W3a: a cut identity's put away rows are a record
+        LoadIdentityStowedItems(player, *identity);
     LoadIdentityMemo(player, *identity);
     LoadIdentityReturnTether(*identity);
     LoadIdentityQuests(player, *identity);
@@ -2069,8 +2079,19 @@ void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDa
                 identityIDs.push_back(result->Fetch()[0].Get<uint32>());
         while (result->NextRow());
     }
+    // MW-DEV chunk W3a: and every identity the carried-set cut marked as the character's (so its pending set, record rows and marker go too)
+    if (AreCarriedSetCutTablesReady == true && HasCarriedSetCutMarkers == true)
+    {
+        if (QueryResult result = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_identity_carried_migration` WHERE `guid` = {}", guid))
+        {
+            do
+                if (std::find(identityIDs.begin(), identityIDs.end(), result->Fetch()[0].Get<uint32>()) == identityIDs.end())
+                    identityIDs.push_back(result->Fetch()[0].Get<uint32>());
+            while (result->NextRow());
+        }
+    }
     for (ObjectGuid::LowType identityID : identityIDs)
-        DeleteIdentityRows(identityID, trans);
+        DeleteIdentityRows(identityID, guid, true, trans);
     trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_placement` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_slot` WHERE `guid` = {}", guid);
@@ -2079,12 +2100,31 @@ void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDa
     DeleteWorldIdentityRows(guid, trans);
 }
 
-void ROWOWMod::DeleteIdentityRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans)
+void ROWOWMod::DeleteIdentityRows(ObjectGuid::LowType guid, ObjectGuid::LowType characterGUID, bool isCharacterDeleted, CharacterDatabaseTransaction trans)
 {
     // What makes the identity, in tables of the character (its pet's row is the egg's: see OnPlayerDeleteFromDB).  The put away carried set's items
     // go with their rows: a deleted character's are gone already (owned by it), and a reset's are the identity's (the character's own are back on it)
-    trans->Append("DELETE `instance` FROM `item_instance` `instance` JOIN `mod_rowow_identity_stowed_item` `stowed` ON `stowed`.`item_guid` = `instance`.`guid` WHERE `stowed`.`guid` = {}", guid);
-    trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", guid);
+    // MW-DEV chunk W3a (research 19 section 3.5, X3): a cut identity's put away rows are a record that may name items traded, mailed or given back to
+    // the character since, so they never delete an item.  Its set is its pending rows: their items go by the rows' own item guids, only those still
+    // the character's.  A reset (the ID is used again) keeps the record rows and the marker, so the new identity is cut too and never swaps; a deleted
+    // character's go with it, so a later identity given the ID never meets them.  Markers are written only at a start and deleted only here, so the
+    // query at this append cannot race one
+    if (IsIdentityCarriedSetCut(guid) == true)
+    {
+        trans->Append("DELETE `instance` FROM `item_instance` `instance` JOIN `mod_rowow_identity_carried_pending` `pending` ON `pending`.`item` = `instance`.`guid` "
+            "WHERE `pending`.`identity` = {} AND `instance`.`owner_guid` = {}", guid, characterGUID);
+        trans->Append("DELETE FROM `mod_rowow_identity_carried_pending` WHERE `identity` = {}", guid);
+        if (isCharacterDeleted == true)
+        {
+            trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", guid); // Rows only: never their items (above)
+            trans->Append("DELETE FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", guid);
+        }
+    }
+    else
+    {
+        trans->Append("DELETE `instance` FROM `item_instance` `instance` JOIN `mod_rowow_identity_stowed_item` `stowed` ON `stowed`.`item_guid` = `instance`.`guid` WHERE `stowed`.`guid` = {}", guid);
+        trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", guid);
+    }
     trans->Append("DELETE FROM `mod_rowow_identity` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_action` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_equipment` WHERE `guid` = {}", guid);
@@ -2144,7 +2184,8 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
         identity->Stats[0], identity->Stats[1], identity->Stats[2], identity->Stats[3], identity->Stats[4], identity->Stats[5], identity->HP, identity->SP, identity->Zeny,
         GetPositionMapValue(savePoint), savePoint.X, savePoint.Y, savePoint.Z, savePoint.O, GetPositionMapValue(lastPosition), lastPosition.X, lastPosition.Y,
         lastPosition.Z, lastPosition.O, GetPositionMapValue(returnPosition), returnPosition.X, returnPosition.Y, returnPosition.Z, returnPosition.O,
-        identity->HairStyle, identity->HairColor, identity->IsInForm == true ? 1 : 0, identity->Option, identity->Fame, identity->SavedCarriedSet,
+        identity->HairStyle, identity->HairColor, identity->IsInForm == true ? 1 : 0, identity->Option, identity->Fame,
+        identity->IsCarriedSetCut == true ? identity->RecordedCarriedSet : identity->SavedCarriedSet, // MW-DEV W3a: a cut identity's column is a record, kept
         uint32(GameTime::GetGameTime().count()));
 
     if (identity->AreActionsChanged == true)
@@ -2635,9 +2676,32 @@ void ROWOWMod::UpdateCarriedSet(Player* player, ROWOWIdentity& identity)
     // transaction (SaveIdentityStowedItems), so whenever the server stops the database has each item in exactly one place.  Runs where the form
     // changes: the world thread (a login, a map change, a command), with the maps idle
     // The form's set is also on the character while the Ragnarok page shows it (IsViewingROSet)
+    // MW-DEV chunk W3a (research 19 section 3.4: the cut and the swap are never both on): a character with any identity cut swaps nothing, for any of its
+    // identities.  A cut identity's set waits in the pending table, its record rows still hold items' guids in the put away table's key (an item stowed
+    // again would clash with them and fail the save), and no set is moved, mailed or set apart (TakeCarriedSet, PutCarriedSet, MailCarriedItems)
+    if (identity.IsCarriedSetCut == true || identity.IsCharacterCarriedSetCut == true)
+        return;
     uint8 carriedSet = (identity.IsInForm == true || identity.IsViewingROSet == true) ? ROWOW_CARRIED_SET_RO : ROWOW_CARRIED_SET_WOW;
     if (identity.CarriedSet == carriedSet || (identity.CarriedSet == ROWOW_CARRIED_SET_NONE && carriedSet == ROWOW_CARRIED_SET_WOW))
         return;
+    // MW-DEV chunk W3a (review M1): memory is not the only gate.  With markers in the database, ask it before any item moves: the character's markers (an
+    // identity whose flags were lost), and the record rows of every cut identity against what would be stowed (an item traded from a cut character)
+    if (HasCarriedSetCutMarkers == true)
+    {
+        if (IsCharacterCarriedSetCut(player->GetGUID().GetCounter()) == true)
+        {
+            LOG_ERROR("module.ROWOW", "Carried set of {} ({}): identity {} had no cut flag in memory but the character has a carried-set cut marker: no set is swapped",
+                player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID);
+            identity.IsCharacterCarriedSetCut = true; // (Not IsCarriedSetCut: its column was loaded as a live value, and is written back as it was)
+            return;
+        }
+        if (IsCarriedItemInCutRecord(player) == true)
+        {
+            LOG_ERROR("module.ROWOW", "Carried set of {} ({}): identity {}: an item in the bags is named by a cut identity's record row, so no set is swapped (it "
+                "would clash with that row's key at the save)", player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID);
+            return;
+        }
+    }
 
     // Nothing in the bags may be in use as they change (the form change already stopped casts): a trade offering them, the loot of one being opened
     if (player->GetTradeData() != nullptr)
@@ -3196,6 +3260,8 @@ void ROWOWMod::LoadIdentityStowedItems(Player* player, ROWOWIdentity& identity) 
     // The put away carried set's items, loaded as Player::_LoadInventory loads the bags' (its columns, for Item::LoadFromDB), but kept out of the
     // player's slots.  One that can't be loaded (no such item template now) or that is in the player's slots already is left out, its item_instance
     // row as it was; the next save of the set drops its row from the set
+    if (identity.IsCarriedSetCut == true) // MW-DEV chunk W3a: a cut identity's rows are a record (its set is in the pending table)
+        return;
     QueryResult result = CharacterDatabase.Query("SELECT `instance`.`creatorGuid`, `instance`.`giftCreatorGuid`, `instance`.`count`, `instance`.`duration`, `instance`.`charges`, "
         "`instance`.`flags`, `instance`.`enchantments`, `instance`.`randomPropertyId`, `instance`.`durability`, `instance`.`playedTime`, `instance`.`text`, `stowed`.`bag`, "
         "`stowed`.`slot`, `stowed`.`item_guid`, `instance`.`itemEntry` FROM `mod_rowow_identity_stowed_item` `stowed` JOIN `item_instance` `instance` ON `instance`.`guid` = "
@@ -3236,6 +3302,15 @@ void ROWOWMod::SaveIdentityStowedItems(Player* /*player*/, ROWOWIdentity& identi
     // item_instance rows as they are now, and the items that came back have their bags' rows from the same save (Player::_SaveInventory)
     if (identity.AreStowedItemsChanged == false)
         return;
+    // MW-DEV chunk W3a (review M1 c): never over a cut identity's record rows, whatever memory says (its flag is read at every load and kept through a
+    // reset, and UpdateCarriedSet asks the database too, so this is the last guard).  The flag is cleared, or the player's update would save every tick
+    if (identity.IsCarriedSetCut == true || IsIdentityCarriedSetCut(identity.IdentityID) == true)
+    {
+        LOG_ERROR("module.ROWOW", "ROWOWMod::SaveIdentityStowedItems: identity {} (character {}) is cut from the old carried sets: its put away rows are a record "
+            "and were not written ({} items in memory)", identity.IdentityID, identity.CharacterGUID, identity.StowedItems.size());
+        identity.AreStowedItemsChanged = false;
+        return;
+    }
     uint32 guid = identity.IdentityID;
     trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", guid);
     for (ROWOWStowedItem const& stowedItem : identity.StowedItems)

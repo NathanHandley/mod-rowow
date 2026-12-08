@@ -1,0 +1,891 @@
+//  Author: Nathan Handley (nathanhandley@protonmail.com)
+//  Copyright (c) 2026 Nathan Handley
+//
+//  This program is free software; you can redistribute it and/or modify it
+//  under the terms of the GNU Affero General Public License as published by the
+//  Free Software Foundation; either version 3 of the License, or (at your
+//  option) any later version.
+//
+//  This program is distributed in the hope that it will be useful, but WITHOUT
+//  ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+//  FITNESS FOR A PARTICULAR PURPOSE.See the GNU Affero General Public License for
+//  more details.
+//
+//  You should have received a copy of the GNU General Public License
+//  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+
+#include "Bag.h"
+#include "Chat.h"
+#include "DatabaseEnv.h"
+#include "GameTime.h"
+#include "Item.h"
+#include "Log.h"
+#include "MWStandby.h"
+#include "MWWorlds.h"
+#include "ObjectMgr.h"
+#include "Player.h"
+#include "QueryResult.h"
+#include "StringFormat.h"
+
+#include "ROWOW.h"
+
+#include <cstdlib>
+#include <cstring>
+
+// MW-DEV chunk W3a (MWDevNotes research 19 sections 3.4 and 3.5, D588; W3a-PLAN.md D-W3a-1 to D-W3a-11): the carried-set cut, dark.
+//
+// Step 1 of the migration: at a start with ROWOW.CarriedSetCut on, with no session, every identity with no marker row
+// (mod_rowow_identity_carried_migration) has its old carried set taken out of the old tables, in ONE transaction of its own:
+// - carried_set 1 (its set put away): each valid put away row is copied into mod_rowow_identity_carried_pending (INSERT ... SELECT);
+// - carried_set 0 (never set apart): nothing moves (its things are in the main bags); put away rows it still has are copied as for 1 (outcome 3);
+// - carried_set 2 (saved in the form: the stock places hold its set, its put away rows the character's own): the stock rows of character_inventory
+//   (the bag places 19-22, the backpack 23-38, what is in those bags) go into the pending table, then leave character_inventory, then the valid put away
+//   rows are written into character_inventory at their places (bag 0 for 255, else the item guid of the put away bag at that bag place).
+// Then the marker, in the same transaction.  A marker means the identity's carried_set column and put away rows are a record, never read again: the old
+// rows are never altered or deleted (but with the character), and no item_instance row is ever written.  A failed commit changes nothing and is tried
+// again at the next start.  An identity that cannot be cut safely is skipped whole (no marker, nothing written, an error line, and .ro carried check
+// names it); a put away row that is not valid (no item, another owner's item, an item in another place) is left out and logged (outcome 2).
+//
+// The MARKER, never the switch, gates the readers and writers (ROWOW_Identity.cpp, ROWOW_ClassHandler.cpp, ROWOW_WorldEquipment.cpp,
+// ROWOW_Illusion.cpp), so a switch turned off after a cut never brings the old rows back.  With no marker row at all every gate is a no-op and runs no
+// query (HasCarriedSetCutMarkers, read at startup: markers are only ever written at a start).
+//
+// Until chunk W3b (the class inventories) a character with a cut identity swaps no carried set: it plays from its main bags, a new identity gets no start
+// bags or items, and Ragnarok gear cannot be worn (IsROSetCarried is false).  So the switch is for data proofs only in W3a.  Never start an older binary
+// on a cut database: it would read the old rows again (a character saved in the form would have its own items twice).  The way back is the backup.
+
+namespace
+{
+    char const* const MIGRATION_TABLE = "mod_rowow_identity_carried_migration";
+    char const* const PENDING_TABLE = "mod_rowow_identity_carried_pending";
+    char const* const STOWED_TABLE = "mod_rowow_identity_stowed_item";
+
+    // Every characters table column that holds an item as a PLACE (research 19 section 3.4: after the cut each item is in exactly one of them).  The cart
+    // stores templates; gifts, refunds, auras and cooldowns are not places
+    struct ROWOWItemPlaceTable
+    {
+        char const* Name;
+        char const* ItemColumn;
+    };
+    ROWOWItemPlaceTable const ItemPlaceTables[] =
+    {
+        { "character_inventory", "item" }, { "mw_character_inventory", "item" }, { "mw_character_combo_inventory", "item" },
+        { "mod_everquest_character_class_inventory", "item" }, { "character_world_item", "item" }, { "account_bank_item", "item" },
+        { "mail_items", "item_guid" }, { "auctionhouse", "itemguid" }, { "guild_bank_item", "item_guid" },
+        { "mod_rowow_identity_carried_pending", "item" }, { "mod_rowow_identity_stowed_item", "item_guid" },
+    };
+
+    // The optional tables, read once per run or command (a query naming a missing table aborts the server: ER_NO_SUCH_TABLE)
+    struct ROWOWCarriedCutContext
+    {
+        std::set<std::string> Tables;
+
+        bool Has(char const* name) const { return Tables.count(name) != 0; }
+
+        // "(SELECT COUNT(*) ...) + ..." over every place table that exists, but the ones named: how many places hold the item the expression names
+        std::string GetPlaceCountSql(std::string const& itemExpression, std::initializer_list<char const*> exceptTables) const
+        {
+            std::string sql;
+            for (ROWOWItemPlaceTable const& table : ItemPlaceTables)
+            {
+                if (Has(table.Name) == false || std::find_if(exceptTables.begin(), exceptTables.end(), [&table](char const* name) { return strcmp(name, table.Name) == 0; })
+                    != exceptTables.end())
+                    continue;
+                sql += Acore::StringFormat("{}(SELECT COUNT(*) FROM `{}` WHERE `{}` = {})", sql.empty() == true ? "" : " + ", table.Name, table.ItemColumn, itemExpression);
+            }
+            return sql.empty() == true ? "0" : sql;
+        }
+    };
+
+    ROWOWCarriedCutContext ReadCarriedCutContext()
+    {
+        ROWOWCarriedCutContext context;
+        if (QueryResult result = CharacterDatabase.Query("SELECT `table_name` AS `name` FROM `information_schema`.`tables` WHERE `table_schema` = DATABASE() AND `table_name` IN "
+            "('mod_rowow_identity_carried_migration', 'mod_rowow_identity_carried_pending', 'mod_rowow_identity_stowed_item', 'mod_rowow_identity_slot', "
+            "'mod_rowow_identity_character', 'mod_rowow_class_identity', 'mod_rowow_identity_placement', 'mod_rowow_identity_equipment', 'mw_character', "
+            "'mw_character_class', 'mw_character_inventory', 'mw_character_combo_inventory', 'mod_everquest_character_class_inventory', 'character_world_item', "
+            "'account_bank_item', 'mail_items', 'auctionhouse', 'guild_bank_item', 'character_inventory')"))
+        {
+            do
+                context.Tables.insert(result->Fetch()[0].Get<std::string>());
+            while (result->NextRow());
+        }
+        return context;
+    }
+
+    std::string JoinIDs(std::vector<uint32> const& ids)
+    {
+        std::string text;
+        for (uint32 id : ids)
+            text += Acore::StringFormat("{}{}", text.empty() == true ? "" : ",", id);
+        return text;
+    }
+
+    uint64 QueryCount(std::string const& sql)
+    {
+        if (QueryResult result = CharacterDatabase.Query(sql))
+            return result->Fetch()[0].Get<uint64>();
+        return 0;
+    }
+
+    // One row the cut moves or leaves: from (a put away row: bag 255 or 19-22; a character_inventory row: bag 0 or a bag's item guid) to (pending:
+    // bag 255 or 19-22; character_inventory: 0 or the bag's item guid)
+    struct ROWOWCarriedCutRow
+    {
+        uint32 Item = 0;
+        uint32 FromBag = 0;
+        uint8 FromSlot = 0;
+        uint32 ToBag = 0;
+        uint8 ToSlot = 0;
+        uint32 Entry = 0;
+        std::string Problem; // Why a row is left out
+    };
+
+    // What the cut does (or would do) with one identity: the one planner behind the cut, .ro carried list and .ro carried check, so the report is the cut
+    struct ROWOWCarriedCutPlan
+    {
+        uint32 IdentityID = 0;
+        uint32 CharacterGUID = 0;
+        uint8 StateFound = 0;
+        bool IsSkipped = false;
+        std::string SkipReason;
+        uint8 Outcome = 0; // 1 whole, 2 rows left out, 3 state 0 with put away rows copied
+        std::vector<ROWOWCarriedCutRow> MovedRows; // Into the pending table: put away rows (state 0 and 1) or character_inventory rows (state 2)
+        std::vector<ROWOWCarriedCutRow> ReturnedRows; // State 2: put away rows written into character_inventory
+        std::vector<ROWOWCarriedCutRow> LeftOutRows;
+
+        void Skip(std::string reason)
+        {
+            IsSkipped = true;
+            SkipReason = std::move(reason);
+        }
+    };
+
+    // The character an identity belongs to: its own guid for a first slot's, else its save slot's, its class link's, or its placement row's (R1: a GM's
+    // unlink leaves only that).  0 when none is found or that character has no row
+    uint32 FindIdentityCharacter(ROWOWCarriedCutContext const& context, uint32 identityID)
+    {
+        uint32 guid = 0;
+        if (identityID < ROWOW_IDENTITY_ID_SLOT_START)
+            guid = identityID;
+        for (char const* table : { "mod_rowow_identity_slot", "mod_rowow_class_identity", "mod_rowow_identity_placement" })
+        {
+            if (guid != 0 || context.Has(table) == false)
+                continue;
+            if (QueryResult result = CharacterDatabase.Query("SELECT `guid` FROM `{}` WHERE `identity` = {} LIMIT 1", table, identityID))
+                guid = result->Fetch()[0].Get<uint32>();
+        }
+        if (guid == 0 || !CharacterDatabase.Query("SELECT 1 FROM `characters` WHERE `guid` = {}", guid))
+            return 0;
+        return guid;
+    }
+
+    // The identity a login would put in use (GetIdentity: the save slot picked, then SelectActiveClassIdentityAtLoad: an active Ragnarok class's link,
+    // the Primary first).  A Ragnarok class record's class_key is its class_id (D362); joined on class_id all the same
+    uint32 FindIdentityInUse(ROWOWCarriedCutContext const& context, uint32 guid)
+    {
+        if (context.Has("mw_character") == true && context.Has("mw_character_class") == true && context.Has("mod_rowow_class_identity") == true)
+        {
+            if (QueryResult result = CharacterDatabase.Query("SELECT `link`.`identity` FROM `mw_character` `mc` JOIN `mw_character_class` `cc` ON `cc`.`guid` = `mc`.`guid` AND "
+                "`cc`.`world` = {0} AND ((`mc`.`primary_world` = {0} AND `cc`.`class_key` = `mc`.`primary_key`) OR (`mc`.`secondary_world` = {0} AND `cc`.`class_key` = "
+                "`mc`.`secondary_key`)) JOIN `mod_rowow_class_identity` `link` ON `link`.`guid` = `mc`.`guid` AND `link`.`class_id` = `cc`.`class_id` WHERE `mc`.`guid` = {1} "
+                "ORDER BY IF(`mc`.`primary_world` = {0} AND `cc`.`class_key` = `mc`.`primary_key`, 0, 1) LIMIT 1", uint32(MW_WORLD_MIDGARD), guid))
+                return result->Fetch()[0].Get<uint32>();
+        }
+        uint32 slot = 1;
+        if (context.Has("mod_rowow_identity_character") == true)
+            if (QueryResult result = CharacterDatabase.Query("SELECT `slot` FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid))
+                slot = std::clamp<uint32>(result->Fetch()[0].Get<uint8>(), 1, ROWOW_IDENTITY_SLOT_COUNT);
+        if (slot != 1 && context.Has("mod_rowow_identity_slot") == true)
+            if (QueryResult result = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {} AND `slot` = {}", guid, slot))
+                if (uint32 identityID = result->Fetch()[0].Get<uint32>())
+                    return identityID;
+        return guid; // Slot 1's, or a picked slot with no ID (LoadIdentitySlots: slot 1 then)
+    }
+
+    // Every identity ID of the character: its guid (the first slot's), its save slots', class links', placement rows' and markers'
+    std::vector<uint32> GetCharacterIdentityIDs(ROWOWCarriedCutContext const& context, uint32 guid)
+    {
+        std::vector<uint32> identityIDs = { guid };
+        for (char const* table : { "mod_rowow_identity_slot", "mod_rowow_class_identity", "mod_rowow_identity_placement", MIGRATION_TABLE })
+        {
+            if (context.Has(table) == false)
+                continue;
+            if (QueryResult result = CharacterDatabase.Query("SELECT `identity` FROM `{}` WHERE `guid` = {} AND `identity` <> 0", table, guid))
+            {
+                do
+                    if (std::find(identityIDs.begin(), identityIDs.end(), result->Fetch()[0].Get<uint32>()) == identityIDs.end())
+                        identityIDs.push_back(result->Fetch()[0].Get<uint32>());
+                while (result->NextRow());
+            }
+        }
+        return identityIDs;
+    }
+
+    // The identity's put away rows, each with whether its item is valid to move: an item_instance row, the character's, and in no other place
+    struct ROWOWStowedRowRead
+    {
+        ROWOWCarriedCutRow Row;
+        bool IsInBagRow = false; // Named by a character_inventory row too (research 19 3.4's last count, Q5)
+    };
+    std::vector<ROWOWStowedRowRead> ReadStowedRows(ROWOWCarriedCutContext const& context, uint32 identityID, uint32 guid)
+    {
+        std::vector<ROWOWStowedRowRead> rows;
+        // Its own put away row is the only one naming its item (the table's key), so that table is not a place here
+        QueryResult result = CharacterDatabase.Query("SELECT `s`.`item_guid`, `s`.`bag`, `s`.`slot`, IF(`ii`.`guid` IS NULL, 0, 1) AS `has_item`, IFNULL(`ii`.`owner_guid`, 0) "
+            "AS `owner`, IFNULL(`ii`.`itemEntry`, 0) AS `entry`, (SELECT COUNT(*) FROM `character_inventory` `ci` WHERE `ci`.`item` = `s`.`item_guid`) AS `bag_rows`, {} AS "
+            "`other_places` FROM `mod_rowow_identity_stowed_item` `s` LEFT JOIN `item_instance` `ii` ON `ii`.`guid` = `s`.`item_guid` WHERE `s`.`guid` = {} ORDER BY `s`.`bag`, "
+            "`s`.`slot`, `s`.`item_guid`", context.GetPlaceCountSql("`s`.`item_guid`", { "character_inventory", STOWED_TABLE }), identityID);
+        if (!result)
+            return rows;
+        do
+        {
+            Field* fields = result->Fetch();
+            ROWOWStowedRowRead read;
+            read.Row.Item = fields[0].Get<uint32>();
+            read.Row.FromBag = fields[1].Get<uint8>();
+            read.Row.FromSlot = fields[2].Get<uint8>();
+            read.Row.Entry = uint32(fields[5].Get<uint64>());
+            uint64 const bagRows = fields[6].Get<uint64>();
+            uint64 const otherPlaces = fields[7].Get<uint64>();
+            read.IsInBagRow = bagRows != 0;
+            if (fields[3].Get<uint64>() == 0)
+                read.Row.Problem = "has no item_instance row";
+            else if (uint32(fields[4].Get<uint64>()) != guid)
+                read.Row.Problem = Acore::StringFormat("is another character's (owner {})", fields[4].Get<uint64>());
+            else if (bagRows + otherPlaces != 0)
+                read.Row.Problem = Acore::StringFormat("is in {} other place(s) ({} bag rows)", bagRows + otherPlaces, bagRows);
+            rows.push_back(read);
+        } while (result->NextRow());
+        return rows;
+    }
+
+    ROWOWCarriedCutPlan PlanCarriedSetCut(ROWOWCarriedCutContext const& context, uint32 identityID, uint8 carriedSet)
+    {
+        ROWOWCarriedCutPlan plan;
+        plan.IdentityID = identityID;
+        plan.StateFound = carriedSet;
+        plan.CharacterGUID = FindIdentityCharacter(context, identityID);
+        if (plan.CharacterGUID == 0)
+        {
+            plan.Skip("no character found for it (no characters row, or no save slot, class link or placement row names it)");
+            return plan;
+        }
+        if (carriedSet > ROWOW_CARRIED_SET_RO)
+        {
+            plan.Skip(Acore::StringFormat("carried_set {} is no known state", carriedSet));
+            return plan;
+        }
+        uint32 const guid = plan.CharacterGUID;
+        std::vector<ROWOWStowedRowRead> stowedRows = ReadStowedRows(context, identityID, guid);
+
+        if (carriedSet != ROWOW_CARRIED_SET_RO)
+        {
+            // 1: its set is put away; 0: never set apart, but put away rows it still has (UpdateCarriedSet's set-apart branch would merge them) are copied
+            for (ROWOWStowedRowRead const& read : stowedRows)
+            {
+                ROWOWCarriedCutRow row = read.Row;
+                row.ToBag = row.FromBag;
+                row.ToSlot = row.FromSlot;
+                if (row.Problem.empty() == true)
+                    plan.MovedRows.push_back(row);
+                else
+                    plan.LeftOutRows.push_back(row);
+            }
+            plan.Outcome = (carriedSet == ROWOW_CARRIED_SET_NONE && stowedRows.empty() == false) ? 3 : (plan.LeftOutRows.empty() == true ? 1 : 2);
+            return plan;
+        }
+
+        // 2: saved in the form.  First what must hold for the swap of places to be safe
+        uint32 activeInventory = 0;
+        if (context.Has("mw_character") == true)
+            if (QueryResult result = CharacterDatabase.Query("SELECT `active_inventory` FROM `mw_character` WHERE `guid` = {}", guid))
+                activeInventory = result->Fetch()[0].Get<uint8>();
+        if (activeInventory != 0)
+        {
+            plan.Skip(Acore::StringFormat("saved in the form with mw_character.active_inventory {} (take it out of Midgard on the old binary first)", activeInventory));
+            return plan;
+        }
+        std::vector<uint32> const identityIDs = GetCharacterIdentityIDs(context, guid);
+        uint64 const stateTwoCount = QueryCount(Acore::StringFormat("SELECT COUNT(*) AS `n` FROM `mod_rowow_identity` `i` WHERE `i`.`carried_set` = 2 AND `i`.`guid` IN ({}) AND "
+            "NOT EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`identity` = `i`.`guid`)", JoinIDs(identityIDs)));
+        if (stateTwoCount > 1)
+        {
+            plan.Skip(Acore::StringFormat("the character has {} identities saved in the form (carried_set 2): only one can hold its own set", stateTwoCount));
+            return plan;
+        }
+        uint32 const inUseID = FindIdentityInUse(context, guid);
+        if (inUseID != identityID)
+        {
+            plan.Skip(Acore::StringFormat("saved in the form but not the identity in use (identity {} is)", inUseID));
+            return plan;
+        }
+
+        // The character's own set (the put away rows): S1's places, Q5, and the containers each bag place's rows go into
+        std::map<uint8, ROWOWCarriedCutRow const*> containersByPlace;
+        std::map<uint8, bool> isInvalidContainerAt;
+        std::set<std::pair<uint32, uint8>> places;
+        for (ROWOWStowedRowRead const& read : stowedRows)
+        {
+            ROWOWCarriedCutRow const& row = read.Row;
+            if (read.IsInBagRow == true)
+            {
+                plan.Skip(Acore::StringFormat("put away item {} is in character_inventory too (Q5)", row.Item));
+                return plan;
+            }
+            bool const isBagPlace = row.FromBag == INVENTORY_SLOT_BAG_0 && row.FromSlot >= INVENTORY_SLOT_BAG_START && row.FromSlot < INVENTORY_SLOT_BAG_END;
+            ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(row.Entry);
+            if (isBagPlace == true && row.Problem.empty() == false)
+                isInvalidContainerAt[row.FromSlot] = true;
+            if (row.Problem.empty() == false)
+                continue;
+            if (row.FromBag != INVENTORY_SLOT_BAG_0 && (row.FromBag < INVENTORY_SLOT_BAG_START || row.FromBag >= INVENTORY_SLOT_BAG_END))
+            {
+                plan.Skip(Acore::StringFormat("put away item {} has bag {}, neither 255 nor a bag place 19-22", row.Item, row.FromBag));
+                return plan;
+            }
+            if (row.FromBag == INVENTORY_SLOT_BAG_0 && (row.FromSlot < INVENTORY_SLOT_BAG_START || row.FromSlot >= INVENTORY_SLOT_ITEM_END))
+            {
+                plan.Skip(Acore::StringFormat("put away item {} has slot {} of bag 255, outside 19-38", row.Item, row.FromSlot));
+                return plan;
+            }
+            if (isBagPlace == true && (itemTemplate == nullptr || itemTemplate->ContainerSlots == 0))
+            {
+                plan.Skip(Acore::StringFormat("put away item {} (entry {}) is at bag place {} but is no container", row.Item, row.Entry, row.FromSlot));
+                return plan;
+            }
+            if (places.insert({ row.FromBag, row.FromSlot }).second == false)
+            {
+                plan.Skip(Acore::StringFormat("two put away rows are at {}/{}", row.FromBag, row.FromSlot));
+                return plan;
+            }
+            if (isBagPlace == true)
+                containersByPlace[row.FromSlot] = &row;
+        }
+        for (ROWOWStowedRowRead const& read : stowedRows)
+        {
+            ROWOWCarriedCutRow row = read.Row;
+            if (row.Problem.empty() == false)
+            {
+                plan.LeftOutRows.push_back(row);
+                continue;
+            }
+            row.ToSlot = row.FromSlot;
+            row.ToBag = 0;
+            if (row.FromBag != INVENTORY_SLOT_BAG_0)
+            {
+                auto containerIter = containersByPlace.find(uint8(row.FromBag));
+                if (containerIter == containersByPlace.end())
+                {
+                    plan.Skip(Acore::StringFormat("put away item {} is in bag place {}, which has {}", row.Item, row.FromBag, isInvalidContainerAt.count(uint8(row.FromBag)) != 0 ?
+                        "a container that is left out as invalid" : "no container"));
+                    return plan;
+                }
+                ItemTemplate const* containerTemplate = sObjectMgr->GetItemTemplate(containerIter->second->Entry);
+                ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(row.Entry);
+                if (containerTemplate == nullptr || row.FromSlot >= containerTemplate->ContainerSlots)
+                {
+                    plan.Skip(Acore::StringFormat("put away item {} is at slot {} of bag place {}, past its container's {} slots", row.Item, row.FromSlot, row.FromBag,
+                        containerTemplate != nullptr ? containerTemplate->ContainerSlots : 0));
+                    return plan;
+                }
+                if (itemTemplate == nullptr || ItemCanGoIntoBag(itemTemplate, containerTemplate) == false)
+                {
+                    plan.Skip(Acore::StringFormat("put away item {} (entry {}) cannot go into its container {} (entry {})", row.Item, row.Entry, containerIter->second->Item,
+                        containerIter->second->Entry));
+                    return plan;
+                }
+                row.ToBag = containerIter->second->Item;
+            }
+            plan.ReturnedRows.push_back(row);
+        }
+        std::vector<uint32> returnedBagIDs;
+        for (auto const& containerPair : containersByPlace)
+            returnedBagIDs.push_back(containerPair.second->Item);
+        if (returnedBagIDs.empty() == false)
+        {
+            uint64 const rowsInReturnedBags = QueryCount(Acore::StringFormat("SELECT COUNT(*) AS `n` FROM `character_inventory` WHERE `guid` = {} AND `bag` IN ({})", guid,
+                JoinIDs(returnedBagIDs)));
+            if (rowsInReturnedBags != 0)
+            {
+                plan.Skip(Acore::StringFormat("{} character_inventory rows are already inside a put away bag that would come back (S2)", rowsInReturnedBags));
+                return plan;
+            }
+        }
+
+        // The form's set (the stock places now): every row must be a valid item of the character, in no other place (S2)
+        std::map<uint32, uint8> bagPlacesByBagID;
+        if (QueryResult result = CharacterDatabase.Query("SELECT `item`, `slot` FROM `character_inventory` WHERE `guid` = {} AND `bag` = 0 AND `slot` >= {} AND `slot` < {}", guid,
+            uint32(INVENTORY_SLOT_BAG_START), uint32(INVENTORY_SLOT_BAG_END)))
+        {
+            do
+                bagPlacesByBagID[result->Fetch()[0].Get<uint32>()] = result->Fetch()[1].Get<uint8>();
+            while (result->NextRow());
+        }
+        std::string carriedAreaSql = Acore::StringFormat("`ci`.`bag` = 0 AND `ci`.`slot` >= {} AND `ci`.`slot` < {}", uint32(INVENTORY_SLOT_BAG_START),
+            uint32(INVENTORY_SLOT_ITEM_END));
+        if (bagPlacesByBagID.empty() == false)
+        {
+            std::vector<uint32> bagIDs;
+            for (auto const& bagPair : bagPlacesByBagID)
+                bagIDs.push_back(bagPair.first);
+            carriedAreaSql = Acore::StringFormat("({}) OR `ci`.`bag` IN ({})", carriedAreaSql, JoinIDs(bagIDs));
+        }
+        if (QueryResult result = CharacterDatabase.Query("SELECT `ci`.`bag`, `ci`.`slot`, `ci`.`item`, IF(`ii`.`guid` IS NULL, 0, 1) AS `has_item`, IFNULL(`ii`.`owner_guid`, 0) AS "
+            "`owner`, IFNULL(`ii`.`itemEntry`, 0) AS `entry`, {} AS `other_places` FROM `character_inventory` `ci` LEFT JOIN `item_instance` `ii` ON `ii`.`guid` = `ci`.`item` WHERE "
+            "`ci`.`guid` = {} AND ({}) ORDER BY `ci`.`bag`, `ci`.`slot`", context.GetPlaceCountSql("`ci`.`item`", { "character_inventory" }), guid, carriedAreaSql))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                ROWOWCarriedCutRow row;
+                row.FromBag = fields[0].Get<uint32>();
+                row.FromSlot = fields[1].Get<uint8>();
+                row.Item = fields[2].Get<uint32>();
+                row.Entry = uint32(fields[5].Get<uint64>());
+                if (fields[3].Get<uint64>() == 0 || uint32(fields[4].Get<uint64>()) != guid || fields[6].Get<uint64>() != 0)
+                {
+                    plan.Skip(Acore::StringFormat("item {} in the stock places {}", row.Item, fields[3].Get<uint64>() == 0 ? "has no item_instance row" :
+                        (uint32(fields[4].Get<uint64>()) != guid ? Acore::StringFormat("is another character's (owner {})", fields[4].Get<uint64>()) :
+                        Acore::StringFormat("is in {} other place(s) (a put away or pending row, a mail, a bank...)", fields[6].Get<uint64>()))));
+                    return plan;
+                }
+                row.ToSlot = row.FromSlot;
+                row.ToBag = row.FromBag == 0 ? uint32(INVENTORY_SLOT_BAG_0) : uint32(bagPlacesByBagID[row.FromBag]);
+                plan.MovedRows.push_back(row);
+            } while (result->NextRow());
+        }
+        plan.Outcome = plan.LeftOutRows.empty() == true ? 1 : 2;
+        return plan;
+    }
+
+    std::string GetRowPlaceText(uint32 bag, uint8 slot)
+    {
+        return Acore::StringFormat("{}/{}", bag, slot);
+    }
+
+    // The plan, in one transaction: the character's row locked (as chunk 10.5's mail), each move an INSERT ... SELECT from the live row (so it moves
+    // nothing that is no longer there), a delete only of what the pending table now holds, the marker last.  Waited for (startup, no session)
+    bool CommitCarriedSetCut(ROWOWCarriedCutPlan const& plan, uint32 now)
+    {
+        uint32 const identityID = plan.IdentityID;
+        uint32 const guid = plan.CharacterGUID;
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        CharacterDatabasePreparedStatement* lockStmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
+        lockStmt->SetData(0, guid);
+        trans->Append(lockStmt);
+        std::vector<uint32> movedIDs;
+        for (ROWOWCarriedCutRow const& row : plan.MovedRows)
+            movedIDs.push_back(row.Item);
+        if (plan.StateFound == ROWOW_CARRIED_SET_RO)
+        {
+            // Never a delete before the pending insert: the stock rows into the pending table, then out of character_inventory, then the character's own back
+            for (ROWOWCarriedCutRow const& row : plan.MovedRows)
+                trans->Append("INSERT INTO `mod_rowow_identity_carried_pending` (`identity`, `item`, `bag`, `slot`) SELECT {}, `item`, {}, `slot` FROM `character_inventory` WHERE "
+                    "`guid` = {} AND `item` = {} AND `bag` = {} AND `slot` = {}", identityID, row.ToBag, guid, row.Item, row.FromBag, uint32(row.FromSlot));
+            if (movedIDs.empty() == false)
+                trans->Append("DELETE `ci` FROM `character_inventory` `ci` JOIN `mod_rowow_identity_carried_pending` `p` ON `p`.`item` = `ci`.`item` AND `p`.`identity` = {} "
+                    "WHERE `ci`.`guid` = {} AND `ci`.`item` IN ({})", identityID, guid, JoinIDs(movedIDs));
+            for (ROWOWCarriedCutRow const& row : plan.ReturnedRows)
+                trans->Append("INSERT INTO `character_inventory` (`guid`, `bag`, `slot`, `item`) SELECT {}, {}, `slot`, `item_guid` FROM `mod_rowow_identity_stowed_item` WHERE "
+                    "`guid` = {} AND `item_guid` = {} AND `bag` = {} AND `slot` = {}", guid, row.ToBag, identityID, row.Item, row.FromBag, uint32(row.FromSlot));
+        }
+        else if (movedIDs.empty() == false)
+            trans->Append("INSERT INTO `mod_rowow_identity_carried_pending` (`identity`, `item`, `bag`, `slot`) SELECT `guid`, `item_guid`, `bag`, `slot` FROM "
+                "`mod_rowow_identity_stowed_item` WHERE `guid` = {} AND `item_guid` IN ({})", identityID, JoinIDs(movedIDs));
+        trans->Append("INSERT INTO `mod_rowow_identity_carried_migration` (`identity`, `guid`, `state_found`, `items_moved`, `items_returned`, `items_left_out`, `outcome`, "
+            "`migrated_at`, `class_id`, `adopted_at`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, 0, 0)", identityID, guid, uint32(plan.StateFound), uint32(plan.MovedRows.size()),
+            uint32(plan.ReturnedRows.size()), uint32(plan.LeftOutRows.size()), uint32(plan.Outcome), now);
+        return CharacterDatabase.AsyncCommitTransaction(trans).m_future.get();
+    }
+
+    // After the commit: the rows as planned.  Empty when they are
+    std::string CheckCommittedCut(ROWOWCarriedCutPlan const& plan)
+    {
+        std::string problems;
+        uint64 const pendingRows = QueryCount(Acore::StringFormat("SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_carried_pending` WHERE `identity` = {}", plan.IdentityID));
+        if (pendingRows != plan.MovedRows.size())
+            problems += Acore::StringFormat(" {} pending rows for {} moved;", pendingRows, plan.MovedRows.size());
+        if (!CharacterDatabase.Query("SELECT 1 FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", plan.IdentityID))
+            problems += " no marker;";
+        if (plan.StateFound == ROWOW_CARRIED_SET_RO)
+        {
+            std::vector<uint32> movedIDs;
+            std::vector<uint32> returnedIDs;
+            for (ROWOWCarriedCutRow const& row : plan.MovedRows)
+                movedIDs.push_back(row.Item);
+            for (ROWOWCarriedCutRow const& row : plan.ReturnedRows)
+                returnedIDs.push_back(row.Item);
+            if (movedIDs.empty() == false)
+                if (uint64 stillInBags = QueryCount(Acore::StringFormat("SELECT COUNT(*) AS `n` FROM `character_inventory` WHERE `item` IN ({})", JoinIDs(movedIDs))))
+                    problems += Acore::StringFormat(" {} moved items still in character_inventory;", stillInBags);
+            if (returnedIDs.empty() == false)
+            {
+                uint64 const returnedRows = QueryCount(Acore::StringFormat("SELECT COUNT(*) AS `n` FROM `character_inventory` WHERE `guid` = {} AND `item` IN ({})",
+                    plan.CharacterGUID, JoinIDs(returnedIDs)));
+                if (returnedRows != returnedIDs.size())
+                    problems += Acore::StringFormat(" {} character_inventory rows for {} returned;", returnedRows, returnedIDs.size());
+            }
+        }
+        return problems;
+    }
+
+    void CutCarriedSets(ROWOWCarriedCutContext const& context)
+    {
+        uint32 const now = uint32(GameTime::GetGameTime().count());
+        uint32 cutCount = 0;
+        uint32 skipCount = 0;
+        uint32 failCount = 0;
+        uint32 leftOutCount = 0;
+        std::map<uint8, uint32> outcomeCounts;
+        QueryResult result = CharacterDatabase.Query("SELECT `i`.`guid`, `i`.`carried_set` FROM `mod_rowow_identity` `i` LEFT JOIN `mod_rowow_identity_carried_migration` `m` ON "
+            "`m`.`identity` = `i`.`guid` WHERE `m`.`identity` IS NULL ORDER BY `i`.`guid`");
+        std::vector<std::pair<uint32, uint8>> identities;
+        if (result)
+        {
+            do
+                identities.push_back({ result->Fetch()[0].Get<uint32>(), result->Fetch()[1].Get<uint8>() });
+            while (result->NextRow());
+        }
+        for (auto const& identityPair : identities)
+        {
+            // Read after the previous identity's commit, so a character's second identity sees what its first one moved
+            ROWOWCarriedCutPlan plan = PlanCarriedSetCut(context, identityPair.first, identityPair.second);
+            if (plan.IsSkipped == true)
+            {
+                LOG_ERROR("module.ROWOW", "Carried-set cut: identity {} (character {}, carried_set {}) skipped, nothing written: {}", plan.IdentityID, plan.CharacterGUID,
+                    uint32(plan.StateFound), plan.SkipReason);
+                skipCount++;
+                continue;
+            }
+            for (ROWOWCarriedCutRow const& row : plan.LeftOutRows)
+                LOG_ERROR("module.ROWOW", "Carried-set cut: identity {} (character {}): put away item {} (entry {}) at {} {}: left out (its row stays as a record)", plan.IdentityID,
+                    plan.CharacterGUID, row.Item, row.Entry, GetRowPlaceText(row.FromBag, row.FromSlot), row.Problem);
+            for (ROWOWCarriedCutRow const& row : plan.MovedRows)
+                if (MWWorlds::GetItemWorld(row.Entry) != MW_WORLD_MIDGARD)
+                    LOG_INFO("module.ROWOW", "Carried-set cut: identity {} (character {}): item {} (entry {}) is not a Midgard item and moves with the Ragnarok set (research 19 "
+                        "3.4: the player moves it out)", plan.IdentityID, plan.CharacterGUID, row.Item, row.Entry);
+            if (CommitCarriedSetCut(plan, now) == false)
+            {
+                LOG_ERROR("module.ROWOW", "Carried-set cut: identity {} (character {}): the transaction did not commit, so nothing changed (tried again at the next start)",
+                    plan.IdentityID, plan.CharacterGUID);
+                failCount++;
+                continue;
+            }
+            std::string problems = CheckCommittedCut(plan);
+            if (problems.empty() == false)
+                LOG_ERROR("module.ROWOW", "Carried-set cut: identity {} (character {}): committed, but its rows are not as planned:{} (.ro carried list shows them)",
+                    plan.IdentityID, plan.CharacterGUID, problems);
+            LOG_INFO("module.ROWOW", "Carried-set cut: identity {} (character {}, carried_set {}) cut, outcome {}: {} rows into the pending table, {} back into the bags, {} left out",
+                plan.IdentityID, plan.CharacterGUID, uint32(plan.StateFound), uint32(plan.Outcome), plan.MovedRows.size(), plan.ReturnedRows.size(), plan.LeftOutRows.size());
+            cutCount++;
+            leftOutCount += uint32(plan.LeftOutRows.size());
+            outcomeCounts[plan.Outcome]++;
+        }
+        LOG_INFO("module.ROWOW", "Carried-set cut: {} identities found with no marker: {} cut (outcome 1: {}, 2: {}, 3: {}; {} rows left out), {} skipped, {} failed to commit",
+            identities.size(), cutCount, outcomeCounts[1], outcomeCounts[2], outcomeCounts[3], leftOutCount, skipCount, failCount);
+    }
+
+    void SendLine(ChatHandler* handler, std::string const& line)
+    {
+        handler->SendSysMessage(line);
+    }
+}
+
+void ROWOWMod::RunCarriedSetCut()
+{
+    // OnStartup, after LoadLastIdentityID: Main.cpp starts the network before OnStartup, but sessions are only added and logins handled in the world loop,
+    // after it; a standby process waits inside SetInitialWorldSettings, before it.  So no character is loaded while this runs (the world thread)
+    AreCarriedSetCutTablesReady = false;
+    HasCarriedSetCutMarkers = false;
+    if (IsEnabled == false)
+        return;
+    ROWOWCarriedCutContext context = ReadCarriedCutContext();
+    if (context.Has(MIGRATION_TABLE) == false || context.Has(PENDING_TABLE) == false || context.Has(STOWED_TABLE) == false || context.Has("character_inventory") == false)
+    {
+        LOG_ERROR("module.ROWOW", "ROWOWMod::RunCarriedSetCut found no {} or {} table (the module's character database updates), so no identity is cut{}", MIGRATION_TABLE,
+            PENDING_TABLE, ConfigIsCarriedSetCutEnabled == true ? " although ROWOW.CarriedSetCut is on" : "");
+        return;
+    }
+    AreCarriedSetCutTablesReady = true;
+    if (ConfigIsCarriedSetCutEnabled == true)
+    {
+        LOG_ERROR("module.ROWOW", "W3a: the carried-set cut is on but class inventories (W3b) are not: a cut identity's Ragnarok set waits in "
+            "mod_rowow_identity_carried_pending, and its character swaps no carried set and cannot wear Ragnarok gear; for data proofs only");
+        if (sMWStandby->BesideOutgoing() == true || sMWStandby->Deferring() == true)
+            LOG_ERROR("module.ROWOW", "Carried-set cut: skipped at this start: another process of the realm still has players (a rollover window), and the cut rewrites "
+                "character rows (SHARED.md section 9): a stop-and-start activation runs it");
+        else
+            CutCarriedSets(context);
+    }
+    HasCarriedSetCutMarkers = bool(CharacterDatabase.Query("SELECT 1 FROM `mod_rowow_identity_carried_migration` LIMIT 1"));
+    LOG_INFO("module.ROWOW", "Carried-set cut: {} (ROWOW.CarriedSetCut {})", HasCarriedSetCutMarkers == true ? "identities are cut: the markers gate the old carried rows" :
+        "no identity is cut", ConfigIsCarriedSetCutEnabled == true ? 1 : 0);
+}
+
+bool ROWOWMod::IsIdentityCarriedSetCut(ObjectGuid::LowType identityID) const
+{
+    // Any thread (a load, a save, the mail's update): a plain read.  No query at all while no marker existed at startup (markers are only written there)
+    if (AreCarriedSetCutTablesReady == false || HasCarriedSetCutMarkers == false || identityID == 0)
+        return false;
+    return bool(CharacterDatabase.Query("SELECT 1 FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", identityID));
+}
+
+bool ROWOWMod::IsCharacterCarriedSetCut(ObjectGuid::LowType guid) const
+{
+    if (AreCarriedSetCutTablesReady == false || HasCarriedSetCutMarkers == false || guid == 0)
+        return false;
+    return bool(CharacterDatabase.Query("SELECT 1 FROM `mod_rowow_identity_carried_migration` WHERE `guid` = {} LIMIT 1", guid));
+}
+
+void ROWOWMod::ReadCarriedSetCutMarkers(Player* player, ROWOWIdentity& identity) const
+{
+    // LoadIdentityRows, before its row (review M1 a: a reset deletes the row and keeps the marker).  The identity's own marker (by its ID, whatever
+    // character the marker names) and any of the character's.  RecordedCarriedSet: the marker's state_found until the row is read (S8: a reset's new
+    // identity writes the record back)
+    identity.IsCarriedSetCut = false;
+    identity.IsCharacterCarriedSetCut = false;
+    identity.RecordedCarriedSet = ROWOW_CARRIED_SET_NONE;
+    if (AreCarriedSetCutTablesReady == false || HasCarriedSetCutMarkers == false)
+        return;
+    if (QueryResult result = CharacterDatabase.Query("SELECT `identity`, `state_found` FROM `mod_rowow_identity_carried_migration` WHERE `guid` = {} OR `identity` = {}",
+        player->GetGUID().GetCounter(), identity.IdentityID))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            identity.IsCharacterCarriedSetCut = true;
+            if (fields[0].Get<uint32>() == identity.IdentityID)
+            {
+                identity.IsCarriedSetCut = true;
+                identity.RecordedCarriedSet = fields[1].Get<uint8>();
+            }
+        } while (result->NextRow());
+    }
+}
+
+bool ROWOWMod::IsCarriedItemInCutRecord(Player* player) const
+{
+    // What TakeCarriedSet would take (the bags' items, the bags, the backpack), against every cut identity's record rows: the put away table's key is the
+    // item guid, so stowing one of them again would fail the whole save
+    if (AreCarriedSetCutTablesReady == false || HasCarriedSetCutMarkers == false)
+        return false;
+    std::vector<uint32> itemIDs;
+    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; bagSlot++)
+        if (Bag* bag = player->GetBagByPos(bagSlot))
+            for (uint32 slot = 0; slot < bag->GetBagSize(); slot++)
+                if (Item* item = bag->GetItemByPos(uint8(slot)))
+                    itemIDs.push_back(item->GetGUID().GetCounter());
+    for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_ITEM_END; slot++)
+        if (Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
+            itemIDs.push_back(item->GetGUID().GetCounter());
+    if (itemIDs.empty() == true)
+        return false;
+    return bool(CharacterDatabase.Query("SELECT 1 FROM `mod_rowow_identity_stowed_item` `s` JOIN `mod_rowow_identity_carried_migration` `m` ON `m`.`identity` = `s`.`guid` WHERE "
+        "`s`.`item_guid` IN ({}) LIMIT 1", JoinIDs(itemIDs)));
+}
+
+bool ROWOWMod::HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText)
+{
+    // .ro carried list <character name or guid>: read only, one key=value line per fact (the proof diffs them).  Online or not: an online character's
+    // memory may hold changes not saved yet
+    if (AreCarriedSetCutTablesReady == false)
+    {
+        SendLine(handler, "carried.tables_ready=0");
+        return true;
+    }
+    uint32 guid = 0;
+    std::string name;
+    if (characterText.empty() == false && std::all_of(characterText.begin(), characterText.end(), [](char c) { return c >= '0' && c <= '9'; }))
+        guid = uint32(std::strtoul(characterText.c_str(), nullptr, 10));
+    std::string escaped = characterText;
+    CharacterDatabase.EscapeString(escaped);
+    if (QueryResult result = guid != 0 ? CharacterDatabase.Query("SELECT `guid`, `name` FROM `characters` WHERE `guid` = {}", guid) :
+        CharacterDatabase.Query("SELECT `guid`, `name` FROM `characters` WHERE `name` = '{}'", escaped))
+    {
+        guid = result->Fetch()[0].Get<uint32>();
+        name = result->Fetch()[1].Get<std::string>();
+    }
+    else
+    {
+        handler->SendSysMessage("Use .ro carried list <character name or guid> (no such character).");
+        return true;
+    }
+    ROWOWCarriedCutContext context = ReadCarriedCutContext();
+    uint32 activeInventory = 0;
+    if (context.Has("mw_character") == true)
+        if (QueryResult result = CharacterDatabase.Query("SELECT `active_inventory` FROM `mw_character` WHERE `guid` = {}", guid))
+            activeInventory = result->Fetch()[0].Get<uint8>();
+    SendLine(handler, Acore::StringFormat("character={} name={} in_use={} active_inventory={} switch={} markers_at_start={}", guid, name, FindIdentityInUse(context, guid),
+        activeInventory, ConfigIsCarriedSetCutEnabled == true ? 1 : 0, HasCarriedSetCutMarkers == true ? 1 : 0));
+    for (uint32 identityID : GetCharacterIdentityIDs(context, guid))
+    {
+        bool hasRow = false;
+        uint8 carriedSet = 0;
+        uint8 inForm = 0;
+        if (QueryResult result = CharacterDatabase.Query("SELECT `carried_set`, `in_form` FROM `mod_rowow_identity` WHERE `guid` = {}", identityID))
+        {
+            hasRow = true;
+            carriedSet = result->Fetch()[0].Get<uint8>();
+            inForm = result->Fetch()[1].Get<uint8>();
+        }
+        uint64 const stowedRows = QueryCount(Acore::StringFormat("SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", identityID));
+        uint64 const pendingRows = QueryCount(Acore::StringFormat("SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_carried_pending` WHERE `identity` = {}", identityID));
+        std::string markerText = "none";
+        if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `state_found`, `outcome`, `items_moved`, `items_returned`, `items_left_out`, `migrated_at`, `class_id`, "
+            "`adopted_at` FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", identityID))
+        {
+            Field* fields = result->Fetch();
+            markerText = Acore::StringFormat("guid:{},state_found:{},outcome:{},moved:{},returned:{},left_out:{},migrated_at:{},class_id:{},adopted_at:{}", fields[0].Get<uint32>(),
+                uint32(fields[1].Get<uint8>()), uint32(fields[2].Get<uint8>()), fields[3].Get<uint16>(), fields[4].Get<uint16>(), fields[5].Get<uint16>(), fields[6].Get<uint32>(),
+                fields[7].Get<uint16>(), fields[8].Get<uint32>());
+        }
+        SendLine(handler, Acore::StringFormat("identity={} row={} carried_set={} in_form={} stowed_rows={} pending_rows={} marker={}", identityID, hasRow == true ? 1 : 0,
+            uint32(carriedSet), uint32(inForm), stowedRows, pendingRows, markerText));
+        if (markerText != "none" || hasRow == false)
+            continue;
+        ROWOWCarriedCutPlan plan = PlanCarriedSetCut(context, identityID, carriedSet);
+        if (plan.IsSkipped == true)
+        {
+            SendLine(handler, Acore::StringFormat("identity={} would=skip reason={}", identityID, plan.SkipReason));
+            continue;
+        }
+        SendLine(handler, Acore::StringFormat("identity={} would=cut outcome={} moved={} returned={} left_out={}", identityID, uint32(plan.Outcome), plan.MovedRows.size(),
+            plan.ReturnedRows.size(), plan.LeftOutRows.size()));
+        for (ROWOWCarriedCutRow const& row : plan.LeftOutRows)
+            SendLine(handler, Acore::StringFormat("identity={} left_out={} at={} entry={} why={}", identityID, row.Item, GetRowPlaceText(row.FromBag, row.FromSlot), row.Entry,
+                row.Problem));
+    }
+    return true;
+}
+
+bool ROWOWMod::HandleCarriedCheckCommand(ChatHandler* handler)
+{
+    // .ro carried check: research 19 3.4's counts (Q1 to Q5, as written there), the skip list's (Q6 to Q13), and the cut's invariants.  Read only
+    if (AreCarriedSetCutTablesReady == false)
+    {
+        SendLine(handler, "carried.tables_ready=0");
+        return true;
+    }
+    ROWOWCarriedCutContext context = ReadCarriedCutContext();
+    SendLine(handler, Acore::StringFormat("carried.tables_ready=1 switch={} markers_at_start={}", ConfigIsCarriedSetCutEnabled == true ? 1 : 0,
+        HasCarriedSetCutMarkers == true ? 1 : 0));
+    if (QueryResult result = CharacterDatabase.Query("SELECT `carried_set`, `in_form`, COUNT(*) AS `n` FROM `mod_rowow_identity` GROUP BY `carried_set`, `in_form` ORDER BY "
+        "`carried_set`, `in_form`"))
+    {
+        do
+            SendLine(handler, Acore::StringFormat("q1.carried_set_{}.in_form_{}={}", uint32(result->Fetch()[0].Get<uint8>()), uint32(result->Fetch()[1].Get<uint8>()),
+                result->Fetch()[2].Get<uint64>()));
+        while (result->NextRow());
+    }
+    if (QueryResult result = CharacterDatabase.Query("SELECT COUNT(DISTINCT `guid`) AS `identities`, COUNT(*) AS `n` FROM `mod_rowow_identity_stowed_item`"))
+        SendLine(handler, Acore::StringFormat("q2.identities={} q2.rows={}", result->Fetch()[0].Get<uint64>(), result->Fetch()[1].Get<uint64>()));
+    auto sendCount = [handler](char const* key, std::string const& sql)
+    {
+        SendLine(handler, Acore::StringFormat("{}={}", key, QueryCount(sql)));
+    };
+    sendCount("q3.non_ragnarok_in_put_away_sets", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_stowed_item` `s` JOIN `mod_rowow_identity` `i` ON `i`.`guid` = `s`.`guid` JOIN "
+        "`item_instance` `ii` ON `ii`.`guid` = `s`.`item_guid` WHERE `i`.`carried_set` = 1 AND `ii`.`itemEntry` NOT BETWEEN 200000 AND 239999");
+    sendCount("q4.ragnarok_items_in_mail", "SELECT COUNT(*) AS `n` FROM `mail_items` `mi` JOIN `item_instance` `ii` ON `ii`.`guid` = `mi`.`item_guid` WHERE `ii`.`itemEntry` BETWEEN "
+        "200000 AND 239999");
+    sendCount("q5.put_away_and_bag_row", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_stowed_item` `s` JOIN `character_inventory` `ci` ON `ci`.`item` = `s`.`item_guid`");
+    sendCount("q5.unmarked_put_away_and_bag_row", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_stowed_item` `s` JOIN `character_inventory` `ci` ON `ci`.`item` = `s`.`item_guid` "
+        "WHERE NOT EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`identity` = `s`.`guid`)");
+    sendCount("q6.put_away_no_item", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_stowed_item` `s` LEFT JOIN `item_instance` `ii` ON `ii`.`guid` = `s`.`item_guid` WHERE "
+        "`ii`.`guid` IS NULL");
+    if (context.Has("mod_rowow_identity_slot") == true)
+        sendCount("q7.put_away_other_owner", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_stowed_item` `s` JOIN `item_instance` `ii` ON `ii`.`guid` = `s`.`item_guid` LEFT JOIN "
+            "`mod_rowow_identity_slot` `sl` ON `sl`.`identity` = `s`.`guid` WHERE `ii`.`owner_guid` <> IF(`s`.`guid` < 2147483648, `s`.`guid`, `sl`.`guid`)");
+    // (Q8 of the identities the cut would still read: a cut identity's record rows name items that are in the pending table now)
+    sendCount("q8.unmarked_put_away_elsewhere", Acore::StringFormat("SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_stowed_item` `s` WHERE {} <> 0 AND NOT EXISTS (SELECT 1 "
+        "FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`identity` = `s`.`guid`)", context.GetPlaceCountSql("`s`.`item_guid`", { "character_inventory", STOWED_TABLE })));
+    sendCount("q9.state0_with_put_away_rows", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity` `i` WHERE `i`.`carried_set` = 0 AND EXISTS (SELECT 1 FROM "
+        "`mod_rowow_identity_stowed_item` `s` WHERE `s`.`guid` = `i`.`guid`)");
+    if (context.Has("mod_rowow_identity_slot") == true)
+        sendCount("q10.characters_two_state2", "SELECT COUNT(*) AS `n` FROM (SELECT `g`, COUNT(*) AS `c` FROM (SELECT IF(`i`.`guid` < 2147483648, `i`.`guid`, `sl`.`guid`) AS `g` "
+            "FROM `mod_rowow_identity` `i` LEFT JOIN `mod_rowow_identity_slot` `sl` ON `sl`.`identity` = `i`.`guid` WHERE `i`.`carried_set` = 2) `t` GROUP BY `g` HAVING "
+            "COUNT(*) > 1) `u`");
+    if (context.Has("mod_rowow_identity_slot") == true)
+        sendCount("q11.orphan_identities", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity` `i` LEFT JOIN `characters` `c` ON `c`.`guid` = `i`.`guid` LEFT JOIN "
+            "`mod_rowow_identity_slot` `sl` ON `sl`.`identity` = `i`.`guid` WHERE `c`.`guid` IS NULL AND `sl`.`guid` IS NULL");
+    sendCount("q12.state2_bag_place_missing", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_stowed_item` `s` JOIN `mod_rowow_identity` `i` ON `i`.`guid` = `s`.`guid` WHERE "
+        "`i`.`carried_set` = 2 AND `s`.`bag` BETWEEN 19 AND 22 AND NOT EXISTS (SELECT 1 FROM `mod_rowow_identity_stowed_item` `b` WHERE `b`.`guid` = `s`.`guid` AND `b`.`bag` = "
+        "255 AND `b`.`slot` = `s`.`bag`)");
+    if (context.Has("mod_rowow_identity_equipment") == true)
+        sendCount("q13.legacy_worn_rows", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_equipment`");
+
+    // A: every item in at most one place (a cut identity's record rows are not places)
+    std::string placesSql;
+    for (ROWOWItemPlaceTable const& table : ItemPlaceTables)
+    {
+        if (context.Has(table.Name) == false)
+            continue;
+        std::string const part = strcmp(table.Name, STOWED_TABLE) == 0 ? Acore::StringFormat("SELECT `s`.`item_guid` AS `item`, '{}' AS `src` FROM `{}` `s` WHERE NOT EXISTS "
+            "(SELECT 1 FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`identity` = `s`.`guid`)", table.Name, table.Name) :
+            Acore::StringFormat("SELECT `{}` AS `item`, '{}' AS `src` FROM `{}`", table.ItemColumn, table.Name, table.Name);
+        placesSql += (placesSql.empty() == true ? "" : " UNION ALL ") + part;
+    }
+    uint64 twoPlaceCount = 0;
+    if (QueryResult result = CharacterDatabase.Query(Acore::StringFormat("SELECT `item`, COUNT(*) AS `n`, GROUP_CONCAT(`src` ORDER BY `src`) AS `srcs` FROM ({}) `x` GROUP BY `item` "
+        "HAVING COUNT(*) > 1 ORDER BY `item`", placesSql)))
+    {
+        do
+        {
+            if (twoPlaceCount < 20)
+                SendLine(handler, Acore::StringFormat("a.item={} places={}", result->Fetch()[0].Get<uint32>(), result->Fetch()[2].Get<std::string>()));
+            twoPlaceCount++;
+        } while (result->NextRow());
+    }
+    SendLine(handler, Acore::StringFormat("a.items_in_two_places={}", twoPlaceCount));
+
+    // The pending table and the markers
+    if (QueryResult result = CharacterDatabase.Query("SELECT COUNT(*) AS `n`, COUNT(DISTINCT `identity`) AS `identities` FROM `mod_rowow_identity_carried_pending`"))
+        SendLine(handler, Acore::StringFormat("pending.rows={} pending.identities={}", result->Fetch()[0].Get<uint64>(), result->Fetch()[1].Get<uint64>()));
+    sendCount("pending.no_item", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_carried_pending` `p` LEFT JOIN `item_instance` `ii` ON `ii`.`guid` = `p`.`item` WHERE `ii`.`guid` "
+        "IS NULL");
+    sendCount("pending.other_owner", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_carried_pending` `p` JOIN `item_instance` `ii` ON `ii`.`guid` = `p`.`item` JOIN "
+        "`mod_rowow_identity_carried_migration` `m` ON `m`.`identity` = `p`.`identity` WHERE `ii`.`owner_guid` <> `m`.`guid`");
+    sendCount("pending.no_marker", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_carried_pending` `p` LEFT JOIN `mod_rowow_identity_carried_migration` `m` ON `m`.`identity` = "
+        "`p`.`identity` WHERE `m`.`identity` IS NULL");
+    sendCount("marked.total", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_carried_migration`");
+    if (QueryResult result = CharacterDatabase.Query("SELECT `state_found`, `outcome`, COUNT(*) AS `n` FROM `mod_rowow_identity_carried_migration` GROUP BY `state_found`, `outcome` "
+        "ORDER BY `state_found`, `outcome`"))
+    {
+        do
+            SendLine(handler, Acore::StringFormat("marked.state_{}.outcome_{}={}", uint32(result->Fetch()[0].Get<uint8>()), uint32(result->Fetch()[1].Get<uint8>()),
+                result->Fetch()[2].Get<uint64>()));
+        while (result->NextRow());
+    }
+    if (context.Has("mw_character") == true)
+        sendCount("state2.active_inventory_nonzero", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity` `i` JOIN `mw_character` `mc` ON `mc`.`guid` = `i`.`guid` WHERE "
+            "`i`.`carried_set` = 2 AND `mc`.`active_inventory` <> 0 AND NOT EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`identity` = `i`.`guid`)");
+
+    // Every identity with no marker: what the cut would do now (the cut's own planner)
+    uint32 wouldCut = 0;
+    uint32 wouldSkip = 0;
+    std::map<uint8, uint32> wouldOutcomes;
+    if (QueryResult result = CharacterDatabase.Query("SELECT `i`.`guid`, `i`.`carried_set` FROM `mod_rowow_identity` `i` LEFT JOIN `mod_rowow_identity_carried_migration` `m` ON "
+        "`m`.`identity` = `i`.`guid` WHERE `m`.`identity` IS NULL ORDER BY `i`.`guid`"))
+    {
+        std::vector<std::pair<uint32, uint8>> identities;
+        do
+            identities.push_back({ result->Fetch()[0].Get<uint32>(), result->Fetch()[1].Get<uint8>() });
+        while (result->NextRow());
+        for (auto const& identityPair : identities)
+        {
+            ROWOWCarriedCutPlan plan = PlanCarriedSetCut(context, identityPair.first, identityPair.second);
+            if (plan.IsSkipped == true)
+            {
+                SendLine(handler, Acore::StringFormat("unmarked.skip={} character={} carried_set={} reason={}", plan.IdentityID, plan.CharacterGUID, uint32(plan.StateFound),
+                    plan.SkipReason));
+                wouldSkip++;
+                continue;
+            }
+            wouldCut++;
+            wouldOutcomes[plan.Outcome]++;
+        }
+    }
+    SendLine(handler, Acore::StringFormat("unmarked.would_cut={} (outcome_1={} outcome_2={} outcome_3={}) unmarked.would_skip={}", wouldCut, wouldOutcomes[1], wouldOutcomes[2],
+        wouldOutcomes[3], wouldSkip));
+    return true;
+}
