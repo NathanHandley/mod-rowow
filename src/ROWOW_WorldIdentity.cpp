@@ -642,10 +642,10 @@ void ROWOWMod::SendWorldIdentityToClient(Player* player, bool isForced)
 {
     // ROWOWIDENT: "<world the character is in: 0 Azeroth, 1 Norrath, 2 Midgard><tab><the identity shown in Azeroth, in Norrath and in Midgard, a digit
     // each: 0 Warcraft, 1 EverQuest, 2 Ragnarok><tab><nine lock letters, the three identities of Azeroth, then Norrath's, then Midgard's: 0 may be
-    // picked, C needs a Ragnarok Online character, E the character has no EverQuest identity, B not in a battleground or arena, F not in combat (P and
-    // W, Midgard Pathfinder's and Wayfarer's, are retired since 18.24c and never reused)><tab><always 0 since 18.24c (was Midgard Worldwalker's; kept
-    // so an older client reads the message as before)>".  Sent when asked for (.identity), each time the client's interface has loaded (ROWOW_IdentityServerScript), on every arrival and
-    // whenever it changes
+    // picked, C needs a Ragnarok Online character, E the character has no EverQuest identity, B not in a battleground or arena, F not in combat
+    // (P and W, Midgard Pathfinder's and Wayfarer's, are retired since 18.24c and never reused)><tab><always 0 since 18.24c (was Midgard
+    // Worldwalker's; kept so an older client reads the message as before)>".  Sent when asked for (.identity), each time the client's interface
+    // has loaded (ROWOW_IdentityServerScript), on every arrival and whenever it changes
     if (player == nullptr || player->GetSession() == nullptr)
         return;
     // With mod-cityofheroes four worlds (Primal Earth the fourth) and four identities (City of Heroes the fourth): sixteen lock letters, each world's

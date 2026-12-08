@@ -1488,7 +1488,7 @@ void ROWOWMod::GrantMidgardAchievements(Player* player)
     // - while the login loads (an arrival in the RO world at login checks here from inside the core's map add) the core completes it on the server
     //   but sends the client nothing (AchievementMgr::SendAchievementEarned), and the client was already sent the full achievement list, so it only
     //   saw the achievement after the next login (Follow-up 5: "Pathfinder only appeared after a relog").  The check after the loading has the
-    //   toast and the achievement window and every gate in step at once
+    //   toast and the achievement window in step at once
     if (baseLevel < ROWOW_ACHIEVEMENT_MIDGARD_PATHFINDER_BASE_LEVEL && hasWorldwalkerJob == false)
         return;
     if (player->IsGameMaster() == true || player->GetSession()->PlayerLoading() == true)

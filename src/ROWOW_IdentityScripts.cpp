@@ -1181,6 +1181,12 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
         }
         // (R4, research 15e W.4, D643: cast from the book, a button or a macro in every world, as from the Ragnarok page's Enter; combat is the spell's
         // attribute, refused by the core before this)
+        // Not on a boat or zeppelin: the way back is where the cast left from (OnPlayerBeforeTeleport), and a transport's spot is open sea or air
+        if (ROWOW->IsROMap(player->GetMapId()) == false && player->GetTransport() != nullptr)
+        {
+            ChatHandler(player->GetSession()).SendSysMessage("You can't travel to Ragnarok Online from a boat or zeppelin. Wait until you are ashore.");
+            return SPELL_FAILED_DONT_REPORT;
+        }
         ROWOWPosition destination;
         if (ROWOW->GetWorldTravelDestination(player, destination) == false)
             return SPELL_FAILED_NOT_HERE;
