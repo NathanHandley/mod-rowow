@@ -2189,7 +2189,11 @@ struct ROWOWIdentity : public DataMap::Base
     // IdentityID is its own and Slot stays the slot last picked (IsIdentitySlotInUse tells which slot's identity is the one in use)
     uint16 ClassID = 0;
     bool IsZenyShared = false; // Zeny holds the slots' shared zeny (one of them has had an identity), which a new identity keeps rather than start with its own
-    bool IsLoaded = false;
+    bool IsLoaded = false; // Set by GetIdentity BEFORE the slots and rows load (a re-entrant GetIdentity returns this object): not "its values are read"
+    // MW-DEV chunk R1 batch 2 (Lane Core's TODO row from R1-REVIEW N4, T277): its own rows are read (LoadIdentityRows finished; or it is a new identity
+    // after .ro identity reset, with no rows).  Until then Exists, the job, the levels, the memo and ClassID mean nothing: GetFirstClassFor,
+    // CanSeatROClassOnMap, IsInUseIdentityOpenForClass and LinkClassIdentity test it (the login's repair runs before it, SelectActiveClassIdentityAtLoad)
+    bool AreRowsLoaded = false;
     bool Exists = false; // Made on the first entry into the RO world
     uint16 JobID = ROWOW_JOB_NOVICE;
     uint32 BaseLevel = 1;

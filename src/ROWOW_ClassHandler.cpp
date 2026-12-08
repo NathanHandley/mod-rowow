@@ -404,19 +404,22 @@ namespace
         // else the first listed offered class whose line holds that identity's job (a Novice: every line's first step, so the first listed class).  Memory only:
         // the core also asks it from packet handlers (GetLevelForMap), so an identity not loaded yet answers none.  The player's own thread, or the world
         // thread while the maps are idle.  MW-DEV chunk R1: a Baby's job is read as its adult job (research 32 D1505), and the first class the seat gate
-        // takes comes first (the identity in use eligible for it: its memo, the roles and alignment; R1-DESIGN-CHECK S4); with none, the first line as before
+        // takes comes first (the identity in use eligible for it: its memo, the roles and alignment; R1-DESIGN-CHECK S4); R1 batch 2: with none, none
         MWClassId GetFirstClassFor(Player const* player) const override
         {
             if (ROWOW->IsEnabled == false || player == nullptr)
                 return MWClassId();
+            // R1 batch 2 (Lane Core's TODO rows from R1-REVIEW N3, N4): none until the identity's rows are loaded (AreRowsLoaded, not IsLoaded: GetIdentity
+            // sets that first, T277) and the links read; none when no class is eligible (the core's step (c) goes on to the records and the list then),
+            // never a line linked to another identity or closed, which the seat gate would only refuse
             ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-            if (identity == nullptr || identity->IsLoaded == false)
+            if (identity == nullptr || identity->AreRowsLoaded == false)
                 return MWClassId();
             if (identity->ClassID != 0)
                 return MWClassId(MW_WORLD_MIDGARD, identity->ClassID);
             ROWOWClassLinks const* links = player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey);
-            uint16 bestClassID = 0;
-            uint64 bestOrder = 0;
+            if (links == nullptr || links->IsLoaded == false)
+                return MWClassId();
             uint16 bestEligibleClassID = 0;
             uint64 bestEligibleOrder = 0;
             for (uint16 classID : GetClassIDsOfJob(identity->JobID))
@@ -425,21 +428,14 @@ namespace
                 if (sMWClassMgr->GetClassInfo(cls) == nullptr || sMWClassMgr->IsClassOffered(cls) == false)
                     continue;
                 uint64 const order = GetROClassListOrder(classID);
-                if (bestClassID == 0 || order < bestOrder)
-                {
-                    bestClassID = classID;
-                    bestOrder = order;
-                }
-                if (links != nullptr && links->IsLoaded == true && links->LinksByClassID.count(classID) == 0 &&
-                    ROWOW->IsInUseIdentityOpenForClass(player, *identity, *links, classID) == true && (bestEligibleClassID == 0 || order < bestEligibleOrder))
+                if (links->LinksByClassID.count(classID) == 0 && ROWOW->IsInUseIdentityOpenForClass(player, *identity, *links, classID) == true &&
+                    (bestEligibleClassID == 0 || order < bestEligibleOrder))
                 {
                     bestEligibleClassID = classID;
                     bestEligibleOrder = order;
                 }
             }
-            if (bestEligibleClassID != 0)
-                return MWClassId(MW_WORLD_MIDGARD, bestEligibleClassID);
-            return bestClassID != 0 ? MWClassId(MW_WORLD_MIDGARD, bestClassID) : MWClassId();
+            return bestEligibleClassID != 0 ? MWClassId(MW_WORLD_MIDGARD, bestEligibleClassID) : MWClassId();
         }
 
         // However it ended, the identity in use is looked at again (a class that left: back to the save slot's identity)
@@ -632,18 +628,29 @@ void ROWOWMod::SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& id
 {
     // GetIdentity's, between the save slots' load and the identity's: with a Ragnarok class active, its identity is the one loaded, so a login on a Ragnarok
     // map enters the form as the class's.  An active class with no link (a crash between the switch's commit and its handler's) is linked here, during the
-    // login only (the world thread, the player in no map): never from a lazy load on another thread
+    // login only (the world thread, the player in no map): never from a lazy load on another thread.  MW-DEV chunk R1 batch 2 (Lane Core's go-live
+    // TODO row): EVERY seated Ragnarok class with no link is linked, the Primary first, then the Secondary (before, only the one GetActiveROClassID
+    // names, so a second one stayed unlinked).  Each LinkClassIdentity sees the links the one before committed (memory after its commit; the identity in
+    // use is its candidate only while it is linked to no class; mod_rowow_class_identity's UNIQUE(identity) too), so no identity is linked twice.  The
+    // identity in use is chosen after both, from GetActiveROClassID's class (the Primary's when it is a Ragnarok class), as before
     if (IsEnabled == false)
         return;
     uint16 classID = GetActiveROClassID(player);
     if (classID == 0)
         return;
     ROWOWClassLinks* links = GetClassLinks(player);
+    if (player->GetSession() != nullptr && player->GetSession()->PlayerLoading() == true && player->IsProfileSwapReloading() == false)
+    {
+        MWActiveClass const& primary = player->GetPrimaryClass();
+        MWActiveClass const& secondary = player->GetSecondaryClass();
+        if (primary.IsSet() && primary.cls.world == MW_WORLD_MIDGARD && links->LinksByClassID.count(primary.cls.id) == 0)
+            LinkClassIdentity(player, identity, primary.cls.id, "the login's repair: the Primary, active with no identity", false); // MW-DEV R1: before its rows load
+        if (secondary.IsSet() && secondary.cls.world == MW_WORLD_MIDGARD && links->LinksByClassID.count(secondary.cls.id) == 0)
+            LinkClassIdentity(player, identity, secondary.cls.id, "the login's repair: the Secondary, active with no identity", false);
+    }
     ObjectGuid::LowType identityID = 0;
     if (auto linkIter = links->LinksByClassID.find(classID); linkIter != links->LinksByClassID.end())
         identityID = linkIter->second.IdentityID;
-    else if (player->GetSession() != nullptr && player->GetSession()->PlayerLoading() == true && player->IsProfileSwapReloading() == false)
-        identityID = LinkClassIdentity(player, identity, classID, "the login's repair: active with no identity", false); // MW-DEV R1: before its rows load
     if (identityID == 0 || identityID == identity.IdentityID)
         return;
     identity.IdentityID = identityID;
@@ -683,11 +690,13 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     ROWOWIdentityFacts inUseFacts;
     inUseFacts.JobID = ROWOW_JOB_NOVICE;
     bool inUseOpen = false;
-    if (isInUseRowsLoaded == true)
+    // R1 batch 2 (N4): the identity in use from memory only when its rows are loaded (AreRowsLoaded); the login's repair (before they are) reads them
+    bool const isInUseReadFromRows = isInUseRowsLoaded == false || identity.AreRowsLoaded == false;
+    if (isInUseReadFromRows == false)
         inUseOpen = IsInUseIdentityOpenForClass(player, identity, *links, classID, nullptr, &inUseFacts);
     else
         FlushCharacterWrites(guid); // The login's repair (the world thread): once, for the identity in use's rows and PickAdoptedClassIdentity's
-    if (isInUseRowsLoaded == false && identity.IdentityID != 0 && GetIdentityClassID(player, identity.IdentityID) == 0)
+    if (isInUseReadFromRows == true && identity.IdentityID != 0 && GetIdentityClassID(player, identity.IdentityID) == 0)
     {
         std::map<ObjectGuid::LowType, ROWOWIdentityFacts> factsByID = ReadIdentityFacts({ identity.IdentityID });
         if (auto factsIter = factsByID.find(identity.IdentityID); factsIter != factsByID.end())
@@ -943,9 +952,18 @@ bool ROWOWMod::IsInUseIdentityOpenForClass(Player const* player, ROWOWIdentity c
 {
     // MW-DEV chunk 10.12's fix batch (review M1), re-made by R1: the identity in use as it is in memory (a made one's job, levels and memo; one not made
     // yet, a first-timer's save slot: a Novice with no memo, on any line), eligible for the class (IsIdentityEligibleForClass).  Not for the login's
-    // repair, before its rows are loaded (LinkClassIdentity reads them there).  Memory only
+    // repair, before its rows are loaded (LinkClassIdentity reads them there).  Memory only.  R1 batch 2 (N4): before its rows are loaded
+    // (AreRowsLoaded false: Exists means nothing yet, T277) it is eligible for nothing
     ROWOWIdentityFacts facts;
     facts.JobID = ROWOW_JOB_NOVICE;
+    if (identity.AreRowsLoaded == false)
+    {
+        if (made != nullptr)
+            *made = false;
+        if (factsOut != nullptr)
+            *factsOut = facts;
+        return false;
+    }
     if (identity.Exists == true)
     {
         facts.IsMade = true;
@@ -975,7 +993,8 @@ bool ROWOWMod::CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 s
         return true;
     ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
     ROWOWClassLinks const* links = player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey);
-    if (identity == nullptr || identity->IsLoaded == false || links == nullptr || links->IsLoaded == false)
+    // (R1 batch 2, N4: the identity's rows loaded, AreRowsLoaded, not only IsLoaded, which GetIdentity sets first: T277)
+    if (identity == nullptr || identity->AreRowsLoaded == false || links == nullptr || links->IsLoaded == false)
         return true;
     std::string const className = GetROClassName(classID);
     if (auto linkIter = links->LinksByClassID.find(classID); linkIter != links->LinksByClassID.end())

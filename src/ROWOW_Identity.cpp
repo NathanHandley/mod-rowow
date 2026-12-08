@@ -1954,6 +1954,7 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
         // A new identity shares its account's variables: a # variable set before its first save must not rewrite them from an empty set
         LoadIdentityScriptVariables(player, *identity);
         ActivateIdentityEquipment(player, *identity); // None worn: a slot's before it is put away
+        identity->AreRowsLoaded = true; // MW-DEV chunk R1 batch 2 (N4): read, none there (not made yet)
         return;
     }
     Field* fields = result->Fetch();
@@ -2045,6 +2046,7 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
     // may be in (ROWOW_WorldEquipment.cpp)
     ActivateIdentityEquipment(player, *identity);
     PCCalcSkillTree(*identity);
+    identity->AreRowsLoaded = true; // MW-DEV chunk R1 batch 2 (N4): its values are in memory now
 }
 
 void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans)

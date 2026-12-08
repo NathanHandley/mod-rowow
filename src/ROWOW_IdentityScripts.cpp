@@ -3756,6 +3756,7 @@ public:
         player->CustomData.Erase("ROWOWIdentity");
         ROWOWIdentity* identity = player->CustomData.GetDefault<ROWOWIdentity>("ROWOWIdentity");
         identity->IsLoaded = true;
+        identity->AreRowsLoaded = true; // MW-DEV chunk R1 batch 2 (N4): a new identity, its rows deleted: nothing to read (it starts as a new one does)
         identity->CharacterGUID = player->GetGUID().GetCounter();
         identity->Slots = slots;
         identity->Slot = slot;
