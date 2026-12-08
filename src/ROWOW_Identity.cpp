@@ -1635,7 +1635,7 @@ void ROWOWMod::SaveIdentityCharacterColumns(ROWOWIdentity& identity, char const*
     // SaveSharedHair's) write of the character's row.  An existing row gets only the columns of updateClause ("`col` = VALUES(`col`), ...").  A character
     // with no row yet (since R2 an option may be set with the only made identity in no save slot, never saved by this character: a converter import) gets
     // one with what it shares now, as SaveIdentity's upsert writes it, the slot left to its default (1): the zeny (none shared yet: the zeny a first
-    // identity starts with, SwapIdentityInUse's rule, so the row never shares 0), the head only once shared, the job sprite and the options.  Written at
+    // identity starts with, SwapIdentityInUse's rule: 0 only when StartZeny is 0, as in today's data), the head only once shared, the job sprite and the options.  Written at
     // once, on its own, as the UPDATEs before it were
     if (identity.IsZenyShared == false)
     {

@@ -875,7 +875,7 @@ uint32 ROWOWMod::GetLoginRefusingCarriedIdentity(ObjectGuid::LowType guid, uint8
     // yet.  In state 2 the stock places held its Ragnarok set and its put away rows the character's own bags, which nothing reads any more (the swap is
     // gone): the character would play without its own bags, and its saves would make the next cut's state 2 wrong.  An unknown carried_set is refused
     // too, marked or not (fail closed, plan 5.3 as written).  States 0 and 1 log in (their old rows wait, unread, for the next cut).  Every identity of
-    // the character, as the planner lists them (GetCharacterIdentityIDs: its guid, save slots, class links, placement rows, markers), in ONE query (fix
+    // the character, as the planner lists them (ReadCutCharacterIdentityIDs: its guid, save slots, class links, placement rows, markers), in ONE query (fix
     // batch S2: no information_schema read per login; the slot, link and placement tables are the module's own, read unguarded elsewhere, and the
     // marker table is asked only when AreCarriedSetCutTablesReady, which is cached).  A database without the cut's tables: none is marked
     carriedSet = ROWOW_CARRIED_SET_NONE;
