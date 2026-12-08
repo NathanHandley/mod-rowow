@@ -188,8 +188,10 @@ ObjectGuid::LowType ROWOWMod::GetIdentityCharacterGUID(ObjectGuid::LowType ident
     }
     // MW-DEV stage 10 chunk 10.3: or a Ragnarok class's identity in no save slot (mod_rowow_class_identity); MW-DEV chunk R1: or one named only by its
     // placement row (a GM unlinked it: mod_rowow_identity_placement, the identity -> character index)
-    QueryResult result = CharacterDatabase.Query("SELECT `guid` FROM `mod_rowow_identity_slot` WHERE `identity` = {} UNION SELECT `guid` FROM `mod_rowow_class_identity` WHERE `identity` = {} "
-        "UNION SELECT `guid` FROM `mod_rowow_identity_placement` WHERE `identity` = {}", identityID, identityID, identityID);
+    // (MW-DEV chunk R2's fix batch, R2-REVIEW N4: the slot row first, then the link, then the placement row, by an explicit order)
+    QueryResult result = CharacterDatabase.Query("SELECT `guid`, 0 AS `record_order` FROM `mod_rowow_identity_slot` WHERE `identity` = {} UNION SELECT `guid`, 1 FROM "
+        "`mod_rowow_class_identity` WHERE `identity` = {} UNION SELECT `guid`, 2 FROM `mod_rowow_identity_placement` WHERE `identity` = {} ORDER BY `record_order` LIMIT 1",
+        identityID, identityID, identityID);
     if (!result)
         return 0;
     ObjectGuid::LowType characterGUID = result->Fetch()[0].Get<uint32>();

@@ -880,13 +880,13 @@ void ROWOWMod::SaveSharedHair(Player* player)
     // The head changed (.ro hair, a stylist's setlook): the character's row, which every identity reads its head from, and the identities' own copies
     // (MW-DEV chunk R2, D534: every made identity's, in a save slot or not, and the identity in use's).  Written now, not with the identity's save: the
     // one in use may have no identity to save.  With no made identity there's no row yet (the first identity's save makes it, with this head unless its
-    // creation picks another), and style 0 (rAthena's allows it) can't be told from no head, so it stays the identity's own
+    // creation picks another; MW-DEV R2's fix batch: or this write, SaveIdentityCharacterColumns), and style 0 (rAthena's allows it) can't be told from no head, so it stays the identity's own
     ROWOWIdentity* identity = GetIdentity(player);
     if (HasAnyIdentity(player, *identity) == false || identity->HairStyle == 0)
         return;
     identity->IsHairShared = true;
-    CharacterDatabase.Execute("UPDATE `mod_rowow_identity_character` SET `hair_style` = {}, `hair_color` = {} WHERE `guid` = {}", identity->HairStyle, identity->HairColor,
-        identity->CharacterGUID);
+    // MW-DEV chunk R2's fix batch (R2-REVIEW S1): an upsert, so a character whose only made identity is in no save slot and has no row yet keeps its head
+    SaveIdentityCharacterColumns(*identity, "`hair_style` = VALUES(`hair_style`), `hair_color` = VALUES(`hair_color`)");
     std::string identityIDs = identity->IdentityID != 0 ? fmt::format("{}", identity->IdentityID) : std::string();
     for (auto const& summaryPair : GetIdentitySummaries(player)->ByID)
         if (summaryPair.first != identity->IdentityID)

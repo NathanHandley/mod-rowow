@@ -2776,6 +2776,9 @@ public:
     // writes the identity's own line (upserted when made, erased when not), by its ID, at a put away
     ROWOWIdentitySummaries* GetIdentitySummaries(Player* player);
     void UpdateIdentitySummary(Player* player, ROWOWIdentity const& identity);
+    // MW-DEV chunk R2's fix batch (R2-REVIEW S1, 15e 5.1): the option writers' and SaveSharedHair's upsert of mod_rowow_identity_character (never the slot):
+    // updateClause on an existing row, a whole row (what the character shares now) when it has none
+    void SaveIdentityCharacterColumns(ROWOWIdentity& identity, char const* updateClause);
 
     // The save slots (see ROWOWIdentitySlot).  Picked and renamed from the Ragnarok page's drop-down (.ro slot, .ro slotname), the slot list sent with
     // the page under the ROWOWSLOTS prefix (see SendIdentitySlotsToClient).  MW-DEV chunk R2 split the slots' load in three (GetIdentity, in this order):

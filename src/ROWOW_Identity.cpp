@@ -1626,7 +1626,8 @@ void ROWOWMod::LoadIdentitySlotPicks(Player* player, ROWOWIdentity& identity)
 void ROWOWMod::LoadIdentitySummaries(Player* player, ROWOWIdentity& identity)
 {
     // MW-DEV chunk R2 (R2-PLAN A1, C2, C3): every made identity's summary, in a save slot or not: the IDs of GetCharacterIdentityIDs without the cut
-    // markers (W3a 415fbd3: a marker may name another character's identity, which must never count here), and the identity picked (one of them).  Its
+    // markers (W3a 415fbd3: a marker may name another character's identity, which must never count here); the identity picked is always one of them (its
+    // slot row's, or the GUID: R2-REVIEW N6).  Its
     // job, levels, base exp and the Valkyrie's memo (ADVJOB, kept in lowercase by SetIdentityVariable) in one read, as the slot list's lines were (R1's
     // fix batch, R1-REVIEW S2: PickAdoptedClassIdentity reads them on the map thread).  Written straight into the object (GetDefault: GetIdentitySummaries
     // would enter GetIdentity again); IsLoaded is set here only, and nothing clears it (the profile-swap reload keeps the Player: R2-DESIGN-CHECK S1)
@@ -1635,8 +1636,6 @@ void ROWOWMod::LoadIdentitySummaries(Player* player, ROWOWIdentity& identity)
     summaries->ByID.clear();
     summaries->IsLoaded = true;
     std::vector<ObjectGuid::LowType> identityIDs = GetCharacterIdentityIDs(guid, false);
-    if (identity.IdentityID != 0 && std::find(identityIDs.begin(), identityIDs.end(), identity.IdentityID) == identityIDs.end())
-        identityIDs.push_back(identity.IdentityID);
     std::string idList;
     for (ObjectGuid::LowType identityID : identityIDs)
         idList += fmt::format("{}{}", idList.empty() == true ? "" : ",", identityID);
@@ -1762,6 +1761,26 @@ void ROWOWMod::UpdateIdentitySummary(Player* player, ROWOWIdentity const& identi
     summary.Facts.JobLevel = identity.JobLevel;
     summary.Facts.AdvJobID = uint32(std::clamp<int64>(GetIdentityVariable(identity, "ADVJOB"), 0, int64(0xFFFFFFFF)));
     summary.HasRiding = PCCheckSkill(identity, ROWOW_SKILL_KN_RIDING) > 0;
+}
+
+void ROWOWMod::SaveIdentityCharacterColumns(ROWOWIdentity& identity, char const* updateClause)
+{
+    // MW-DEV chunk R2's fix batch (R2-REVIEW S1; research 15e 5.1 "SaveIdentity, option writers: upsert without slot"): an option writer's (and
+    // SaveSharedHair's) write of the character's row.  An existing row gets only the columns of updateClause ("`col` = VALUES(`col`), ...").  A character
+    // with no row yet (since R2 an option may be set with the only made identity in no save slot, never saved by this character: a converter import) gets
+    // one with what it shares now, as SaveIdentity's upsert writes it, the slot left to its default (1): the zeny (none shared yet: the zeny a first
+    // identity starts with, SwapIdentityInUse's rule, so the row never shares 0), the head only once shared, the job sprite and the options.  Written at
+    // once, on its own, as the UPDATEs before it were
+    if (identity.IsZenyShared == false)
+    {
+        identity.Zeny = StartZeny;
+        identity.IsZenyShared = true;
+    }
+    CharacterDatabase.Execute("INSERT INTO `mod_rowow_identity_character` (`guid`, `zeny`, `hair_style`, `hair_color`, `sprite_job`, `peco_mount_look`, `autoloot`, `hp_regen_type`, "
+        "`sp_regen_rule`, `hidden_looks`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON DUPLICATE KEY UPDATE {}", identity.CharacterGUID, identity.Zeny,
+        identity.IsHairShared == true ? identity.HairStyle : 0, identity.IsHairShared == true ? identity.HairColor : 0, identity.SpriteJobID,
+        identity.IsPecoMountLookEnabled == true ? 1 : 0, identity.IsAutolootEnabled == true ? 1 : 0, identity.IsWarcraftHPRegen == true ? 0 : 1,
+        identity.IsFiveSecondRuleSPRegen == true ? 1 : 0, identity.HiddenLookMask, updateClause);
 }
 
 void ROWOWMod::LoadIdentityLook(Player* player, ROWOWIdentity& identity)
@@ -1890,8 +1909,8 @@ bool ROWOWMod::SetSpriteJob(Player* player, int32 jobID)
     if (spriteJobID != identity->SpriteJobID)
     {
         identity->SpriteJobID = spriteJobID;
-        // Its row is there once a slot has had an identity (every save writes it too)
-        CharacterDatabase.Execute("UPDATE `mod_rowow_identity_character` SET `sprite_job` = {} WHERE `guid` = {}", spriteJobID, identity->CharacterGUID);
+        // Its row is there once an identity has been saved (every save writes it too); MW-DEV chunk R2's fix batch: else made now (SaveIdentityCharacterColumns)
+        SaveIdentityCharacterColumns(*identity, "`sprite_job` = VALUES(`sprite_job`)"); // MW-DEV R2 fix batch (R2-REVIEW S1): an upsert
         if (player->IsInWorld() == true)
             RefreshROFormLook(player); // In the form, or out of it showing the Ragnarok identity (RefreshWorldIdentityLook)
         if (identity->IsInForm == false && identity->IsPageShown == true)
@@ -1912,8 +1931,8 @@ bool ROWOWMod::SetPecoMountLook(Player* player, bool isEnabled)
     if (isEnabled != identity->IsPecoMountLookEnabled)
     {
         identity->IsPecoMountLookEnabled = isEnabled;
-        // Its row is there once a slot has had an identity (every save writes it too)
-        CharacterDatabase.Execute("UPDATE `mod_rowow_identity_character` SET `peco_mount_look` = {} WHERE `guid` = {}", isEnabled == true ? 1 : 0, identity->CharacterGUID);
+        // Its row is there once an identity has been saved (every save writes it too); MW-DEV chunk R2's fix batch: else made now (SaveIdentityCharacterColumns)
+        SaveIdentityCharacterColumns(*identity, "`peco_mount_look` = VALUES(`peco_mount_look`)"); // MW-DEV R2 fix batch (R2-REVIEW S1): an upsert
         if (player->IsInWorld() == true)
             RefreshWorldIdentityLook(player); // On a mount now: the Peco or the mount at once
     }
@@ -1931,8 +1950,8 @@ bool ROWOWMod::SetAutoloot(Player* player, bool isEnabled)
     if (isEnabled != identity->IsAutolootEnabled)
     {
         identity->IsAutolootEnabled = isEnabled;
-        // Its row is there once a slot has had an identity (every save writes it too)
-        CharacterDatabase.Execute("UPDATE `mod_rowow_identity_character` SET `autoloot` = {} WHERE `guid` = {}", isEnabled == true ? 1 : 0, identity->CharacterGUID);
+        // Its row is there once an identity has been saved (every save writes it too); MW-DEV chunk R2's fix batch: else made now (SaveIdentityCharacterColumns)
+        SaveIdentityCharacterColumns(*identity, "`autoloot` = VALUES(`autoloot`)"); // MW-DEV R2 fix batch (R2-REVIEW S1): an upsert
     }
     SendSpriteJobsToClient(player);
     return true;
@@ -1960,8 +1979,7 @@ bool ROWOWMod::SetRegenOptions(Player* player, Optional<bool> isWarcraftHPRegen,
     }
     // Its row is there once a slot has had an identity (every save writes it too)
     if (isChanged == true)
-        CharacterDatabase.Execute("UPDATE `mod_rowow_identity_character` SET `hp_regen_type` = {}, `sp_regen_rule` = {} WHERE `guid` = {}",
-            identity->IsWarcraftHPRegen == true ? 0 : 1, identity->IsFiveSecondRuleSPRegen == true ? 1 : 0, identity->CharacterGUID);
+        SaveIdentityCharacterColumns(*identity, "`hp_regen_type` = VALUES(`hp_regen_type`), `sp_regen_rule` = VALUES(`sp_regen_rule`)"); // MW-DEV R2 fix batch (S1)
     SendSpriteJobsToClient(player);
     return true;
 }
@@ -1977,8 +1995,8 @@ bool ROWOWMod::SetHiddenLooks(Player* player, uint8 hiddenLookMask)
     if (hiddenLookMask != identity->HiddenLookMask)
     {
         identity->HiddenLookMask = hiddenLookMask;
-        // Its row is there once a slot has had an identity (every save writes it too)
-        CharacterDatabase.Execute("UPDATE `mod_rowow_identity_character` SET `hidden_looks` = {} WHERE `guid` = {}", hiddenLookMask, identity->CharacterGUID);
+        // Its row is there once an identity has been saved (every save writes it too); MW-DEV chunk R2's fix batch: else made now (SaveIdentityCharacterColumns)
+        SaveIdentityCharacterColumns(*identity, "`hidden_looks` = VALUES(`hidden_looks`)"); // MW-DEV R2 fix batch (R2-REVIEW S1): an upsert
         RefreshIllusionDisplay(player);
     }
     SendHiddenLooksToClient(player);
@@ -2043,7 +2061,7 @@ void ROWOWMod::SendSpriteJobsToClient(Player* player)
 
 void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
 {
-    // The identity of the slot picked, keyed by its ID.  Its zeny is the slots' shared zeny (LoadIdentitySlots), not its row's
+    // The identity of the slot picked, keyed by its ID.  Its zeny is the slots' shared zeny (LoadIdentityCharacter, LoadIdentitySummaries), not its row's
     ROWOWIdentity* identity = &slotIdentity;
     uint32 guid = identity->IdentityID;
     // MW-DEV stage 10 chunk 10.3: the Ragnarok class it is linked to, and its record compared with it by the player's own next update (the drift guard:

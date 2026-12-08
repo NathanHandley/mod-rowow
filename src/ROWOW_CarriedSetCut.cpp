@@ -228,11 +228,13 @@ namespace
             if (QueryResult result = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {} AND `slot` = {}", guid, slot))
                 if (uint32 identityID = result->Fetch()[0].Get<uint32>())
                     return identityID;
-        return guid; // Slot 1's, or a picked slot with no ID (LoadIdentitySlots: slot 1 then)
+        return guid; // Slot 1's, or a picked slot with no ID (LoadIdentitySlotPicks: slot 1 then)
     }
 
-    // Every identity ID of the character: its guid (the first slot's), its save slots', class links', placement rows' and markers'
-    std::vector<uint32> GetCharacterIdentityIDs(ROWOWCarriedCutContext const& context, uint32 guid)
+    // Every identity ID of the character: its guid (the first slot's), its save slots', class links', placement rows' and markers'.  Table-guarded (the
+    // start-up cut may run before a table exists).  MW-DEV chunk R2's fix batch (R2-REVIEW M1): renamed from GetCharacterIdentityIDs, which the member
+    // ROWOWMod::GetCharacterIdentityIDs(guid, withCutMarkers) hid inside ROWOWMod members (HandleCarriedListCommand)
+    std::vector<uint32> ReadCutCharacterIdentityIDs(ROWOWCarriedCutContext const& context, uint32 guid)
     {
         std::vector<uint32> identityIDs = { guid };
         for (char const* table : { "mod_rowow_identity_slot", "mod_rowow_class_identity", "mod_rowow_identity_placement", MIGRATION_TABLE })
@@ -350,7 +352,7 @@ namespace
             plan.Skip(Acore::StringFormat("saved in the form with mw_character.active_inventory {} (take it out of Midgard on the old binary first)", activeInventory));
             return plan;
         }
-        std::vector<uint32> const identityIDs = GetCharacterIdentityIDs(context, guid);
+        std::vector<uint32> const identityIDs = ReadCutCharacterIdentityIDs(context, guid);
         uint64 const stateTwoCount = QueryCount(Acore::StringFormat("SELECT COUNT(*) AS `n` FROM `mod_rowow_identity` `i` WHERE `i`.`carried_set` = 2 AND `i`.`guid` IN ({}) AND "
             "NOT EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`identity` = `i`.`guid`)", JoinIDs(identityIDs)));
         if (stateTwoCount > 1)
@@ -922,7 +924,7 @@ bool ROWOWMod::HandleCarriedListCommand(ChatHandler* handler, std::string const&
     SendLine(handler, Acore::StringFormat("character={} name={} in_use={} active_inventory={} switch={} markers={}", guid, name, FindIdentityInUse(context, guid),
         activeInventory, ConfigIsCarriedSetCutEnabled == true ? 1 : 0, HasCarriedSetCutMarkers() == true ? 1 : 0));
     std::vector<std::pair<uint32, uint8>> unmarkedIdentities;
-    for (uint32 identityID : GetCharacterIdentityIDs(context, guid))
+    for (uint32 identityID : ReadCutCharacterIdentityIDs(context, guid))
     {
         bool hasRow = false;
         uint8 carriedSet = 0;
