@@ -876,6 +876,54 @@ uint32 ROWOWMod::GetLoginRefusingCarriedIdentity(ObjectGuid::LowType guid, uint8
     return 0;
 }
 
+void ROWOWMod::AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCut, CharacterDatabaseTransaction trans) const
+{
+    // MW-DEV chunk W3b (review M1).  A cut identity's set is its pending rows; adoption leaves an invalid one there for good (an item in another place
+    // since: an EverQuest class's first import, a mail), so a reset must not take that item from where it is.  An unmarked identity's set is its put
+    // away rows (W3a's uncut branch), which may name an item in a bag too (the cut's Q5 and Q8): the same test.  An item is deleted only when it is
+    // the character's and no other place holds it: GetPlaceCountSql over every place table but the set's own (pending; or, for put away rows, this
+    // identity's own rows, other unmarked identities' still counting).  The pre-rewrite EverQuest profile table counts as a place here (the plan's
+    // test taken as written): an item it names is kept and logged, never destroyed.  The kept ones lose their set row (logged by item guid, for a GM)
+    ROWOWCarriedCutContext const context = ReadCarriedCutContext();
+    char const* const setTable = isCut == true ? PENDING_TABLE : STOWED_TABLE;
+    if (context.Has(setTable) == false)
+        return;
+    char const* const setItemColumn = isCut == true ? "item" : "item_guid";
+    char const* const setIdentityColumn = isCut == true ? "identity" : "guid";
+    auto placeCountSql = [&context, isCut, identityID](std::string const& itemExpression)
+    {
+        if (isCut == true)
+            return context.GetPlaceCountSql(itemExpression, { PENDING_TABLE });
+        // The put away table without this identity's own rows: another unmarked identity's row naming the item is another place
+        std::string const otherStowedSql = Acore::StringFormat(" + (SELECT COUNT(*) FROM `mod_rowow_identity_stowed_item` `ps` WHERE `ps`.`item_guid` = {} AND "
+            "`ps`.`guid` <> {}{})", itemExpression, identityID, context.Has(MIGRATION_TABLE) == true ? " AND NOT EXISTS (SELECT 1 FROM "
+            "`mod_rowow_identity_carried_migration` `psm` WHERE `psm`.`identity` = `ps`.`guid`)" : "");
+        return "(" + context.GetPlaceCountSql(itemExpression, { STOWED_TABLE }) + otherStowedSql + ")";
+    };
+    if (QueryResult result = CharacterDatabase.Query("SELECT `s`.`{}`, IF(`i`.`guid` IS NULL, 0, 1) AS `has_item`, IFNULL(`i`.`owner_guid`, 0) AS `owner`, {} AS "
+        "`other_places` FROM `{}` `s` LEFT JOIN `item_instance` `i` ON `i`.`guid` = `s`.`{}` WHERE `s`.`{}` = {} ORDER BY `s`.`{}`", setItemColumn, placeCountSql(Acore::StringFormat("`s`.`{}`", setItemColumn)), setTable,
+        setItemColumn, setIdentityColumn, identityID, setItemColumn))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            uint32 const itemID = fields[0].Get<uint32>();
+            bool const hasNoItemRow = fields[1].Get<uint64>() == 0;
+            uint32 const ownerGUID = uint32(fields[2].Get<uint64>()); // Read as W3a's cut reads them (IF, IFNULL: BIGINT)
+            uint64 const placeCount = fields[3].Get<uint64>();
+            if (hasNoItemRow == true)
+                LOG_INFO("module.ROWOW", "Carried-set purge of identity {} (character {}): its {} row of item {} names no item: the row goes", identityID, characterGUID,
+                    setTable, itemID);
+            else if (ownerGUID != characterGUID || placeCount != 0)
+                LOG_INFO("module.ROWOW", "Carried-set purge of identity {} (character {}): item {} is kept ({}): only its {} row goes", identityID, characterGUID, itemID,
+                    ownerGUID != characterGUID ? Acore::StringFormat("character {}'s", ownerGUID) : Acore::StringFormat("in {} other place(s)", placeCount), setTable);
+        } while (result->NextRow());
+    }
+    trans->Append("DELETE `instance` FROM `item_instance` `instance` JOIN `{}` `setrow` ON `setrow`.`{}` = `instance`.`guid` WHERE `setrow`.`{}` = {} AND "
+        "`instance`.`owner_guid` = {} AND ({}) = 0", setTable, setItemColumn, setIdentityColumn, identityID, characterGUID, placeCountSql("`instance`.`guid`"));
+    trans->Append("DELETE FROM `{}` WHERE `{}` = {}", setTable, setIdentityColumn, identityID);
+}
+
 bool ROWOWMod::HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText)
 {
     // .ro carried list <character name | #guid>: read only, one key=value line per fact (the proof diffs them).  Online or not: an online character's

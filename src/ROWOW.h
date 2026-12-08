@@ -2829,6 +2829,10 @@ public:
     // its put away rows, which nothing reads any more) or unknown, from the database: its ID (and carried_set), else 0.  The login refuses such a
     // character (OnPlayerLogin's first step).  The world thread (a login)
     uint32 GetLoginRefusingCarriedIdentity(ObjectGuid::LowType guid, uint8& carriedSet) const;
+    // MW-DEV chunk W3b (review M1): DeleteIdentityRows' purge of the identity's set (a reset, a character delete): a cut identity's pending rows, an
+    // unmarked one's put away rows (W3a's two branches), each item deleted only when it is the character's and in no other place, the rest logged and
+    // kept; then the rows.  Into the caller's transaction (the reads that log run now, the deletes test again at the commit)
+    void AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCut, CharacterDatabaseTransaction trans) const;
     bool HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText); // .ro carried list <character name or guid> (read only)
     bool HandleCarriedCheckCommand(ChatHandler* handler); // .ro carried check: research 19 3.4's counts and the cut's invariants (read only)
 private:

@@ -2063,22 +2063,16 @@ void ROWOWMod::DeleteIdentityRows(ObjectGuid::LowType guid, ObjectGuid::LowType 
     // the character's.  A reset (the ID is used again) keeps the record rows and the marker, so the new identity is cut too and never swaps; a deleted
     // character's go with it, so a later identity given the ID never meets them.  Markers are written at a start and (W3b, plan 5.2) with a new
     // identity's saves, and deleted only here.  A new identity's marker may still be queued at this append (the query then says not cut): such an
-    // identity has no put away or pending rows yet, so either branch deletes nothing of a set
-    if (IsIdentityCarriedSetCut(guid) == true)
+    // identity has no put away or pending rows yet, so either branch deletes nothing of a set.
+    // MW-DEV chunk W3b (review M1): either branch deletes an item only when it is the character's AND in no other place (an item the set's row names
+    // that lives somewhere else since, a mail, an EverQuest class inventory, a bag, keeps its item_instance row; its row here goes, logged):
+    // AppendCarriedSetItemsPurge
+    bool const isCut = IsIdentityCarriedSetCut(guid);
+    AppendCarriedSetItemsPurge(guid, characterGUID, isCut, trans);
+    if (isCut == true && isCharacterDeleted == true)
     {
-        trans->Append("DELETE `instance` FROM `item_instance` `instance` JOIN `mod_rowow_identity_carried_pending` `pending` ON `pending`.`item` = `instance`.`guid` "
-            "WHERE `pending`.`identity` = {} AND `instance`.`owner_guid` = {}", guid, characterGUID);
-        trans->Append("DELETE FROM `mod_rowow_identity_carried_pending` WHERE `identity` = {}", guid);
-        if (isCharacterDeleted == true)
-        {
-            trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", guid); // Rows only: never their items (above)
-            trans->Append("DELETE FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", guid);
-        }
-    }
-    else
-    {
-        trans->Append("DELETE `instance` FROM `item_instance` `instance` JOIN `mod_rowow_identity_stowed_item` `stowed` ON `stowed`.`item_guid` = `instance`.`guid` WHERE `stowed`.`guid` = {}", guid);
-        trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", guid);
+        trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", guid); // Rows only: never their items (above)
+        trans->Append("DELETE FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", guid);
     }
     trans->Append("DELETE FROM `mod_rowow_identity` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_action` WHERE `guid` = {}", guid);
