@@ -50,6 +50,8 @@ unsigned char ROWOWGetOwnGender(Unit const* unit);
 #include <unordered_set>
 #include <vector>
 
+struct MWClassStage; // MWClasses.h (MW-DEV chunk 10.12: ROWOWMod::PickAdoptedClassIdentity)
+
 class Aura;
 class Corpse;
 class ChatHandler;
@@ -2979,6 +2981,15 @@ public:
     // its own transaction with the record; the identity in use made the active class's (UseClassIdentity: the slot change's steps, out of the form);
     // the drift guard; a GM's .mwclass level through the identity
     ObjectGuid::LowType LinkClassIdentity(Player* player, ROWOWIdentity& identity, uint16 classID, char const* why);
+    // MW-DEV chunk 10.12: LinkClassIdentity's choice of an unaligned identity to adopt for a class with no link (0: none, a new identity), memory only
+    ObjectGuid::LowType PickAdoptedClassIdentity(ROWOWIdentity const& identity, ROWOWClassLinks const& links, std::vector<MWClassStage> const& stages, uint32& adoptedLevel,
+        uint16& adoptedJobID) const;
+    // MW-DEV chunk 10.12's fix batch (review M1): whether the identity in use can be the class's (held by no class; not made yet, or a job on the line
+    // that is not a Baby job), which LinkClassIdentity then takes first.  Memory only
+    bool IsInUseIdentityOpenForClass(ROWOWIdentity const& identity, ROWOWClassLinks const& links, std::vector<MWClassStage> const& stages, bool* made = nullptr,
+        uint32* baseLevel = nullptr, uint16* jobIDOut = nullptr) const;
+    // MW-DEV chunk 10.12: the core's CanSeatClassOnMap for a Ragnarok class (ROWOW_ClassHandler.cpp); reason is the player's text
+    bool CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 slot, uint32 mapID, std::string& reason) const;
     bool UseClassIdentity(Player* player, ObjectGuid::LowType identityID);
     // The identity in use saved with its carried set put away, its slot line written (by identity ID), and the given identity loaded in its place with
     // what the identities share carried over (the page's save slot change and UseClassIdentity: the one place the identity object is made again).  The

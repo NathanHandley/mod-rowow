@@ -163,6 +163,12 @@ namespace
         // MW-DEV chunk 10.10: a Ragnarok class may be the Primary (the core's gate asks this; a constant, any thread)
         bool CanBePrimary() const override { return true; }
 
+        // MW-DEV chunk 10.12: the border resolver's question for each Primary it would seat, on the destination map (CanSeatROClassOnMap)
+        bool CanSeatClassOnMap(Player const* player, MWClassId cls, uint8 slot, uint32 mapId, std::string& reason) const override
+        {
+            return cls.world != MW_WORLD_MIDGARD || ROWOW->CanSeatROClassOnMap(player, cls.id, slot, mapId, reason);
+        }
+
         // MW-DEV chunk 10.11: the class the character already has a claim to in Midgard (the core's resolver, step (c)): the identity in use's linked class,
         // else the first listed offered class whose line holds that identity's job (a Novice: every line's first step, so the first listed class).  Memory only:
         // the core also asks it from packet handlers (GetLevelForMap), so an identity not loaded yet answers none.  The player's own thread, or the world
@@ -423,37 +429,35 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
         return 0;
     }
 
-    ObjectGuid::LowType adoptedID = 0;
     uint32 adoptedLevel = 0;
     uint16 adoptedJobID = 0;
-    for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
+    ObjectGuid::LowType adoptedID = 0;
+    // MW-DEV chunk 10.12's fix batch (review M1): the identity in use first, when it is open to the class (IsInUseIdentityOpenForClass): a made one is
+    // adopted as D50's, one not made yet (a first-timer's save slot) is the class's new identity, made at its first arrival in Midgard.  So a class
+    // seated on a Ragnarok map (CanSeatROClassOnMap) is played by the identity in use, which cannot change there; else D50's rule (PickAdoptedClassIdentity)
+    bool inUseMade = false;
+    uint32 inUseLevel = 0;
+    uint16 inUseJobID = 0;
+    bool const inUseOpen = IsInUseIdentityOpenForClass(identity, *links, stages, &inUseMade, &inUseLevel, &inUseJobID);
+    if (inUseOpen == true && inUseMade == true)
     {
-        ROWOWIdentitySlot const& identitySlot = identity.Slots[slotIndex];
-        if (identitySlot.IdentityID == 0)
-            continue;
-        // The identity in use, once loaded, is read from memory (the slot list's line of it may be older)
-        bool isLoadedInUse = identity.Exists == true && identitySlot.IdentityID == identity.IdentityID;
-        bool exists = isLoadedInUse == true || identitySlot.Exists == true;
-        uint16 jobID = isLoadedInUse == true ? identity.JobID : identitySlot.JobID;
-        uint32 baseLevel = isLoadedInUse == true ? identity.BaseLevel : identitySlot.BaseLevel;
-        if (exists == false || GetIdentityClassID(player, identitySlot.IdentityID) != 0)
-            continue;
-        ROWOWJob const* job = GetJob(jobID);
-        if (job == nullptr || job->IsBaby == true || GetJobStepOnClassLine(stages, jobID) < 0)
-            continue;
-        if (adoptedID == 0 || baseLevel > adoptedLevel)
-        {
-            adoptedID = identitySlot.IdentityID;
-            adoptedLevel = baseLevel;
-            adoptedJobID = jobID;
-        }
+        adoptedID = identity.IdentityID;
+        adoptedLevel = inUseLevel;
+        adoptedJobID = inUseJobID;
     }
+    else if (inUseOpen == false)
+        adoptedID = PickAdoptedClassIdentity(identity, *links, stages, adoptedLevel, adoptedJobID);
 
     ObjectGuid::LowType identityID = 0;
     uint8 source = 0;
     uint8 level = 1;
     uint32 xp = 0;
-    if (adoptedID != 0)
+    if (inUseOpen == true && inUseMade == false)
+    {
+        identityID = identity.IdentityID;
+        source = ROWOW_CLASS_LINK_SOURCE_NEW;
+    }
+    else if (adoptedID != 0)
     {
         identityID = adoptedID;
         source = ROWOW_CLASS_LINK_SOURCE_ADOPTED;
@@ -499,6 +503,117 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
         GetROClassName(classID), why, source == ROWOW_CLASS_LINK_SOURCE_ADOPTED ? Acore::StringFormat("its unaligned {}", adoptedJob != nullptr ? adoptedJob->Name : "?") :
         std::string("a new"), identityID, uint32(level), xp);
     return identityID;
+}
+
+ObjectGuid::LowType ROWOWMod::PickAdoptedClassIdentity(ROWOWIdentity const& identity, ROWOWClassLinks const& links, std::vector<MWClassStage> const& stages,
+    uint32& adoptedLevel, uint16& adoptedJobID) const
+{
+    // LinkClassIdentity's rule (D50), moved here unchanged by MW-DEV chunk 10.12 so CanSeatROClassOnMap asks the same: an unaligned identity of the
+    // character (linked to no class) whose job is on the class's line, made, not a Baby job; the highest base level.  Memory only
+    ObjectGuid::LowType adoptedID = 0;
+    adoptedLevel = 0;
+    adoptedJobID = 0;
+    for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
+    {
+        ROWOWIdentitySlot const& identitySlot = identity.Slots[slotIndex];
+        if (identitySlot.IdentityID == 0)
+            continue;
+        // The identity in use, once loaded, is read from memory (the slot list's line of it may be older)
+        bool isLoadedInUse = identity.Exists == true && identitySlot.IdentityID == identity.IdentityID;
+        bool exists = isLoadedInUse == true || identitySlot.Exists == true;
+        uint16 jobID = isLoadedInUse == true ? identity.JobID : identitySlot.JobID;
+        uint32 baseLevel = isLoadedInUse == true ? identity.BaseLevel : identitySlot.BaseLevel;
+        bool isLinked = false;
+        for (auto const& linkPair : links.LinksByClassID)
+            if (linkPair.second.IdentityID == identitySlot.IdentityID)
+                isLinked = true;
+        if (exists == false || isLinked == true)
+            continue;
+        ROWOWJob const* job = GetJob(jobID);
+        if (job == nullptr || job->IsBaby == true || GetJobStepOnClassLine(stages, jobID) < 0)
+            continue;
+        if (adoptedID == 0 || baseLevel > adoptedLevel)
+        {
+            adoptedID = identitySlot.IdentityID;
+            adoptedLevel = baseLevel;
+            adoptedJobID = jobID;
+        }
+    }
+    return adoptedID;
+}
+
+bool ROWOWMod::IsInUseIdentityOpenForClass(ROWOWIdentity const& identity, ROWOWClassLinks const& links, std::vector<MWClassStage> const& stages, bool* made,
+    uint32* baseLevel, uint16* jobIDOut) const
+{
+    // MW-DEV chunk 10.12's fix batch (review M1): the identity in use can be a class's own when no class holds it and it is not made yet (a first-timer's
+    // save slot: OnClassActivated's link and the first arrival in Midgard make its Novice), or it is made with a job on the class's line that is not a
+    // Baby job (the rule D50 adopts by).  Before the identity itself is loaded (SelectActiveClassIdentityAtLoad's login repair runs between the save
+    // slots' load and the identity's) its save slot's line says whether it is made; an identity in use in no save slot and not loaded is not open.
+    // made, baseLevel, jobIDOut (when given): what it is.  Memory only
+    if (identity.IdentityID == 0)
+        return false;
+    for (auto const& linkPair : links.LinksByClassID)
+        if (linkPair.second.IdentityID == identity.IdentityID)
+            return false;
+    bool isMade = false;
+    uint16 jobID = ROWOW_JOB_NOVICE;
+    uint32 level = 1;
+    if (identity.IsLoaded == true)
+    {
+        isMade = identity.Exists;
+        jobID = identity.JobID;
+        level = identity.BaseLevel;
+    }
+    else
+    {
+        ROWOWIdentitySlot const* inUseSlot = nullptr;
+        for (ROWOWIdentitySlot const& identitySlot : identity.Slots)
+            if (identitySlot.IdentityID == identity.IdentityID)
+                inUseSlot = &identitySlot;
+        if (inUseSlot == nullptr)
+            return false;
+        isMade = inUseSlot->Exists;
+        jobID = inUseSlot->JobID;
+        level = inUseSlot->BaseLevel;
+    }
+    if (made != nullptr)
+        *made = isMade;
+    if (baseLevel != nullptr)
+        *baseLevel = level;
+    if (jobIDOut != nullptr)
+        *jobIDOut = jobID;
+    if (isMade == false)
+        return true;
+    ROWOWJob const* job = GetJob(jobID);
+    return job != nullptr && job->IsBaby == false && GetJobStepOnClassLine(stages, jobID) >= 0;
+}
+
+bool ROWOWMod::CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 slot, uint32 mapID, std::string& reason) const
+{
+    // MW-DEV chunk 10.12 (research 15b's read at ~356) and its fix batch (review M1): the identity in use changes only out of the Ragnarok world
+    // (GetIdentitySlotBlockedText; the change remakes the identity object on the world thread, SwapIdentityInUse), and the form plays the identity in use.
+    // So on a Ragnarok map a Ragnarok class becomes the Primary only when it is played by the identity in use: its link is that identity, or it has no
+    // link and the identity in use is open to it (IsInUseIdentityOpenForClass: LinkClassIdentity then links it to that identity).  A class linked to
+    // another identity (made or not: the form would play the identity in use under another's level) is refused.  A Secondary never selects an
+    // identity (D404).  reason: the player's text.  Memory only: links not read yet answer yes (as before)
+    if (IsEnabled == false || player == nullptr || slot != MW_CLASS_SLOT_PRIMARY || IsROMap(mapID) == false)
+        return true;
+    ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    ROWOWClassLinks const* links = player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey);
+    if (identity == nullptr || identity->IsLoaded == false || links == nullptr || links->IsLoaded == false)
+        return true;
+    std::string const className = GetROClassName(classID);
+    if (auto linkIter = links->LinksByClassID.find(classID); linkIter != links->LinksByClassID.end())
+    {
+        if (linkIter->second.IdentityID == identity->IdentityID)
+            return true;
+        reason = Acore::StringFormat("Your {} is played by another of your Ragnarok characters, and the character in use can only be changed outside Midgard.", className);
+        return false;
+    }
+    if (IsInUseIdentityOpenForClass(*identity, *links, sMWClassMgr->GetClassStages(MWClassId(MW_WORLD_MIDGARD, classID))))
+        return true;
+    reason = Acore::StringFormat("Your Ragnarok character in use cannot become a {}, and the character in use can only be changed outside Midgard.", className);
+    return false;
 }
 
 void ROWOWMod::RunClassIdentityFill(Player* player)
