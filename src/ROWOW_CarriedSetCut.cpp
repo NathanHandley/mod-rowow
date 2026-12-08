@@ -62,9 +62,9 @@
 // A character is cut whole or not at all (review S2): every identity of it with no marker is planned first, and if any of them cannot be cut, none is;
 // the ones that can go in ONE transaction.
 //
-// Until chunk W3b (the class inventories) a character with a cut identity swaps no carried set: it plays from its main bags, a new identity gets no start
-// bags or items, and Ragnarok gear cannot be worn (IsROSetCarried is false).  So the switch is for data proofs only in W3a.  Never start an older binary
-// on a cut database: it would read the old rows again (a character saved in the form would have its own items twice).  The way back is the backup.
+// MW-DEV chunk W3b (research 19 option B): the carried sets are gone (no swap, no view), and the cut is step 1 of the migration, always on (5.1).
+// Never start an older binary on a cut database: it would read the old rows again (a character saved in the form would have its own items twice).  The
+// way back is the backup.
 
 namespace
 {
@@ -826,65 +826,27 @@ bool ROWOWMod::IsIdentityCarriedSetCut(ObjectGuid::LowType identityID) const
     return bool(CharacterDatabase.Query("SELECT 1 FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", identityID));
 }
 
-bool ROWOWMod::IsCharacterCarriedSetCut(ObjectGuid::LowType guid) const
-{
-    if (guid == 0 || HasCarriedSetCutMarkers() == false)
-        return false;
-    return bool(CharacterDatabase.Query("SELECT 1 FROM `mod_rowow_identity_carried_migration` WHERE `guid` = {} LIMIT 1", guid));
-}
-
 void ROWOWMod::ReadCarriedSetCutMarkers(Player* player, ROWOWIdentity& identity) const
 {
-    // LoadIdentityRows, before its row (review M1 a: a reset deletes the row and keeps the marker).  The identity's own marker and any of the character's.
-    // RecordedCarriedSet: the marker's state_found until the row is read (S8: a reset's new identity writes the record back).  A marker with this ID but
-    // another character's guid (review S6: an ID given out again before LoadLastIdentityID counted markers) is logged and STILL gates: the put away rows
-    // are keyed by the ID alone, so a load would take that record as a live set (fail closed; whose pending rows they are is W3b's adoption's question)
+    // LoadIdentityRows, before its row (review M1 a: a reset deletes the row and keeps the marker).  The identity's own marker.  RecordedCarriedSet: the
+    // marker's state_found until the row is read (S8: a reset's new identity writes the record back).  A marker with this ID but another character's guid
+    // (review S6: an ID given out again before LoadLastIdentityID counted markers) is logged and STILL gates: the put away rows are keyed by the ID alone
+    // (fail closed; W3b: no carried set is loaded from them in any case).  MW-DEV chunk W3b: the character's other markers are no longer asked (the
+    // per-character swap gate went with the swap)
     identity.IsCarriedSetCut = false;
-    identity.IsCharacterCarriedSetCut = false;
     identity.RecordedCarriedSet = ROWOW_CARRIED_SET_NONE;
     if (HasCarriedSetCutMarkers() == false)
         return;
     uint32 const guid = player->GetGUID().GetCounter();
-    if (QueryResult result = CharacterDatabase.Query("SELECT `identity`, `guid`, `state_found` FROM `mod_rowow_identity_carried_migration` WHERE `guid` = {} OR `identity` = {}",
-        guid, identity.IdentityID))
+    if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `state_found` FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", identity.IdentityID))
     {
-        do
-        {
-            Field* fields = result->Fetch();
-            if (fields[1].Get<uint32>() != guid)
-                LOG_ERROR("module.ROWOW", "ROWOWMod::ReadCarriedSetCutMarkers: identity {} of {} ({}) has a carried-set cut marker naming character {}: treated as cut all "
-                    "the same (an identity ID given out twice?)", identity.IdentityID, player->GetName(), guid, fields[1].Get<uint32>());
-            identity.IsCharacterCarriedSetCut = true;
-            if (fields[0].Get<uint32>() == identity.IdentityID)
-            {
-                identity.IsCarriedSetCut = true;
-                identity.RecordedCarriedSet = fields[2].Get<uint8>();
-            }
-        } while (result->NextRow());
+        Field* fields = result->Fetch();
+        if (fields[0].Get<uint32>() != guid)
+            LOG_ERROR("module.ROWOW", "ROWOWMod::ReadCarriedSetCutMarkers: identity {} of {} ({}) has a carried-set cut marker naming character {}: treated as cut all "
+                "the same (an identity ID given out twice?)", identity.IdentityID, player->GetName(), guid, fields[0].Get<uint32>());
+        identity.IsCarriedSetCut = true;
+        identity.RecordedCarriedSet = fields[1].Get<uint8>();
     }
-}
-
-uint32 ROWOWMod::GetCarriedItemInCutRecord(Player* player) const
-{
-    // What TakeCarriedSet would take (the bags' items, the bags, the backpack), against every cut identity's record rows: the put away table's key is the
-    // item guid, so stowing one of them again would fail the whole save.  The first such item, or 0
-    if (HasCarriedSetCutMarkers() == false)
-        return 0;
-    std::vector<uint32> itemIDs;
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; bagSlot++)
-        if (Bag* bag = player->GetBagByPos(bagSlot))
-            for (uint32 slot = 0; slot < bag->GetBagSize(); slot++)
-                if (Item* item = bag->GetItemByPos(uint8(slot)))
-                    itemIDs.push_back(item->GetGUID().GetCounter());
-    for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_ITEM_END; slot++)
-        if (Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-            itemIDs.push_back(item->GetGUID().GetCounter());
-    if (itemIDs.empty() == true)
-        return 0;
-    if (QueryResult result = CharacterDatabase.Query("SELECT `s`.`item_guid` FROM `mod_rowow_identity_stowed_item` `s` JOIN `mod_rowow_identity_carried_migration` `m` ON "
-        "`m`.`identity` = `s`.`guid` WHERE `s`.`item_guid` IN ({}) LIMIT 1", JoinIDs(itemIDs)))
-        return result->Fetch()[0].Get<uint32>();
-    return 0;
 }
 
 bool ROWOWMod::HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText)

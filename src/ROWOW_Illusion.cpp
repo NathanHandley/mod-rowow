@@ -486,10 +486,7 @@ void ROWOWMod::RefreshIllusionHeadgear(Player* player, ROWOWIllusion const* illu
                     : (ROWOW_EQUIP_POSITION_HEAD_TOP | ROWOW_EQUIP_POSITION_HEAD_MID | ROWOW_EQUIP_POSITION_HEAD_LOW);
                 if ((itemGUIDByEquipPosition.first & headgearPositions) == 0 || IsLookHidden(player, itemGUIDByEquipPosition.first) == true)
                     continue;
-                Item* item = GetWornItem(player, itemGUIDByEquipPosition.second); // World equipment's, which stays on the character
-                for (ROWOWStowedItem const& stowedItem : identity->StowedItems) // (MW-DEV W3a: empty for a cut identity, whose put away rows are a record)
-                    if (item == nullptr && identity->IsCarriedSetCut == false && stowedItem.StowedItem != nullptr && stowedItem.StowedItem->GetGUID().GetCounter() == itemGUIDByEquipPosition.second)
-                        item = stowedItem.StowedItem;
+                Item* item = GetWornItem(player, itemGUIDByEquipPosition.second); // World equipment's, which stays on the character (W3b: the only place looked)
                 if (item == nullptr)
                     continue;
                 if (isCostume == true)

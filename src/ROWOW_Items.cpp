@@ -835,7 +835,8 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
     };
     ROWOWIdentity* identity = GetIdentity(player);
     ROWOWItem const* roItem = GetROItem(item);
-    if (IsROSetCarried(player) == false || roItem == nullptr || (identity->IsInForm == true && PCCantAct(player) == true)) // clif_parse_EquipItem's pc_cant_act2
+    // (MW-DEV chunk W3b, D587: its Ragnarok class in a slot, in the form or out of it)
+    if (IsROGearWearable(player) == false || roItem == nullptr || (identity->IsInForm == true && PCCantAct(player) == true)) // clif_parse_EquipItem's pc_cant_act2
         return refuse(EQUIP_ERR_CANT_DO_RIGHT_NOW);
     int32 pos = PCEquipPoint(player, *identity, *roItem);
     uint8 result = PCIsEquip(player, *identity, item);
