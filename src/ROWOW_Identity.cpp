@@ -2576,10 +2576,11 @@ void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity
         if (result == EQUIP_ERR_OK)
         {
             identity.ItemGUIDsByEquipPosition[startItem.EquipPosition] = item->GetGUID().GetCounter();
-            SendNewROItem(player, item, startItem.Amount);
+            SendNewROItem(player, item, item->GetCount()); // Item::CreateItem clamps the count to the stack size
             continue;
         }
-        // Never saved (ITEM_NEW, in no slot or queue): gone with the object.  The bags or the mail get one in its place
+        // Never saved (ITEM_NEW, in no slot or queue; PutWorldEquipmentSetItem's refusals touch only its owner field): gone with the object.  The bags
+        // or the mail get one in its place
         delete item;
         LOG_ERROR("module.ROWOW", "GiveNewIdentityStartItems: {}'s start item {} couldn't be worn in slot {} ({}): given to the bags instead", player->GetName(),
             startItem.ItemTemplateID, slot, uint32(result));

@@ -865,10 +865,12 @@ uint32 ROWOWMod::GetLoginRefusingCarriedIdentity(ObjectGuid::LowType guid, uint8
         return 0;
     ROWOWCarriedCutContext const context = ReadCarriedCutContext();
     std::vector<uint32> const identityIDs = GetCharacterIdentityIDs(context, guid);
+    // Plan 5.3 as written: (state 2 AND no marker) OR an unknown state, marked or not
     std::string const unmarkedSql = context.Has(MIGRATION_TABLE) == true ? " AND NOT EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_migration` `m` WHERE "
         "`m`.`identity` = `i`.`guid`)" : "";
-    if (QueryResult result = CharacterDatabase.Query("SELECT `i`.`guid`, `i`.`carried_set` FROM `mod_rowow_identity` `i` WHERE `i`.`guid` IN ({}) AND `i`.`carried_set` NOT "
-        "IN ({}, {}){} ORDER BY `i`.`guid` LIMIT 1", JoinIDs(identityIDs), uint32(ROWOW_CARRIED_SET_NONE), uint32(ROWOW_CARRIED_SET_WOW), unmarkedSql))
+    if (QueryResult result = CharacterDatabase.Query("SELECT `i`.`guid`, `i`.`carried_set` FROM `mod_rowow_identity` `i` WHERE `i`.`guid` IN ({}) AND ((`i`.`carried_set` = {}{}) "
+        "OR `i`.`carried_set` NOT IN ({}, {}, {})) ORDER BY `i`.`guid` LIMIT 1", JoinIDs(identityIDs), uint32(ROWOW_CARRIED_SET_RO), unmarkedSql,
+        uint32(ROWOW_CARRIED_SET_NONE), uint32(ROWOW_CARRIED_SET_WOW), uint32(ROWOW_CARRIED_SET_RO)))
     {
         carriedSet = result->Fetch()[1].Get<uint8>();
         return result->Fetch()[0].Get<uint32>();
