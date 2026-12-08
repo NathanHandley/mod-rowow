@@ -2718,17 +2718,19 @@ void ROWOWMod::RunStartStore(Player* player, ROWOWIdentity& identity, ROWOWClass
             if (stored != nullptr)
                 SendNewROItem(player, stored, startItem.second);
         }
-        else if (result == EQUIP_ERR_INVENTORY_FULL)
+        else if (result == EQUIP_ERR_CANT_DO_RIGHT_NOW)
         {
-            LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} x{}: no room in its class inventory ({}): sent by mail", player->GetName(),
-                player->GetGUID().GetCounter(), identity.IdentityID, startItem.first, startItem.second, refusal);
-            MailStartItem(player, startItem.first, startItem.second);
+            // W2.3's passing states (a switch, frozen inventories, entering, leaving, teleporting, the inventory not loaded): a later update
+            LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} x{} waits for a later update ({})", player->GetName(), player->GetGUID().GetCounter(),
+                identity.IdentityID, startItem.first, startItem.second, refusal);
+            return;
         }
         else
         {
-            LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} x{} waits for a later update ({}: {})", player->GetName(), player->GetGUID().GetCounter(),
-                identity.IdentityID, startItem.first, startItem.second, uint32(result), refusal);
-            return;
+            // No room (EQUIP_ERR_INVENTORY_FULL), or a lasting refusal (the world rule, the unique count, no template): by mail, never tried every update
+            LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} x{}: not stored in its class inventory ({}: {}): sent by mail", player->GetName(),
+                player->GetGUID().GetCounter(), identity.IdentityID, startItem.first, startItem.second, uint32(result), refusal);
+            MailStartItem(player, startItem.first, startItem.second);
         }
         identity.StartStoreItems.erase(identity.StartStoreItems.begin());
     }
