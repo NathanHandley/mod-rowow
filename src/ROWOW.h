@@ -2362,6 +2362,12 @@ struct ROWOWIdentity : public DataMap::Base
     // creation reads the kept cart rows (LoadIdentityCart)
     bool IsRemadeByReset = false;
     bool IsCartKeptByReset = false;
+    // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): the start store of a new identity (its Adventurer's Bags and the start items not worn), done by the
+    // session update once its class's set is adopted and its inventory loaded (RunStartStore); else mailed (no class, 30 s, a logout, the identity in use
+    // changing first).  StartStoreItems: (entry, amount) still owed; StartStoreWaitStartMS: when the 30 s wait for the inventory began (0: not yet)
+    bool IsStartStorePending = false;
+    uint32 StartStoreWaitStartMS = 0;
+    std::vector<std::pair<uint32, uint32>> StartStoreItems;
     // MW-DEV stage 10 chunk 10.11's fix batch (N4): the pet and the followers were put away for a far teleport (OnPlayerBeforeTeleport) on this map and
     // instance.  A teleport refused after that hook (its delayed re-entry refused by the core or another hook, a map's refusal) brings them back at the
     // next update on the same map (ROWOW_IdentityPlayerScript::OnPlayerUpdate); an arrival on a map forgets it (CompleteROFormChange)
@@ -3022,10 +3028,16 @@ public:
     // made again after a reset (IsRemadeByReset) its kept cart (read after a relog), and a Baby Novice when its family names a parent
     void MakeNewIdentity(Player* player, ROWOWIdentity& identity);
     void GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity); // Its general bags, then its start items, worn where they go
-    // MW-DEV chunk W3b (D666): a new identity's general bags, only into the empty bag places of its class inventory, never mailed (phase A: none)
+    // MW-DEV chunk W3b (D666): a new identity's general bags, only into the empty bag places of its class inventory, never mailed.  Phase B: from the
+    // start store (the session update) only
     void GiveStartBags(Player* player, ROWOWIdentity& identity);
-    void StoreStartItem(Player* player, ROWOWIdentity& identity, uint32 itemTemplateID, uint32 amount); // A start item not worn (its class inventory, W3b)
-    void GiveStartItemOrMail(Player* player, uint32 itemTemplateID, uint32 amount, Item** itemOut); // Into the bags, or by mail when there's no room
+    // MW-DEV chunk W3b phase B (delta 1, D666, PHASEB-PLAN 6; W2.3): the session update's start store, the given up store's mail (its unworn items, never
+    // a bag), one start item by mail, the Adventurer's Bags into a loaded class inventory's empty bag places (the bags given), and the refill
+    void RunStartStore(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links);
+    void MailStartStoreItems(Player* player, ROWOWIdentity& identity, char const* why);
+    void MailStartItem(Player* player, uint32 itemTemplateID, uint32 amount);
+    uint32 FillEmptyBagPlaces(Player* player, uint8 inventory, char const* why);
+    void RunBagRefill(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links);
     void RestoreWoWShapeshift(Player* player, ROWOWIdentity& identity); // Leaving the form: the stance or form the character came in with
     bool IsInNpcClickRange(Player const* player, Creature const* creature) const; // npc_checknear: an RO NPC on an RO map answers from here
     bool IsSpellKeptInROForm(SpellInfo const* spellInfo) const; // The same for every character (18.24c, D623: no other companion pet's summon)

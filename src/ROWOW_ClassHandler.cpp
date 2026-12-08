@@ -1519,6 +1519,8 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     // (2) a new identity's start store, (3) the refill of the adopted classes' empty bag places.  Before the closed-class mail and the identity select
     // (R3-PLAN 4: the adoption first), and only here: W2.3 and W2.4 are never asked from a load or a logout hook (W2a notes 9 and 13)
     RunAdoptionPass(player, *identity, *links);
+    RunStartStore(player, *identity, *links);
+    RunBagRefill(player, *identity, *links);
     // Chunk 10.5: after a login, every linked class the roles or the alignment close (the core's test in _MailClosedClassEquipment) and that is in no slot is
     // marked again, so a mark a logout dropped is not lost; one line per class
     // (Only for a character whose roles and alignment are set: with them unset no class is closed, the core's own walk returns there too, and

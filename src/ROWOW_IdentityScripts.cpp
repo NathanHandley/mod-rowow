@@ -390,6 +390,11 @@ public:
 
     void OnPlayerLogout(Player* player) override
     {
+        // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): a start store still waiting at the logout (in the form or not: a .ro create off the RO world
+        // too) has its unworn items mailed, no bag (the next login's refill gives them).  A mail, not W2.3 (never asked from a logout hook)
+        if (ROWOW->IsEnabled == true && ROWOW->IsLoginRefused(player) == false)
+            if (ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"); identity != nullptr && identity->IsStartStorePending == true)
+                ROWOW->MailStartStoreItems(player, *identity, "the character logged out first");
         // unit_remove_map's skill_clear_unitgroup and vending_closevending (no autotrade), its pet going with it, and party_send_logout
         if (ROWOW->IsEnabled == false || ROWOW->IsInROForm(player) == false)
             return;
@@ -3634,6 +3639,9 @@ public:
             handler->SendSysMessage("This identity waits for the next start's carried-set cut. Reset it after that.");
             return false;
         }
+        // MW-DEV chunk W3b phase B (delta 1): a start store still waiting goes by mail before the identity object is made again
+        if (ROWOW->GetIdentity(player)->IsStartStorePending == true)
+            ROWOW->MailStartStoreItems(player, *ROWOW->GetIdentity(player), "the identity was reset first");
         // Out of the form, on an RO map too (put back on there, the new identity would take the form's values for the character's own), so the
         // character's own values are back on it
         ROWOW->GetIdentity(player)->IsLeavingForReset = true;

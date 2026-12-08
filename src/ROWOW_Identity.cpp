@@ -2435,8 +2435,8 @@ void ROWOWMod::CompleteROFormChange(Player* player)
                         player->SetPower(Powers(powerIndex), std::min(livePowers[powerIndex], player->GetMaxPower(Powers(powerIndex))));
             }
 
-            // A new identity gets its general bags, then the start items in the bags and worn in their RO equipment positions, and is saved
-            // with them
+            // A new identity gets its start items worn in their RO equipment positions, and is saved with them (MW-DEV chunk W3b phase B, delta 1: its
+            // general bags and its unworn start items are the session update's start store, RunStartStore; one made again after a reset gets none)
             if (identity->IsNewIdentityPending == true)
             {
                 GiveNewIdentityStartItems(player, *identity);
@@ -2613,8 +2613,12 @@ void ROWOWMod::MakeNewIdentity(Player* player, ROWOWIdentity& identity)
 
 void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity)
 {
-    // A new identity's general bags, then its start items, each to be worn put on in its RO equipment position.  Once.  MW-DEV chunk W3b (research 19
-    // 3.3 point 7, D666): no carried set is put on the character for it any more, so this no longer waits for one
+    // A new identity's start items, each to be worn put on in its RO equipment position.  Once.  MW-DEV chunk W3b (research 19 3.3 point 7, D666): no
+    // carried set is put on the character for it any more, so this no longer waits for one.  MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6, A1/A2;
+    // W2a note 9): this runs at the arrival (at a login: inside AddPlayerToMap, while the session is still loading) and from .ro create, where W2.3 is not
+    // asked.  So only the worn items are given here (made in no inventory and put on); the general bags and the unworn items are the START STORE, done
+    // by the session update once the class's set is adopted and its inventory is loaded (RunStartStore), else mailed (no class, 30 s, a logout, the
+    // identity in use changing first)
     if (identity.IsNewIdentityPending == false || IsLoginRefused(player) == true) // (W3b fix batch S0)
         return;
     // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.2, N-4): one made again after a reset keeps its gear: its kept set goes back on (what a Novice can't
@@ -2628,14 +2632,14 @@ void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity
         identity.IsRemadeByReset = false;
         return;
     }
-    GiveStartBags(player, identity);
     // The new identity's own world equipment set, for what it starts wearing (an empty one)
     ActivateIdentityEquipment(player, identity);
+    identity.StartStoreItems.clear();
     for (ROWOWStartItem const& startItem : StartItems)
     {
         if (startItem.EquipPosition == 0)
         {
-            StoreStartItem(player, identity, startItem.ItemTemplateID, startItem.Amount);
+            identity.StartStoreItems.push_back({ startItem.ItemTemplateID, startItem.Amount });
             continue;
         }
         // W3b review S3: an item to be worn is made in no inventory and put straight on (Player::PutWorldEquipmentItem takes an item in no slot).  Stored
@@ -2650,42 +2654,106 @@ void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity
             player->ItemAddedQuestCheck(item->GetEntry(), item->GetCount()); // (W3b fix batch N8: as a stored one counts)
             continue;
         }
-        // Never saved (ITEM_NEW, in no slot or queue; PutWorldEquipmentSetItem's refusals touch only its owner field): gone with the object.  The bags
-        // or the mail get one in its place
+        // Never saved (ITEM_NEW, in no slot or queue; PutWorldEquipmentSetItem's refusals touch only its owner field): gone with the object.  The start
+        // store (the class inventory, else the mail) gets one in its place
         delete item;
-        LOG_ERROR("module.ROWOW", "GiveNewIdentityStartItems: {}'s start item {} couldn't be worn in slot {} ({}): given to the bags instead", player->GetName(),
+        LOG_ERROR("module.ROWOW", "GiveNewIdentityStartItems: {}'s start item {} couldn't be worn in slot {} ({}): given by the start store instead", player->GetName(),
             startItem.ItemTemplateID, slot, uint32(result));
-        StoreStartItem(player, identity, startItem.ItemTemplateID, startItem.Amount);
+        identity.StartStoreItems.push_back({ startItem.ItemTemplateID, startItem.Amount });
     }
     identity.IsEquipmentChanged = true;
     identity.IsNewIdentityPending = false;
+    // The start store (the bags are always part of it).  Integrator I-5: a crash before the store or the mail loses these (no set item); this line is what
+    // a Game Master gives them back from
+    identity.IsStartStorePending = true;
+    identity.StartStoreWaitStartMS = 0;
+    GetClassLinks(player)->IsStartStorePending = true;
+    std::string itemsText;
+    for (std::pair<uint32, uint32> const& startItem : identity.StartStoreItems)
+        itemsText += Acore::StringFormat("{}{} x{}", itemsText.empty() == true ? "" : ", ", startItem.first, startItem.second);
+    LOG_INFO("module.ROWOW", "{} ({}): new Ragnarok identity {} (class {}): its start store waits for the session update: {} Adventurer's Bags (entry {}) and the start "
+        "items not worn: {} (if they are lost, a Game Master gives them back from this line)", player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID,
+        identity.ClassID, ROWOW_START_BAG_COUNT, StartBagItemTemplateID, itemsText.empty() == true ? std::string("none") : itemsText);
 }
 
-void ROWOWMod::StoreStartItem(Player* player, ROWOWIdentity& /*identity*/, uint32 itemTemplateID, uint32 amount)
+void ROWOWMod::RunStartStore(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links)
 {
-    // W3B-PHASE-B(W2.3, plan 5.4): a start item that is not worn goes into the identity's class inventory when it is loaded
-    // (Player::GetCarriedInventoryOfClass(MWClassId(MW_WORLD_MIDGARD, identity.ClassID)) < MW_CARRIED_INVENTORY_COUNT:
-    // Player::StoreNewItemInCarriedInventory(inventory, itemTemplateID, amount, -1, &item, &refusal)), else (no class inventory loaded, or refused for
-    // room) by the module's mail (GiveStartItemOrMail's mail half).  Phase A, until W2 lands: the stock store (the selected inventory, then the
-    // overflow order), else the mail
-    GiveStartItemOrMail(player, itemTemplateID, amount, nullptr);
-}
-
-void ROWOWMod::GiveStartItemOrMail(Player* player, uint32 itemTemplateID, uint32 amount, Item** itemOut)
-{
-    // Into the bags, or with no room, by mail (the mail is the character's, taken out of the form)
-    Item* item = nullptr;
-    ItemPosCountVec itemDestination;
-    if (player->CanStoreNewItem(NULL_BAG, NULL_SLOT, itemDestination, itemTemplateID, amount) == EQUIP_ERR_OK)
-    {
-        item = player->StoreNewItem(itemDestination, itemTemplateID, true);
-        if (item != nullptr)
-            SendNewROItem(player, item, amount);
-    }
-    if (itemOut != nullptr)
-        *itemOut = item;
-    if (item != nullptr)
+    // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6, D666; W2.3).  The session update, after the adoption pass, the player settled.  The invariant: no
+    // W2.3 into a class inventory whose identity is not adopted.  So it waits, with no time limit, while the class's marker is not adopted (the identity's
+    // making is an adoption trigger), then up to 30 s (counted from then) while its inventory is not loaded (the arrival repair seats the class).  Then
+    // the bags into the empty bag places (GiveStartBags) and each unworn item into the class inventory (W2.3, bagPlace -1): no room, by mail; another
+    // refusal, tried again at the next update.  No class (a page-made identity, ClassID 0) or the 30 s passed: the unworn items by mail, no bags (the
+    // refill gives them once the class is adopted and loaded)
+    links.IsStartStorePending = identity.IsStartStorePending;
+    if (identity.IsStartStorePending == false)
         return;
+    if (identity.ClassID == 0)
+    {
+        MailStartStoreItems(player, identity, "it has no Ragnarok class");
+        return;
+    }
+    if (links.AdoptedClassIDs.count(identity.ClassID) == 0)
+        return;
+    MWClassId const cls(MW_WORLD_MIDGARD, identity.ClassID);
+    uint8 const inventory = player->GetCarriedInventoryOfClass(cls);
+    if (inventory == MW_CARRIED_INVENTORY_COUNT)
+    {
+        if (identity.StartStoreWaitStartMS == 0)
+            identity.StartStoreWaitStartMS = std::max<uint32>(1, getMSTime());
+        if (getMSTimeDiff(identity.StartStoreWaitStartMS, getMSTime()) < 30000)
+            return;
+        MailStartStoreItems(player, identity, "its class inventory was not loaded within 30 s");
+        return;
+    }
+    GiveStartBags(player, identity);
+    while (identity.StartStoreItems.empty() == false)
+    {
+        std::pair<uint32, uint32> const startItem = identity.StartStoreItems.front();
+        Item* stored = nullptr;
+        std::string refusal;
+        InventoryResult const result = player->StoreNewItemInCarriedInventory(inventory, startItem.first, startItem.second, -1, &stored, &refusal);
+        if (result == EQUIP_ERR_OK)
+        {
+            if (stored != nullptr)
+                SendNewROItem(player, stored, startItem.second);
+        }
+        else if (result == EQUIP_ERR_INVENTORY_FULL)
+        {
+            LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} x{}: no room in its class inventory ({}): sent by mail", player->GetName(),
+                player->GetGUID().GetCounter(), identity.IdentityID, startItem.first, startItem.second, refusal);
+            MailStartItem(player, startItem.first, startItem.second);
+        }
+        else
+        {
+            LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} x{} waits for a later update ({}: {})", player->GetName(), player->GetGUID().GetCounter(),
+                identity.IdentityID, startItem.first, startItem.second, uint32(result), refusal);
+            return;
+        }
+        identity.StartStoreItems.erase(identity.StartStoreItems.begin());
+    }
+    identity.IsStartStorePending = false;
+    links.IsStartStorePending = false;
+    LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start store is done (class {} inventory {})", player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID,
+        identity.ClassID, uint32(inventory));
+    player->SaveToDB(false, false);
+}
+
+void ROWOWMod::MailStartStoreItems(Player* player, ROWOWIdentity& identity, char const* why)
+{
+    // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): the start store given up: its unworn items by mail, never a bag (S2: the refill gives the bags)
+    for (std::pair<uint32, uint32> const& startItem : identity.StartStoreItems)
+        MailStartItem(player, startItem.first, startItem.second);
+    LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start store is given up ({}): {} start items sent by mail, no bag (the refill gives them later)", player->GetName(),
+        player->GetGUID().GetCounter(), identity.IdentityID, why, identity.StartStoreItems.size());
+    identity.StartStoreItems.clear();
+    identity.IsStartStorePending = false;
+    if (ROWOWClassLinks* links = player->CustomData.Get<ROWOWClassLinks>("ROWOWClassLinks"))
+        links->IsStartStorePending = false;
+}
+
+void ROWOWMod::MailStartItem(Player* player, uint32 itemTemplateID, uint32 amount)
+{
+    // A start item by mail (the mail is the character's, taken out of the form), in a transaction of its own
     CharacterDatabaseTransaction mailTrans = CharacterDatabase.BeginTransaction();
     MailDraft draft("Ragnarok Online", "Your bags were too full for this, so it was sent to you here.");
     if (Item* mailItem = Item::CreateItem(itemTemplateID, amount, player))
@@ -2697,15 +2765,90 @@ void ROWOWMod::GiveStartItemOrMail(Player* player, uint32 itemTemplateID, uint32
     CharacterDatabase.CommitTransaction(mailTrans);
 }
 
-void ROWOWMod::GiveStartBags(Player* /*player*/, ROWOWIdentity& /*identity*/)
+void ROWOWMod::GiveStartBags(Player* player, ROWOWIdentity& identity)
 {
     // RO has 100 inventory entries of up to 30,000, a new Warcraft character a 16 slot backpack, so a Ragnarok identity's class bags hold a few general
     // bags (Nathan 2026-11-02, D666: the Adventurer's Bags, ROWOW_START_BAG_COUNT of StartBagItemTemplateID).  MW-DEV chunk W3b: they go only into the
     // EMPTY bag places of the identity's class inventory, and are never mailed (review S2: a mailed or stored bag would be an extra bag once the refill
-    // fills the places).  A place that is taken, or no class inventory loaded, gets none now: the login's refill gives it later.
-    // W3B-PHASE-B(W2.3, plan 5.4): for each bag place n (0 to 3) of the loaded class inventory (Player::GetCarriedInventoryOfClass) that is empty and not
-    // reserved, Player::StoreNewItemInCarriedInventory(inventory, StartBagItemTemplateID, 1, n); a refusal is logged, nothing mailed.  Phase A, until W2
-    // lands: no bag at all (review S11: never into Shared or the mail)
+    // fills the places).  A place that is taken, or no class inventory loaded, gets none now: the refill gives it later.  MW-DEV chunk W3b phase B: from
+    // the start store only (the session update), into the loaded inventory of the identity's class (FillEmptyBagPlaces)
+    if (identity.ClassID == 0)
+        return;
+    uint8 const inventory = player->GetCarriedInventoryOfClass(MWClassId(MW_WORLD_MIDGARD, identity.ClassID));
+    if (inventory != MW_CARRIED_INVENTORY_COUNT)
+        FillEmptyBagPlaces(player, inventory, "a new identity's start bags");
+}
+
+uint32 ROWOWMod::FillEmptyBagPlaces(Player* player, uint8 inventory, char const* why)
+{
+    // MW-DEV chunk W3b phase B (D666, PHASEB-PLAN 6; W2.3 with bagPlace 0-3).  Each EMPTY bag place of a loaded class inventory gets an Adventurer's Bag.
+    // Empty: selected, its stock bag place holds nothing; held, no held bag is at that place.  A place reserved by the loader is not visible here: W2.3
+    // refuses it (logged; the next trigger tries again).  Never mailed, never into Shared.  One line per bag.  The session update only (W2.3 is asked in
+    // the world, never from a load or logout hook).  The bags given
+    if (StartBagItemTemplateID == 0 || inventory == MW_CARRIED_INVENTORY_SHARED || inventory >= MW_CARRIED_INVENTORY_COUNT ||
+        player->IsCarriedInventoryLoaded(inventory) == false)
+        return 0;
+    bool const isSelected = player->GetSelectedCarriedInventory() == inventory;
+    uint32 givenCount = 0;
+    for (uint8 bagPlace = 0; bagPlace < std::min<uint8>(ROWOW_START_BAG_COUNT, INVENTORY_SLOT_BAG_END - INVENTORY_SLOT_BAG_START); bagPlace++)
+    {
+        bool isTaken = false;
+        if (isSelected == true)
+            isTaken = player->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(INVENTORY_SLOT_BAG_START + bagPlace)) != nullptr;
+        else
+            player->ForEachCarriedItem(uint8(1u << inventory), [player, bagPlace, &isTaken](Item* item, uint8 /*itemInventory*/)
+            {
+                uint8 heldInventory = MW_CARRIED_INVENTORY_COUNT;
+                uint8 heldPlace = 0;
+                if (player->IsHeldCarriedBag(item, &heldInventory, &heldPlace) == false || heldPlace != bagPlace)
+                    return true;
+                isTaken = true;
+                return false;
+            });
+        if (isTaken == true)
+            continue;
+        Item* stored = nullptr;
+        std::string refusal;
+        InventoryResult const result = player->StoreNewItemInCarriedInventory(inventory, StartBagItemTemplateID, 1, int8(bagPlace), &stored, &refusal);
+        if (result != EQUIP_ERR_OK)
+        {
+            LOG_INFO("module.ROWOW", "{} ({}): {}: no Adventurer's Bag into inventory {}'s bag place {} ({}: {})", player->GetName(), player->GetGUID().GetCounter(), why,
+                uint32(inventory), uint32(bagPlace), uint32(result), refusal);
+            continue;
+        }
+        givenCount++;
+        if (stored != nullptr)
+            SendNewROItem(player, stored, 1);
+        LOG_INFO("module.ROWOW", "{} ({}): {}: an Adventurer's Bag (entry {}) into inventory {}'s bag place {} ({})", player->GetName(), player->GetGUID().GetCounter(), why,
+            StartBagItemTemplateID, uint32(inventory), uint32(bagPlace), isSelected == true ? "selected" : "held");
+    }
+    return givenCount;
+}
+
+void ROWOWMod::RunBagRefill(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links)
+{
+    // MW-DEV chunk W3b phase B (D666, O-106 yes: older characters' classes get their Adventurer's Bags too; PHASEB-PLAN 6; Integrator I-1).  The session
+    // update, after the adoption pass and the start store; asked by the login, a class switch's end and an adoption.  Every linked class whose set is
+    // adopted (AdoptedClassIDs: never before, so no W2.3 goes into an inventory whose identity is not adopted), whose identity is made, whose inventory is
+    // loaded, and whose identity has no start store waiting (that store gives its bags): its empty bag places filled.  State 0 identities included.  One
+    // pass per request; a refusal waits for the next request
+    if (links.IsRefillPending == false)
+        return;
+    links.IsRefillPending = false;
+    if (StartBagItemTemplateID == 0)
+        return;
+    for (auto const& linkPair : links.LinksByClassID)
+    {
+        uint16 const classID = linkPair.first;
+        if (links.AdoptedClassIDs.count(classID) == 0 || IsLinkedIdentityMade(player, identity, linkPair.second.IdentityID) == false)
+            continue;
+        if (linkPair.second.IdentityID == identity.IdentityID && identity.IsStartStorePending == true)
+            continue;
+        uint8 const inventory = player->GetCarriedInventoryOfClass(MWClassId(MW_WORLD_MIDGARD, classID));
+        if (inventory == MW_CARRIED_INVENTORY_COUNT)
+            continue;
+        FillEmptyBagPlaces(player, inventory, Acore::StringFormat("the refill of Ragnarok class {}", classID).c_str());
+    }
 }
 
 bool ROWOWMod::IsROGearWearable(Player const* player) const
@@ -2819,8 +2962,8 @@ void ROWOWMod::UpdatePageAreaName(ROWOWIdentity& identity) const
 
 bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor)
 {
-    // The Ragnarok page's character creation (.ro create): a new Novice with the hair picked, given its start items (GiveNewIdentityStartItems: its bags go
-    // into its class inventory, W3b), and saved with them.  It goes into the RO world by the page's Enter button, to the training ground
+    // The Ragnarok page's character creation (.ro create): a new Novice with the hair picked, given its start items (GiveNewIdentityStartItems: the worn
+    // ones now; MW-DEV chunk W3b phase B, A2: its bags and unworn items by the session update's start store, one code path with the arrival's), and saved.  It goes into the RO world by the page's Enter button, to the training ground
     ROWOWIdentity* identity = GetIdentity(player);
     if (IsEnabled == false || IsLoginRefused(player) == true || identity->Exists == true || identity->IsInForm == true || IsROMap(player->GetMapId()) == true)
         return false;
@@ -2978,6 +3121,10 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     // MW-DEV stage 10 chunk 10.3: the save slot change's steps, shared with a Ragnarok class's identity (UseClassIdentity).  MW-DEV chunk W3b (research
     // 19 3.6): no bags are put away or set apart any more (a Ragnarok class's bags are its class inventory): an identity change touches no item
     ROWOWIdentity* identity = GetIdentity(player);
+    // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): the identity put away has a start store waiting: its unworn items by mail first (the flag is the
+    // identity in use's, and this object goes)
+    if (identity->IsStartStorePending == true)
+        MailStartStoreItems(player, *identity, "the identity in use changed first");
 
     // The summary of the identity put away, by its ID, in a save slot or not (MW-DEV chunk R2, R2-PLAN A13; before, only a save slot's line was kept):
     // upserted when made, erased when not.  What PickAdoptedClassIdentity reads from memory on the map thread (this save is queued; R1's fix batch)
