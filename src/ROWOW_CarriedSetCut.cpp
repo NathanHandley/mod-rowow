@@ -835,7 +835,8 @@ void ROWOWMod::ReadCarriedSetCutMarkers(Player* player, ROWOWIdentity& identity)
 {
     // LoadIdentityRows, before its row (review M1 a: a reset deletes the row and keeps the marker).  The identity's own marker and any of the character's.
     // RecordedCarriedSet: the marker's state_found until the row is read (S8: a reset's new identity writes the record back).  A marker with this ID but
-    // another character's guid is not this identity's (review S6: an ID given out again before LoadLastIdentityID counted markers): logged, not used
+    // another character's guid (review S6: an ID given out again before LoadLastIdentityID counted markers) is logged and STILL gates: the put away rows
+    // are keyed by the ID alone, so a load would take that record as a live set (fail closed; whose pending rows they are is W3b's adoption's question)
     identity.IsCarriedSetCut = false;
     identity.IsCharacterCarriedSetCut = false;
     identity.RecordedCarriedSet = ROWOW_CARRIED_SET_NONE;
@@ -849,11 +850,8 @@ void ROWOWMod::ReadCarriedSetCutMarkers(Player* player, ROWOWIdentity& identity)
         {
             Field* fields = result->Fetch();
             if (fields[1].Get<uint32>() != guid)
-            {
-                LOG_ERROR("module.ROWOW", "ROWOWMod::ReadCarriedSetCutMarkers: identity {} of {} ({}) has a carried-set cut marker naming character {}: not used (an identity ID "
-                    "given out twice?)", identity.IdentityID, player->GetName(), guid, fields[1].Get<uint32>());
-                continue;
-            }
+                LOG_ERROR("module.ROWOW", "ROWOWMod::ReadCarriedSetCutMarkers: identity {} of {} ({}) has a carried-set cut marker naming character {}: treated as cut all "
+                    "the same (an identity ID given out twice?)", identity.IdentityID, player->GetName(), guid, fields[1].Get<uint32>());
             identity.IsCharacterCarriedSetCut = true;
             if (fields[0].Get<uint32>() == identity.IdentityID)
             {
