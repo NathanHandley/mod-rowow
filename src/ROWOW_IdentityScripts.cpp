@@ -296,6 +296,11 @@ public:
         }
         ROWOWIdentity* identity = ROWOW->GetIdentity(player);
         bool isROMap = ROWOW->IsROMap(player->GetMapId());
+        // MW-DEV chunk R3 (R3-PLAN C5 a; research 15e D541): into Midgard out of the form, the Primary's identity comes into use first (from the empty
+        // identity: nothing saved, no item moved), so the form below plays it.  After W3b's refusal above, before EnterROForm.  Otherwise EnterROForm
+        // refuses and the session update swaps (C5 b)
+        if (isROMap == true && identity->IsInForm == false)
+            identity = ROWOW->UseMidgardPrimaryIdentityAtArrival(player);
         if (isROMap == true && identity->IsInForm == true)
             ROWOW->SendROFormClientSpellsAndActions(player, *identity); // From one RO map to another: the form's again
         else if (isROMap == true)
@@ -390,6 +395,8 @@ public:
 
     void OnPlayerLogout(Player* player) override
     {
+        if (ROWOW->IsEnabled == true)
+            ROWOW->ClearFormEntryPending(player, "logout"); // MW-DEV chunk R3 (R3-DESIGN-CHECK S5): memory only
         // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): a start store still waiting at the logout (in the form or not: a .ro create off the RO world
         // too) has its unworn items mailed, no bag (the next login's refill gives them).  A mail, not W2.3 (never asked from a logout hook)
         if (ROWOW->IsEnabled == true && ROWOW->IsLoginRefused(player) == false)

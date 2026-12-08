@@ -2440,6 +2440,11 @@ struct ROWOWClassLinks : public DataMap::Base
     std::map<uint16, ROWOWClassLink> LinksByClassID;
     bool IsCheckPending = false; // A linked identity was loaded: its class record is compared with it by the session update (CheckClassProgressAtLoad)
     bool IsIdentitySelectPending = false; // A class switch ended: the identity in use follows the active Ragnarok class at the next update that may
+    // MW-DEV chunk R3 (R3-PLAN C5 b; R3-DESIGN-CHECK S5): EnterROForm was refused on a Ragnarok map because the Primary's identity is not the one in use
+    // yet (the core's arrival repair, a swap the arrival could not do): the session update swaps it in there (UpdateClassIdentity, the Midgard entry) and
+    // enters the form.  Here, not on ROWOWIdentity, which the swap makes again.  Set with IsIdentitySelectPending; cleared when the form is entered, at
+    // an arrival off the Ragnarok maps (CompleteROFormChange) and at logout, one log line when set and one when cleared (ClearFormEntryPending)
+    bool IsFormEntryPending = false;
     bool IsReportPending = false; // A report the core refused for now (a class switch pending): sent again at the next update
     // MW-DEV stage 10 chunk 10.5: the classes a change of roles or alignment closed (OnClassClosed), whose identity's worn set (W3b) the session
     // update mails (MailClosedClassIdentity) once the player is settled; and the saves asked for while the identity had something unsaved.  Memory
@@ -2871,6 +2876,11 @@ public:
     void LoadIdentityRows(Player* player, ROWOWIdentity& identity); // The identity in use (IdentityID), from its rows
     void LoadLastIdentityID();
     char const* GetIdentitySlotBlockedText(Player* player, ROWOWIdentity const& identity) const; // Why the identity in use can't change now, null when it can
+    // MW-DEV chunk R3: its tests after the place (combat, death, busy, then an NPC run), the NPC run's alone, and the Midgard entry's (R3-PLAN C5: on a
+    // Ragnarok map out of the form; from the empty identity only an NPC run refuses)
+    char const* GetIdentityBusyBlockedText(Player* player, ROWOWIdentity const& identity) const;
+    char const* GetIdentityNpcRunBlockedText(Player* player, ROWOWIdentity const& identity) const;
+    char const* GetMidgardEntryBlockedText(Player* player, ROWOWIdentity const& identity) const;
 
     // The Midgard achievements (see ROWOW_ACHIEVEMENT_MIDGARD_*).  The three Has functions tell whether the character has earned the achievement,
     // nothing else (false too while the achievement isn't in the server's Achievement.dbc).  No effect since 18.24c (D622); repurposed later
@@ -3230,7 +3240,16 @@ public:
         ROWOWIdentityFacts* factsOut = nullptr) const;
     // MW-DEV chunk 10.12: the core's CanSeatClassOnMap for a Ragnarok class (ROWOW_ClassHandler.cpp); reason is the player's text
     bool CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 slot, uint32 mapID, std::string& reason) const;
-    bool UseClassIdentity(Player* player, ObjectGuid::LowType identityID);
+    // MW-DEV chunk R3: isMidgardEntry asks GetMidgardEntryBlockedText in place of GetIdentitySlotBlockedText (R3-PLAN C5 b)
+    bool UseClassIdentity(Player* player, ObjectGuid::LowType identityID, bool isMidgardEntry = false);
+    // MW-DEV chunk R3 (R3-PLAN C5, research 15e D541): the Midgard entry.  GetClassLinkInMemory: a class's link from memory only (0 for none, or the links
+    // not read yet), for the map thread and packet handlers.  UseMidgardPrimaryIdentityAtArrival: the arrival (OnPlayerSendInitialPacketsBeforeAddToMap,
+    // the world thread, before the character is added to its map), before EnterROForm: with the Primary a Midgard class whose link is not in use and the
+    // empty identity in use, the link is swapped in now (nothing saved, no item moved); otherwise the deferred path (EnterROForm refuses, the session
+    // update swaps).  The identity in use after it.  ClearFormEntryPending: ROWOWClassLinks::IsFormEntryPending off, logged when it was on (memory only)
+    ObjectGuid::LowType GetClassLinkInMemory(Player const* player, uint16 classID) const;
+    ROWOWIdentity* UseMidgardPrimaryIdentityAtArrival(Player* player);
+    void ClearFormEntryPending(Player* player, char const* why) const;
     // The identity in use saved (W3b: no bags change), its summary written (by identity ID; MW-DEV R2), and the given identity loaded in its place with
     // what the identities share carried over (UseClassIdentity: the one place the identity object is made again).  The caller has asked
     // GetIdentitySlotBlockedText; appendRows (none when empty) adds the caller's rows to the save's transaction.  MW-DEV chunk R3: no save slot.  The

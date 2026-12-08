@@ -367,45 +367,71 @@ namespace
             return cls.world != MW_WORLD_MIDGARD || ROWOW->CanSeatROClassOnMap(player, cls.id, slot, mapId, reason);
         }
 
-        // MW-DEV chunk 10.11: the class the character already has a claim to in Midgard (the core's resolver, step (c)): the identity in use's linked class,
-        // else the first listed offered class whose line holds that identity's job (a Novice: every line's first step, so the first listed class).  Memory only:
-        // the core also asks it from packet handlers (GetLevelForMap), so an identity not loaded yet answers none.  The player's own thread, or the world
-        // thread while the maps are idle.  MW-DEV chunk R1: a Baby's job is read as its adult job (research 32 D1505), and the first class the seat gate
-        // takes comes first (the identity in use eligible for it: its memo, the roles and alignment; R1-DESIGN-CHECK S4); R1 batch 2: with none, none
+        // MW-DEV chunk 10.11: the class the character already has a claim to in Midgard (the core's resolver, step (c)).  Memory only: the core also asks it
+        // from packet handlers (GetLevelForMap), so an identity not loaded yet answers none.  The player's own thread, or the world thread while the maps
+        // are idle.  MW-DEV chunk R3 (R3-PLAN C6, research 15e D533): outside Midgard the identity in use is now the empty one, so the answer no longer
+        // follows it.  In order:
+        //   (0) the identity in use's linked class (an astral Secondary's link in use, or Midgard's own Primary);
+        //   (1) the class linked to the old save-slot pick's identity (the record), when it is offered and not closed by the roles or alignment;
+        //   (2) among the linked classes offered and not closed, the one whose MADE identity is deepest (IsIdentityDeeper, from the summaries; an
+        //       identity never made has no depth and is passed over);
+        //   (3) none: the core's step (c) goes on to the class records and the list (a class with no link: LinkClassIdentity gives it a waiting identity
+        //       or a new one).
+        // Only CustomData.Get, never GetIdentitySummaries or GetClassLinks (either may load from the database).  (R1 batch 2: none until the identity's
+        // rows are loaded, AreRowsLoaded, and the links and summaries read)
         MWClassId GetFirstClassFor(Player const* player) const override
         {
             if (ROWOW->IsEnabled == false || player == nullptr)
                 return MWClassId();
-            // R1 batch 2 (Lane Core's TODO rows from R1-REVIEW N3, N4): none until the identity's rows are loaded (AreRowsLoaded, not IsLoaded: GetIdentity
-            // sets that first, T277) and the links read; none when no class is eligible (the core's step (c) goes on to the records and the list then),
-            // never a line linked to another identity or closed, which the seat gate would only refuse
             ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
             if (identity == nullptr || identity->AreRowsLoaded == false)
                 return MWClassId();
             if (identity->ClassID != 0)
                 return MWClassId(MW_WORLD_MIDGARD, identity->ClassID);
             ROWOWClassLinks const* links = player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey);
-            if (links == nullptr || links->IsLoaded == false)
+            ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries");
+            if (links == nullptr || links->IsLoaded == false || summaries == nullptr || summaries->IsLoaded == false)
                 return MWClassId();
-            uint16 bestEligibleClassID = 0;
-            uint64 bestEligibleOrder = 0;
-            for (uint16 classID : GetClassIDsOfJob(identity->JobID))
+            bool const hasAttributes = player->HasClassMatrixAttributes();
+            auto isOpen = [player, hasAttributes](uint16 classID) -> bool
             {
                 MWClassId const cls(MW_WORLD_MIDGARD, classID);
-                if (sMWClassMgr->GetClassInfo(cls) == nullptr || sMWClassMgr->IsClassOffered(cls) == false)
+                return sMWClassMgr->GetClassInfo(cls) != nullptr && sMWClassMgr->IsClassOffered(cls) == true &&
+                    (hasAttributes == false || player->GetClassClosedReasons(cls) == 0);
+            };
+            // (1)
+            ObjectGuid::LowType const pickID = summaries->GetRecordedPickIdentityID();
+            for (auto const& linkPair : links->LinksByClassID)
+                if (pickID != 0 && linkPair.second.IdentityID == pickID && isOpen(linkPair.first) == true)
+                    return MWClassId(MW_WORLD_MIDGARD, linkPair.first);
+            // (2)
+            uint16 deepestClassID = 0;
+            ObjectGuid::LowType deepestID = 0;
+            ROWOWIdentityFacts deepestFacts;
+            int32 deepestStep = -1;
+            for (auto const& linkPair : links->LinksByClassID)
+            {
+                auto summaryIter = summaries->ByID.find(linkPair.second.IdentityID);
+                if (summaryIter == summaries->ByID.end() || isOpen(linkPair.first) == false)
                     continue;
-                uint64 const order = GetROClassListOrder(classID);
-                if (links->LinksByClassID.count(classID) == 0 && ROWOW->IsInUseIdentityOpenForClass(player, *identity, *links, classID) == true &&
-                    (bestEligibleClassID == 0 || order < bestEligibleOrder))
+                ROWOWIdentityFacts const& facts = summaryIter->second.Facts;
+                int32 step = -1;
+                uint16 memoClassID = 0;
+                bool isMemoContradicted = false;
+                ROWOW->GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
+                if (deepestClassID == 0 || ROWOWMod::IsIdentityDeeper(linkPair.second.IdentityID, facts, step, deepestID, deepestFacts, deepestStep) == true)
                 {
-                    bestEligibleClassID = classID;
-                    bestEligibleOrder = order;
+                    deepestClassID = linkPair.first;
+                    deepestID = linkPair.second.IdentityID;
+                    deepestFacts = facts;
+                    deepestStep = step;
                 }
             }
-            return bestEligibleClassID != 0 ? MWClassId(MW_WORLD_MIDGARD, bestEligibleClassID) : MWClassId();
+            // (3)
+            return deepestClassID != 0 ? MWClassId(MW_WORLD_MIDGARD, deepestClassID) : MWClassId();
         }
 
-        // However it ended, the identity in use is looked at again (a class that left: back to the save slot's identity).  MW-DEV chunk W3b phase B
+        // However it ended, the identity in use is looked at again (a class that left: back to the empty identity, MW-DEV chunk R3).  MW-DEV chunk W3b phase B
         // (G10, G17, PHASEB-PLAN 5.2 and 6): an adoption trigger for every seated Ragnarok class (its class inventory just loaded), and the refill of the
         // adopted classes' empty bag places.  Flags only (the player's thread); the session update does the work
         void OnClassSwitchEnded(Player* player, uint8 /*outcome*/) override
@@ -1033,6 +1059,13 @@ bool ROWOWMod::CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 s
     // (R1 batch 2, N4: the identity's rows loaded, AreRowsLoaded, not only IsLoaded, which GetIdentity sets first: T277)
     if (identity == nullptr || identity->AreRowsLoaded == false || links == nullptr || links->IsLoaded == false)
         return true;
+    // MW-DEV chunk R3 (R3-PLAN C4, N1; T315 d): the rule below holds only in the form, where the identity in use cannot change.  Out of it (entering
+    // Midgard from another world, or standing on a Ragnarok map without the form) any class is seated: a linked class's identity is put in use at the
+    // arrival or the next session update (UseMidgardPrimaryIdentityAtArrival, UpdateClassIdentity), and a class with no link gets one when it is taken
+    // (LinkClassIdentity: a waiting identity, else a new one).  With the empty identity in use outside Midgard the rule would refuse every class.  The
+    // core still asks the matrix, "offered" and the place rule.  (IsInForm is read on the thread that runs the player, which sets it)
+    if (identity->IsInForm == false)
+        return true;
     std::string const className = GetROClassName(classID);
     if (auto linkIter = links->LinksByClassID.find(classID); linkIter != links->LinksByClassID.end())
     {
@@ -1578,20 +1611,90 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
         }
         wantedID = linkIter->second.IdentityID;
     }
+    // MW-DEV chunk R3 (R3-PLAN C5 b, N5; research 15e D541): the Midgard entry, the one change of the identity in use on a Ragnarok map: out of the form,
+    // with the Primary a Midgard class (the class wanted here, GetActiveROClassID's first).  The arrival could not swap its identity in (the core's arrival
+    // repair seated the class on the map thread; an NPC run held the identity; a made identity was still in use), so EnterROForm refused and left
+    // IsFormEntryPending: the swap runs here, then the form starts
+    MWActiveClass const& primary = player->GetPrimaryClass();
+    bool const isMidgardEntry = IsROMap(player->GetMapId()) == true && identity->IsInForm == false && primary.IsSet() && primary.cls.world == MW_WORLD_MIDGARD &&
+        primary.cls.id == classID;
     if (wantedID == identity->IdentityID) // (R3: a swap to 0 is one too; the early return was "wantedID == 0 ||" before)
     {
         links->IsIdentitySelectPending = false;
         identity->ClassID = GetIdentityClassID(player, identity->IdentityID);
+        if (isMidgardEntry == true && links->IsFormEntryPending == true)
+            EnterROForm(player); // (Swapped in elsewhere since the refusal)
         return;
     }
-    // Out of the form and its world, with nothing under way (as the page's slot change, an NPC run holding the identity included): else at a later update
-    if (GetIdentitySlotBlockedText(player, *identity) != nullptr)
+    // Out of the form and its world, with nothing under way (as the page's slot change was, an NPC run holding the identity included): else at a later
+    // update.  The Midgard entry asks its own guards (GetMidgardEntryBlockedText: from the empty identity only an NPC run)
+    if ((isMidgardEntry == true ? GetMidgardEntryBlockedText(player, *identity) : GetIdentitySlotBlockedText(player, *identity)) != nullptr)
         return;
-    if (UseClassIdentity(player, wantedID) == true)
+    if (UseClassIdentity(player, wantedID, isMidgardEntry) == true)
+    {
         links->IsIdentitySelectPending = false;
+        if (isMidgardEntry == true)
+            EnterROForm(player); // In the world: CompleteROFormChange finishes the arrival's part at once; IsFormEntryPending is cleared when the form is on
+    }
 }
 
-bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID)
+ObjectGuid::LowType ROWOWMod::GetClassLinkInMemory(Player const* player, uint16 classID) const
+{
+    // MW-DEV chunk R3: CustomData.Get only (GetClassLinks may read the database): 0 for no link, or the links not read yet
+    ROWOWClassLinks const* links = player != nullptr ? player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey) : nullptr;
+    if (links == nullptr || links->IsLoaded == false)
+        return 0;
+    auto linkIter = links->LinksByClassID.find(classID);
+    return linkIter != links->LinksByClassID.end() ? linkIter->second.IdentityID : 0;
+}
+
+ROWOWIdentity* ROWOWMod::UseMidgardPrimaryIdentityAtArrival(Player* player)
+{
+    // MW-DEV chunk R3 (R3-PLAN C5 a, N4; research 15e 2.2, D541): an arrival on a Ragnarok map out of the form (the login, or MSG_MOVE_WORLDPORT_ACK: the
+    // world thread, the maps idle, the character in no map yet), before EnterROForm.  The border seated the Primary on the old map; its identity comes into
+    // use here, so the form plays it from its first tick.  Only from the empty identity (R3-DESIGN-CHECK S8: a made identity in use, a stale one whose exit
+    // swap was still waiting or an astral Secondary's, is left to the session update, which saves it), and only with no NPC run holding it (S3: the
+    // swap erases the identity object a run's context points to).  Then nothing is saved and no item moves (SwapIdentityInUse from the empty identity),
+    // so the swap is safe before the character is added to its map.  Otherwise EnterROForm refuses and the session update swaps (C5 b)
+    ROWOWIdentity* identity = GetIdentity(player);
+    MWActiveClass const& primary = player->GetPrimaryClass();
+    if (IsEnabled == false || identity->IsInForm == true || IsROMap(player->GetMapId()) == false || primary.IsSet() == false || primary.cls.world != MW_WORLD_MIDGARD)
+        return identity;
+    ObjectGuid::LowType const linkID = GetClassLinkInMemory(player, primary.cls.id);
+    if (linkID == 0 || linkID == identity->IdentityID)
+        return identity; // (No link: EnterROForm logs it)
+    if (identity->IdentityID != 0)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}) arrives on map {}: its Primary {} {}'s identity {} comes into use at the session update (identity {} is in use)", player->GetName(),
+            player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, GetROClassName(primary.cls.id), linkID, identity->IdentityID);
+        return identity;
+    }
+    if (GetMidgardEntryBlockedText(player, *identity) != nullptr)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}) arrives on map {}: an NPC run holds the empty identity, so its Primary {} {}'s identity {} comes into use at the session update",
+            player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, GetROClassName(primary.cls.id), linkID);
+        return identity;
+    }
+    bool const wasPageShown = identity->IsPageShown;
+    identity = SwapIdentityInUse(player, linkID);
+    identity->IsPageShown = wasPageShown;
+    LOG_INFO("module.ROWOW", "{} ({}) arrives on map {}: the identity in use is {} ({}) for its Primary {} {}, in place of the empty identity (nothing saved)",
+        player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), linkID, identity->Exists == true ? "made" : "not made yet: the form makes it",
+        primary.cls.id, GetROClassName(primary.cls.id));
+    return identity;
+}
+
+void ROWOWMod::ClearFormEntryPending(Player* player, char const* why) const
+{
+    // MW-DEV chunk R3 (R3-DESIGN-CHECK S5): memory only (CustomData.Get: never a load at logout)
+    ROWOWClassLinks* links = player != nullptr ? player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey) : nullptr;
+    if (links == nullptr || links->IsFormEntryPending == false)
+        return;
+    links->IsFormEntryPending = false;
+    LOG_INFO("module.ROWOW", "{} ({}): the form's entry no longer waits for the Primary's identity ({})", player->GetName(), player->GetGUID().GetCounter(), why);
+}
+
+bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID, bool isMidgardEntry)
 {
     // The identity in use becomes another (the active class's, or none: the empty identity, D531), by SwapIdentityInUse, on the world thread while the
     // maps are idle (UpdateClassIdentity, from the player's session update).  MW-DEV chunk R3 (R3-PLAN P23): no save slot; 0 is accepted (the empty
@@ -1601,7 +1704,7 @@ bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID)
         return false;
     if (identity->IdentityID == identityID)
         return true;
-    if (GetIdentitySlotBlockedText(player, *identity) != nullptr)
+    if ((isMidgardEntry == true ? GetMidgardEntryBlockedText(player, *identity) : GetIdentitySlotBlockedText(player, *identity)) != nullptr)
         return false;
     bool wasPageShown = identity->IsPageShown;
     ObjectGuid::LowType oldIdentityID = identity->IdentityID;
