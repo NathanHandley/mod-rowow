@@ -64,7 +64,8 @@
 //   changes jobs as before.  MW-DEV chunk R1 (research 32 D1500 to D1505): a Baby is a state of an identity on its line's class: it goes on to the Baby
 //   job of the next step (never a transcendent one), an adoption takes the Baby job of its own step, and a Baby never becomes an adult again.
 // - D367: a Ragnarok class owns no spell or skill line of the character's tables (its skills are its identity's temporary spells, learned only in the
-//   form).  D368: no comparable equipment groups (its gear is the identity's world equipment set).  D369: no carried class inventory.  The travel spells
+//   form).  D368: no comparable equipment groups (its gear is the identity's world equipment set).  D369 (no carried class inventory) is reversed by
+//   MW-DEV chunk W3b phase B (D580): its class inventory holds its bags, and a cut identity's set is adopted into it (RunAdoption).  The travel spells
 //   are character-wide.
 // - MW-DEV chunk 10.10 (research 15a section 4): CanBePrimary says true, so a Ragnarok class may be the Primary through the class switch engine (where it
 //   may be is chunk 10.11's place rule; until then a GM's .mwclass set, in place).  Its level is then the character's: a report (SetClassProgress)
@@ -1682,7 +1683,7 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     // 2. Only while nothing the identity's things can be part of is under way (GetIdentitySlotBlockedText's: the RO world or form, combat, death, a trade,
     //    a loot, a cast, a world travel, an NPC run holding it).
     // 3. MW-DEV chunk W3b (research 19 X12, plan G11): the WORN set only.  The carried half is gone with the carried sets: a Ragnarok class's bags are its
-    //    class inventory, which the core mails itself (_MailClosedClassEquipment's candidates, before it hands the class here: W3B-PHASE-B(W2.5, D589)),
+    //    class inventory, which the core mails itself (_MailClosedClassEquipment's candidates, before it hands the class here: W2a's W2.5, D589),
     //    a cut identity's set waits in the pending table for its adoption, and an identity the cut has not marked keeps its old put away rows (record,
     //    never read: the next start's cut moves them).
     // 4. Memory and the database agree: nothing of the worn set has a change not saved yet (else a save is asked for and a later update looks again, at

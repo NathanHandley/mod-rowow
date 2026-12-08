@@ -23,6 +23,7 @@
 #include "Log.h"
 #include "MWStandby.h"
 #include "MWWorlds.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "QueryResult.h"
@@ -1150,9 +1151,52 @@ bool ROWOWMod::HandleCarriedListCommand(ChatHandler* handler, std::string const&
         }
         SendLine(handler, Acore::StringFormat("identity={} row={} carried_set={} in_form={} stowed_rows={} pending_rows={} marker={}", identityID, hasRow == true ? 1 : 0,
             uint32(carriedSet), uint32(inForm), stowedRows, pendingRows, markerText));
+        // MW-DEV chunk W3b phase B (W3b-PLAN section 6): the linked class, its class inventory's rows (world 1, the class's record keys) and how many
+        // Adventurer's Bags sit at its bag places
+        if (context.Has("mod_rowow_class_identity") == true && context.Has("mw_character_class") == true && context.Has("mw_character_inventory") == true)
+        {
+            if (QueryResult result = CharacterDatabase.Query("SELECT `link`.`class_id`, (SELECT COUNT(*) FROM `mw_character_inventory` `ci` WHERE `ci`.`guid` = `link`.`guid` AND "
+                "`ci`.`world` = {0} AND `ci`.`class_key` IN (SELECT `cc`.`class_key` FROM `mw_character_class` `cc` WHERE `cc`.`guid` = `link`.`guid` AND `cc`.`world` = {0} AND "
+                "`cc`.`class_id` = `link`.`class_id`)) AS `class_rows`, (SELECT COUNT(*) FROM `mw_character_inventory` `ci` JOIN `item_instance` `ii` ON `ii`.`guid` = `ci`.`item` "
+                "WHERE `ci`.`guid` = `link`.`guid` AND `ci`.`world` = {0} AND `ci`.`bag` = 0 AND `ci`.`slot` BETWEEN 19 AND 22 AND `ii`.`itemEntry` = {1} AND `ci`.`class_key` IN "
+                "(SELECT `cc`.`class_key` FROM `mw_character_class` `cc` WHERE `cc`.`guid` = `link`.`guid` AND `cc`.`world` = {0} AND `cc`.`class_id` = `link`.`class_id`)) AS "
+                "`start_bags` FROM `mod_rowow_class_identity` `link` WHERE `link`.`guid` = {2} AND `link`.`identity` = {3}", uint32(MW_WORLD_MIDGARD), StartBagItemTemplateID,
+                guid, identityID))
+                SendLine(handler, Acore::StringFormat("identity={} class={} class_rows={} adventurers_bags_at_bag_places={}", identityID,
+                    result->Fetch()[0].Get<uint16>(), result->Fetch()[1].Get<uint64>(), result->Fetch()[2].Get<uint64>()));
+            else
+                SendLine(handler, Acore::StringFormat("identity={} class=none", identityID));
+        }
         if (markerText == "none" && hasRow == true)
             unmarkedIdentities.push_back({ identityID, carriedSet });
     }
+    // MW-DEV chunk W3b phase B (W3b-PLAN section 6, PHASEB-PLAN B22): an online character's adoption state, read from its memory (a console or chat
+    // command: the world thread, the maps idle, as GM .mwclass info reads it)
+    if (Player* online = ObjectAccessor::FindPlayerByLowGUID(guid))
+    {
+        if (ROWOWClassLinks const* links = online->CustomData.Get<ROWOWClassLinks>("ROWOWClassLinks"))
+        {
+            auto joinClassIDs = [](std::set<uint16> const& classIDs)
+            {
+                std::string text;
+                for (uint16 classID : classIDs)
+                    text += Acore::StringFormat("{}{}", text.empty() == true ? "" : ",", classID);
+                return text.empty() == true ? std::string("none") : text;
+            };
+            std::string backOffText;
+            uint32 const nowMS = getMSTime();
+            for (auto const& retryPair : links->AdoptionRetryAtMS)
+                backOffText += Acore::StringFormat("{}{}:{}ms", backOffText.empty() == true ? "" : ",", retryPair.first, int32(retryPair.second - nowMS) > 0 ?
+                    retryPair.second - nowMS : 0);
+            ROWOWIdentity const* identity = online->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+            SendLine(handler, Acore::StringFormat("online=1 adoption_pending={} adoption_back_off={} adoption_stopped={} adopted={} refill_pending={} start_store_pending={} "
+                "start_store_items={}", joinClassIDs(links->AdoptionClassIDs), backOffText.empty() == true ? std::string("none") : backOffText,
+                joinClassIDs(links->AdoptionStoppedClassIDs), joinClassIDs(links->AdoptedClassIDs), links->IsRefillPending == true ? 1 : 0,
+                identity != nullptr && identity->IsStartStorePending == true ? 1 : 0, identity != nullptr ? identity->StartStoreItems.size() : 0));
+        }
+    }
+    else
+        SendLine(handler, "online=0");
     // What the cut would do now, with the character's identities planned together (all or none, review S2)
     for (std::vector<ROWOWCarriedCutPlan> const& group : PlanCarriedSetCuts(context, unmarkedIdentities))
     {
