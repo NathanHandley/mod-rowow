@@ -2974,6 +2974,7 @@ public:
     void UpdateClassIdentity(Player* player); // The player's update: the checks and the identity select a load or a switch left pending
     bool CanChangeJobOnClassLine(Player* player, ROWOWIdentity const& identity, uint16 jobID) const; // D45: a linked identity's next step only
     bool CanResetLevelOnClassLine(Player* player, ROWOWIdentity const& identity, int32 type) const; // Rebirth only as its line's next step
+    std::string GetBabyLineEndText(Player* player, ROWOWIdentity const& identity) const; // D573: the adoption warning's "A Baby can never be reborn" sentence
     static char const* const ClassLineRefusalText; // "That path is not compatible with your journey."
     // The handler's share (the player's own thread): the link of a class taken (an unaligned identity on its line adopted, else a new identity ID), in
     // its own transaction with the record; the identity in use made the active class's (UseClassIdentity: the slot change's steps, out of the form);

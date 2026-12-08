@@ -457,8 +457,14 @@ bool ROWOWMod::PCAdoptRequest(Player* parent, Player* baby)
         invite.PartnerGUID = partner->GetGUID().GetCounter();
         invite.ExpireTime = uint64(GameTime::GetGameTimeMS().count()) + ROWOW_ADOPT_INVITE_TIME_IN_MS;
     }
-    // clif_Adopt_request
-    SendAddonText(baby, fmt::format("ROWOWADOPT\tQ\t{}\t{}", parent->GetName(), partner->GetName()));
+    // clif_Adopt_request.  MW-DEV chunk R6 (research 15e V.5, D573): then "\t<the no-rebirth sentence>", where the child's line ends as a Baby, which the
+    // popup adds to its "This can't be undone." (an addon without it reads three fields and shows its own text).  The child's identity is read here as
+    // PCTryAdopt just read it.  The sentence names registry rows (mw_class, mw_class_stage), editable in the database: no field or line breaks, no escapes
+    std::string babyLineEndText = GetBabyLineEndText(baby, *GetIdentity(baby));
+    for (char& textChar : babyLineEndText)
+        if (textChar == '\t' || textChar == '\n' || textChar == '\r' || textChar == '|')
+            textChar = ' ';
+    SendAddonText(baby, fmt::format("ROWOWADOPT\tQ\t{}\t{}\t{}", parent->GetName(), partner->GetName(), babyLineEndText));
     SendText(baby, parent->GetName() + " and " + partner->GetName() + " want to adopt you.");
     SendText(parent, "You asked " + baby->GetName() + " to be your child.");
     SendText(partner, parent->GetName() + " asked " + baby->GetName() + " to be your child.");
