@@ -59,9 +59,14 @@ namespace
     char const* const MIGRATION_TABLE = "mod_rowow_identity_carried_migration";
     char const* const PENDING_TABLE = "mod_rowow_identity_carried_pending";
     char const* const STOWED_TABLE = "mod_rowow_identity_stowed_item";
+    // A pre-rewrite EverQuest profile's worn rows: read only on this branch (mod-everquest's own note; the core's import checks each item itself), and the
+    // seed has rows naming items that are in the bags since.  A row there does not hold the item, so it never makes the cut leave an item out (which would
+    // leave it in the record alone, where no code reads it): each overlap is logged and counted (.ro carried check) instead
+    char const* const EVERQUEST_PROFILE_TABLE = "mod_everquest_character_class_inventory";
 
     // Every characters table column that holds an item as a PLACE (research 19 section 3.4: after the cut each item is in exactly one of them).  The cart
-    // stores templates; gifts, refunds, auras and cooldowns are not places
+    // stores templates; gifts, refunds, auras and cooldowns are not places.  mod_everquest_character_class_inventory is listed for the accounting (.ro
+    // carried check's A) but is NOT a place the cut's validity test counts (EVERQUEST_PROFILE_TABLE below)
     struct ROWOWItemPlaceTable
     {
         char const* Name;
@@ -94,6 +99,12 @@ namespace
                 sql += Acore::StringFormat("{}(SELECT COUNT(*) FROM `{}` WHERE `{}` = {})", sql.empty() == true ? "" : " + ", table.Name, table.ItemColumn, itemExpression);
             }
             return sql.empty() == true ? "0" : sql;
+        }
+
+        // How many pre-rewrite EverQuest profile rows name the item (0 when the table does not exist)
+        std::string GetProfileCountSql(std::string const& itemExpression) const
+        {
+            return Has(EVERQUEST_PROFILE_TABLE) == true ? Acore::StringFormat("(SELECT COUNT(*) FROM `{}` WHERE `item` = {})", EVERQUEST_PROFILE_TABLE, itemExpression) : "0";
         }
     };
 
@@ -139,6 +150,7 @@ namespace
         uint8 ToSlot = 0;
         uint32 Entry = 0;
         std::string Problem; // Why a row is left out
+        bool IsInEverQuestProfile = false; // Also named by a pre-rewrite EverQuest profile row (not a place: moved all the same, logged)
     };
 
     // What the cut does (or would do) with one identity: the one planner behind the cut, .ro carried list and .ro carried check, so the report is the cut
@@ -234,8 +246,9 @@ namespace
         // Its own put away row is the only one naming its item (the table's key), so that table is not a place here
         QueryResult result = CharacterDatabase.Query("SELECT `s`.`item_guid`, `s`.`bag`, `s`.`slot`, IF(`ii`.`guid` IS NULL, 0, 1) AS `has_item`, IFNULL(`ii`.`owner_guid`, 0) "
             "AS `owner`, IFNULL(`ii`.`itemEntry`, 0) AS `entry`, (SELECT COUNT(*) FROM `character_inventory` `ci` WHERE `ci`.`item` = `s`.`item_guid`) AS `bag_rows`, {} AS "
-            "`other_places` FROM `mod_rowow_identity_stowed_item` `s` LEFT JOIN `item_instance` `ii` ON `ii`.`guid` = `s`.`item_guid` WHERE `s`.`guid` = {} ORDER BY `s`.`bag`, "
-            "`s`.`slot`, `s`.`item_guid`", context.GetPlaceCountSql("`s`.`item_guid`", { "character_inventory", STOWED_TABLE }), identityID);
+            "`other_places`, {} AS `profile_rows` FROM `mod_rowow_identity_stowed_item` `s` LEFT JOIN `item_instance` `ii` ON `ii`.`guid` = `s`.`item_guid` WHERE `s`.`guid` = {} "
+            "ORDER BY `s`.`bag`, `s`.`slot`, `s`.`item_guid`", context.GetPlaceCountSql("`s`.`item_guid`", { "character_inventory", STOWED_TABLE, EVERQUEST_PROFILE_TABLE }),
+            context.GetProfileCountSql("`s`.`item_guid`"), identityID);
         if (!result)
             return rows;
         do
@@ -249,6 +262,7 @@ namespace
             uint64 const bagRows = fields[6].Get<uint64>();
             uint64 const otherPlaces = fields[7].Get<uint64>();
             read.IsInBagRow = bagRows != 0;
+            read.Row.IsInEverQuestProfile = fields[8].Get<uint64>() != 0;
             if (fields[3].Get<uint64>() == 0)
                 read.Row.Problem = "has no item_instance row";
             else if (uint32(fields[4].Get<uint64>()) != guid)
@@ -432,8 +446,9 @@ namespace
             carriedAreaSql = Acore::StringFormat("({}) OR `ci`.`bag` IN ({})", carriedAreaSql, JoinIDs(bagIDs));
         }
         if (QueryResult result = CharacterDatabase.Query("SELECT `ci`.`bag`, `ci`.`slot`, `ci`.`item`, IF(`ii`.`guid` IS NULL, 0, 1) AS `has_item`, IFNULL(`ii`.`owner_guid`, 0) AS "
-            "`owner`, IFNULL(`ii`.`itemEntry`, 0) AS `entry`, {} AS `other_places` FROM `character_inventory` `ci` LEFT JOIN `item_instance` `ii` ON `ii`.`guid` = `ci`.`item` WHERE "
-            "`ci`.`guid` = {} AND ({}) ORDER BY `ci`.`bag`, `ci`.`slot`", context.GetPlaceCountSql("`ci`.`item`", { "character_inventory" }), guid, carriedAreaSql))
+            "`owner`, IFNULL(`ii`.`itemEntry`, 0) AS `entry`, {} AS `other_places`, {} AS `profile_rows` FROM `character_inventory` `ci` LEFT JOIN `item_instance` `ii` ON "
+            "`ii`.`guid` = `ci`.`item` WHERE `ci`.`guid` = {} AND ({}) ORDER BY `ci`.`bag`, `ci`.`slot`", context.GetPlaceCountSql("`ci`.`item`", { "character_inventory",
+            EVERQUEST_PROFILE_TABLE }), context.GetProfileCountSql("`ci`.`item`"), guid, carriedAreaSql))
         {
             do
             {
@@ -443,6 +458,7 @@ namespace
                 row.FromSlot = fields[1].Get<uint8>();
                 row.Item = fields[2].Get<uint32>();
                 row.Entry = uint32(fields[5].Get<uint64>());
+                row.IsInEverQuestProfile = fields[7].Get<uint64>() != 0;
                 if (fields[3].Get<uint64>() == 0 || uint32(fields[4].Get<uint64>()) != guid || fields[6].Get<uint64>() != 0)
                 {
                     plan.Skip(Acore::StringFormat("item {} in the stock places {}", row.Item, fields[3].Get<uint64>() == 0 ? "has no item_instance row" :
@@ -561,6 +577,12 @@ namespace
             for (ROWOWCarriedCutRow const& row : plan.LeftOutRows)
                 LOG_ERROR("module.ROWOW", "Carried-set cut: identity {} (character {}): put away item {} (entry {}) at {} {}: left out (its row stays as a record)", plan.IdentityID,
                     plan.CharacterGUID, row.Item, row.Entry, GetRowPlaceText(row.FromBag, row.FromSlot), row.Problem);
+            for (std::vector<ROWOWCarriedCutRow> const* rows : { &plan.MovedRows, &plan.ReturnedRows })
+                for (ROWOWCarriedCutRow const& row : *rows)
+                    if (row.IsInEverQuestProfile == true)
+                        LOG_ERROR("module.ROWOW", "Carried-set cut: identity {} (character {}): item {} (entry {}) is also named by a pre-rewrite EverQuest profile row "
+                            "(mod_everquest_character_class_inventory, read only, not a place): it moves with its set all the same", plan.IdentityID, plan.CharacterGUID,
+                            row.Item, row.Entry);
             for (ROWOWCarriedCutRow const& row : plan.MovedRows)
                 if (MWWorlds::GetItemWorld(row.Entry) != MW_WORLD_MIDGARD)
                     LOG_INFO("module.ROWOW", "Carried-set cut: identity {} (character {}): item {} (entry {}) is not a Midgard item and moves with the Ragnarok set (research 19 "
@@ -798,7 +820,11 @@ bool ROWOWMod::HandleCarriedCheckCommand(ChatHandler* handler)
             "`mod_rowow_identity_slot` `sl` ON `sl`.`identity` = `s`.`guid` WHERE `ii`.`owner_guid` <> IF(`s`.`guid` < 2147483648, `s`.`guid`, `sl`.`guid`)");
     // (Q8 of the identities the cut would still read: a cut identity's record rows name items that are in the pending table now)
     sendCount("q8.unmarked_put_away_elsewhere", Acore::StringFormat("SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_stowed_item` `s` WHERE {} <> 0 AND NOT EXISTS (SELECT 1 "
-        "FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`identity` = `s`.`guid`)", context.GetPlaceCountSql("`s`.`item_guid`", { "character_inventory", STOWED_TABLE })));
+        "FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`identity` = `s`.`guid`)", context.GetPlaceCountSql("`s`.`item_guid`", { "character_inventory", STOWED_TABLE,
+        EVERQUEST_PROFILE_TABLE })));
+    if (context.Has(EVERQUEST_PROFILE_TABLE) == true)
+        sendCount("eq_profile_overlap.unmarked_put_away", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity_stowed_item` `s` JOIN `mod_everquest_character_class_inventory` `e` ON "
+            "`e`.`item` = `s`.`item_guid` WHERE NOT EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`identity` = `s`.`guid`)");
     sendCount("q9.state0_with_put_away_rows", "SELECT COUNT(*) AS `n` FROM `mod_rowow_identity` `i` WHERE `i`.`carried_set` = 0 AND EXISTS (SELECT 1 FROM "
         "`mod_rowow_identity_stowed_item` `s` WHERE `s`.`guid` = `i`.`guid`)");
     if (context.Has("mod_rowow_identity_slot") == true)
