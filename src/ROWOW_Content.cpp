@@ -253,26 +253,39 @@ void ROWOWMod::SendRagnarokContentMissingMessage(Player* player) const
 bool ROWOWMod::GetContentWayOut(Player* player, uint32& mapIDOut, float& xOut, float& yOut, float& zOut, float& oOut)
 {
     // Where a character without the content is put when it's in the RO world: its identity's return point (where it came in from), else its home,
-    // else where its race and class start.  Before the identity is loaded (a login, OnPlayerLoadFromDB) the return point is read from its rows
+    // else where its race and class start.  Before the identity's rows are loaded (a login, OnPlayerLoadFromDB) the return point is read from its rows.
+    // MW-DEV chunk R2 (R2-PLAN B5, R2-DESIGN-CHECK N4): memory only once the rows are loaded (AreRowsLoaded, R1 batch 2; was IsLoaded, which GetIdentity
+    // sets before them: in that window the rows are read now, where an unset return point sent it home before, a deliberate change)
     ROWOWPosition returnPosition;
     ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-    if (identity != nullptr && identity->IsLoaded == true)
+    if (identity != nullptr && identity->AreRowsLoaded == true)
         returnPosition = identity->ReturnPosition;
     else
     {
+        // The identity the load will put in use: with a Ragnarok class active, that class's link (MW-DEV stage 10 chunk 10.3: SelectActiveClassIdentityAtLoad);
+        // else the slot picked as recorded (mod_rowow_identity_character.slot and its slot row: a read-only record, the picker's until R3; slot 1's
+        // identity is the character's own GUID).  The same answer as before (the slot read first, the link over it), one read fewer with a class
         ObjectGuid::LowType guid = player->GetGUID().GetCounter();
-        uint32 identityID = guid; // Slot 1's identity is the character's own GUID
-        if (QueryResult result = CharacterDatabase.Query("SELECT `slot` FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid))
-        {
-            uint8 slot = result->Fetch()[0].Get<uint8>();
-            if (slot > 1)
-                if (QueryResult slotResult = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {} AND `slot` = {}", guid, slot))
-                    identityID = slotResult->Fetch()[0].Get<uint32>();
-        }
-        // MW-DEV stage 10 chunk 10.3: with a Ragnarok class active, the identity in use is that class's (SelectActiveClassIdentityAtLoad), so its return point
+        uint32 identityID = guid;
+        bool isLinked = false;
         if (uint16 classID = GetActiveROClassID(player); classID != 0)
+        {
             if (QueryResult linkResult = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {} AND `class_id` = {}", guid, classID))
+            {
                 identityID = linkResult->Fetch()[0].Get<uint32>();
+                isLinked = true;
+            }
+        }
+        if (isLinked == false)
+        {
+            if (QueryResult result = CharacterDatabase.Query("SELECT `slot` FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid))
+            {
+                uint8 slot = result->Fetch()[0].Get<uint8>();
+                if (slot > 1)
+                    if (QueryResult slotResult = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {} AND `slot` = {}", guid, slot))
+                        identityID = slotResult->Fetch()[0].Get<uint32>();
+            }
+        }
         if (QueryResult result = CharacterDatabase.Query("SELECT `return_map`, `return_x`, `return_y`, `return_z`, `return_o` FROM `mod_rowow_identity` WHERE `guid` = {}", identityID))
         {
             Field* fields = result->Fetch();

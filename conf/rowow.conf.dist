@@ -71,20 +71,6 @@ ROWOW.WeightLimit = 0
 
 ###################################################################################################
 #
-# 	ROWOW.BabyJobs
-#		Whether a character can become a Baby (Baby Novice and the Baby jobs), which only adoption
-#		does.  0: adoption is refused, so nobody new becomes a Baby (a character that already is
-#		one stays one).  1: adoption as in rAthena (the release's setting).  A Baby keeps its
-#		class: it goes on to the Baby job of each next step, up to its line's second job
-#		(no rebirth).  A file without this line counts as 1
-#	Default: 1
-#
-###################################################################################################
-
-ROWOW.BabyJobs = 1
-
-###################################################################################################
-#
 # 	ROWOW.DisabledMap.Relocate
 #		Takes a player out of a map disabled with `.disable add map` (once `.reload disables` or a
 #		restart puts it in effect), and out of one it logs in to.  Players are kept out of
@@ -113,3 +99,24 @@ ROWOW.DisabledMap.CheckIntervalInMS = 2000
 ROWOW.DisabledMap.SafeZone.EverQuest = "774 -315.57 247.207 -1.20227 0"
 ROWOW.DisabledMap.SafeZone.WoW = "1 943.8553 -2508.1083 211.24648 2.627098"
 ROWOW.DisabledMap.SafeZone.Ragnarok = "2453 -775.5651 -2092.5898 -0.20981227 0"
+
+###################################################################################################
+#
+# 	ROWOW.CarriedSetCut
+#		MW-DEV chunk W3a (MWDevNotes research 19 section 3.4): at each start, every Ragnarok identity
+#		not cut yet has its put away carried set moved out of the old tables into
+#		mod_rowow_identity_carried_pending (a character saved in Midgard gets its own bags back into
+#		its main bags), and is marked in mod_rowow_identity_carried_migration.  Its old rows
+#		(mod_rowow_identity.carried_set, mod_rowow_identity_stowed_item) are kept as a record and are
+#		never read again, whatever this setting says later.  Until the class inventories (chunk W3b)
+#		a character with a cut identity swaps no carried set: it plays from its main bags and cannot
+#		wear Ragnarok gear.  So for data proofs only: leave it at 0 on any realm players use.
+#		There is no way back but the database backup taken before the first start with 1.  NEVER
+#		start an older worldserver (one without this setting) on a database that has been cut: it
+#		would read the old rows again and load a character's own items twice.
+#		0: no cut (identities already cut stay cut).  1: cut at each start
+#	Default: 0
+#
+###################################################################################################
+
+ROWOW.CarriedSetCut = 0

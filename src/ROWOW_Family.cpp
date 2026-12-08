@@ -92,7 +92,6 @@ namespace
             case ROWOW_ADOPT_MORE_CHILDREN: return "You can't adopt more than one child.";
             case ROWOW_ADOPT_LEVEL_70: return "You and your partner must both be at least base level 70 to adopt a child.";
             case ROWOW_ADOPT_MARRIED: return "You can't adopt a married character.";
-            case ROWOW_ADOPT_BABY_JOBS_DISABLED: return "Adoption is not available right now.";
             // MW-DEV chunk R1 (research 32 D1504): a Novice on a line whose next job has no Baby job (Gunslinger, Ninja, Star Gladiator, Soul Linker)
             case ROWOW_ADOPT_NO_BABY_LINE: return babyName + "'s " + className + " line has no Baby jobs: a Baby " + className + " could never leave the Novice.";
             default: return "The adoption failed.";
@@ -133,7 +132,11 @@ void ROWOWMod::LoadFamilyData()
             family.IsRingRemovalPending = fields[5].Get<uint8>() != 0;
         } while (result->NextRow());
     }
-    if (QueryResult result = CharacterDatabase.Query("SELECT `identity`, `guid` FROM `mod_rowow_identity_slot`"))
+    // MW-DEV chunk R2 (R2-PLAN B3): whose identity each is, from every record of it: the save slot rows (a read-only record), the links and the placement
+    // rows (an identity in no save slot: a class's new one, one a GM unlinked), in one read.  A save slot row wins where two disagree (the answer of before
+    // R2 for an identity in a save slot; GetIdentityCharacterGUID's own read takes the slot row first too)
+    if (QueryResult result = CharacterDatabase.Query("SELECT `identity`, `guid`, 0 AS `record_order` FROM `mod_rowow_identity_slot` UNION SELECT `identity`, `guid`, 1 FROM "
+        "`mod_rowow_class_identity` UNION SELECT `identity`, `guid`, 2 FROM `mod_rowow_identity_placement` ORDER BY `record_order` DESC"))
     {
         do
         {
@@ -169,7 +172,8 @@ ROWOWFamily ROWOWMod::GetFamily(Player* player)
 
 ObjectGuid::LowType ROWOWMod::GetIdentityCharacterGUID(ObjectGuid::LowType identityID)
 {
-    // Slot 1's identity is the character's GUID; the others' are in mod_rowow_identity_slot (cached when loaded and when linked)
+    // Slot 1's identity is the character's GUID; the others' are in mod_rowow_identity_slot, mod_rowow_class_identity or mod_rowow_identity_placement
+    // (cached when loaded, MW-DEV chunk R2: from all three, and when linked).  The name is kept (R2-PLAN C5; 15e 6.4 called it GetIdentityOwnerGUID)
     if (identityID == 0)
         return 0;
     if (identityID < ROWOW_IDENTITY_ID_SLOT_START)
@@ -183,8 +187,10 @@ ObjectGuid::LowType ROWOWMod::GetIdentityCharacterGUID(ObjectGuid::LowType ident
     }
     // MW-DEV stage 10 chunk 10.3: or a Ragnarok class's identity in no save slot (mod_rowow_class_identity); MW-DEV chunk R1: or one named only by its
     // placement row (a GM unlinked it: mod_rowow_identity_placement, the identity -> character index)
-    QueryResult result = CharacterDatabase.Query("SELECT `guid` FROM `mod_rowow_identity_slot` WHERE `identity` = {} UNION SELECT `guid` FROM `mod_rowow_class_identity` WHERE `identity` = {} "
-        "UNION SELECT `guid` FROM `mod_rowow_identity_placement` WHERE `identity` = {}", identityID, identityID, identityID);
+    // (MW-DEV chunk R2's fix batch, R2-REVIEW N4: the slot row first, then the link, then the placement row, by an explicit order)
+    QueryResult result = CharacterDatabase.Query("SELECT `guid`, 0 AS `record_order` FROM `mod_rowow_identity_slot` WHERE `identity` = {} UNION SELECT `guid`, 1 FROM "
+        "`mod_rowow_class_identity` WHERE `identity` = {} UNION SELECT `guid`, 2 FROM `mod_rowow_identity_placement` WHERE `identity` = {} ORDER BY `record_order` LIMIT 1",
+        identityID, identityID, identityID);
     if (!result)
         return 0;
     ObjectGuid::LowType characterGUID = result->Fetch()[0].Get<uint32>();
@@ -382,10 +388,7 @@ bool ROWOWMod::PCDivorce(Player* sd)
 int32 ROWOWMod::PCTryAdopt(Player* p1, Player* p2, Player* baby, bool isAnswer)
 {
     // pc_try_adopt, in its order.  isAnswer: the child's own yes (its adopt_invite is the one asked, cleared before pc_adoption)
-    // MergedWorlds: no adoption at all while Baby jobs are off (ROWOW.BabyJobs), since adoption is what makes a Baby.  Every way in (the request,
-    // the child's answer, pc_adoption) asks this first
-    if (ConfigIsBabyJobsEnabled == false)
-        return ROWOW_ADOPT_BABY_JOBS_DISABLED;
+    // MergedWorlds: Baby jobs are always on (Nathan, O-039, 2026-12-08), so adoption is never refused for the setting (ROWOW.BabyJobs is gone)
     if (p1 == nullptr || p2 == nullptr || baby == nullptr || IsInROForm(p1) == false || IsInROForm(p2) == false || IsInROForm(baby) == false)
         return ROWOW_ADOPT_CHARACTER_NOT_FOUND;
     ROWOWIdentity* identity1 = GetIdentity(p1);

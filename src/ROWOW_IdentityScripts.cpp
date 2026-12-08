@@ -584,13 +584,16 @@ public:
         // (in account storage, with another character, in a mail or the guild bank): it goes only with no such egg.  Fame's lists had the character's name
         if (ROWOW->IsEnabled == false)
             return;
-        // A pet's OwnerGUID is the identity that last hatched it (any of the character's save slots'), before the slots' rows go
-        trans->Append("DELETE `pet` FROM `mod_rowow_pet` `pet` WHERE (`pet`.`OwnerGUID` = {} OR `pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {}) OR "
-            "`pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {}) OR "
-            "`pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_identity_placement` WHERE `guid` = {})) AND "
+        // A pet's OwnerGUID is the identity that last hatched it (any of the character's identities), before the identities' rows go.  MW-DEV chunk R2
+        // (R2-PLAN B2): the identities are GetCharacterIdentityIDs' (the GUID, the save slot rows, the links, the placement rows: the set the subqueries
+        // here read before; no cut markers), read as the transaction is built, as DeleteCharacterIdentityRows does
+        std::string ownerIDs;
+        for (ObjectGuid::LowType identityID : ROWOW->GetCharacterIdentityIDs(guid, false))
+            ownerIDs += Acore::StringFormat("{}{}", ownerIDs.empty() == true ? "" : ",", identityID);
+        trans->Append("DELETE `pet` FROM `mod_rowow_pet` `pet` WHERE `pet`.`OwnerGUID` IN ({}) AND "
             "NOT EXISTS (SELECT 1 FROM `item_instance` `egg` WHERE (`egg`.`owner_guid` <> {} OR `egg`.`guid` IN (SELECT `item` FROM `account_bank_item`)) AND "
             "SUBSTRING_INDEX(SUBSTRING_INDEX(`egg`.`enchantments`, ' ', {}), ' ', -1) COLLATE utf8mb4_bin = CAST(`pet`.`PetID` + {} AS CHAR) COLLATE utf8mb4_bin)",
-            guid, guid, guid, guid, guid, uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1, ROWOW_ITEM_PET_ENCHANTMENT_START); // MW-DEV 10.3: and a Ragnarok class's identity in no save slot; R1: and one with only a placement row (a GM's unlink)
+            ownerIDs, guid, uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1, ROWOW_ITEM_PET_ENCHANTMENT_START);
         ROWOW->DeleteCharacterIdentityRows(guid, trans);
         ROWOW->LoadFameLists(guid);
     }
@@ -1237,6 +1240,13 @@ public:
             { "swap",   HandleROPlacementSwapCommand,   SEC_GAMEMASTER, Console::No },
         };
 
+        // MW-DEV chunk W3a (research 19 section 3.4): read only, by name or guid, so the console reaches them (`mw gm`)
+        static ChatCommandTable carriedCommandTable =
+        {
+            { "list",  HandleROCarriedListCommand,  SEC_GAMEMASTER, Console::Yes },
+            { "check", HandleROCarriedCheckCommand, SEC_GAMEMASTER, Console::Yes },
+        };
+
         static ChatCommandTable npcCommandTable =
         {
             { "talk",   HandleRONpcTalkCommand,   SEC_GAMEMASTER, Console::No },
@@ -1403,6 +1413,7 @@ public:
             { "striprate", HandleROStripRateCommand, SEC_GAMEMASTER, Console::No },
             { "identity", identityCommandTable },
             { "placement", placementCommandTable },
+            { "carried",  carriedCommandTable },
             { "npc",      npcCommandTable },
             { "quest",    questCommandTable },
             { "room",     roomCommandTable },
@@ -3487,6 +3498,21 @@ public:
         return ROWOW->HandleContentCommand(handler, modeText.value_or(""), nameText.value_or(""));
     }
 
+    // MW-DEV chunk W3a: .ro carried list <character name or guid> | check (ROWOW_CarriedSetCut.cpp)
+    static bool HandleROCarriedListCommand(ChatHandler* handler, std::string characterText)
+    {
+        if (ROWOW->IsEnabled == false)
+            return false;
+        return ROWOW->HandleCarriedListCommand(handler, characterText);
+    }
+
+    static bool HandleROCarriedCheckCommand(ChatHandler* handler)
+    {
+        if (ROWOW->IsEnabled == false)
+            return false;
+        return ROWOW->HandleCarriedCheckCommand(handler);
+    }
+
     // The page's save slot drop-down (Nathan 2026-11-09): the slot picked (1 to 3), and the rename of the slot in use
     static bool HandleROSlotCommand(ChatHandler* handler, uint32 slot)
     {
@@ -3651,6 +3677,8 @@ public:
     static bool HandleROIdentityResetCommand(ChatHandler* handler)
     {
         // Deletes the identity and its carried set's items, so the next entry into the RO world makes a new one (at once, when in the RO world now)
+        if (ROWOW->IsEnabled == false) // MW-DEV W3a (review S1): with the module off no identity is loaded as the gates see it
+            return false;
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || player->IsBeingTeleportedFar() == true)
             return false;
@@ -3659,6 +3687,8 @@ public:
         // form's values for the character's own), so the character's own values and carried set are back on it and the identity's set is put away
         ROWOW->GetIdentity(player)->IsLeavingForReset = true;
         ROWOW->LeaveROForm(player);
+        // (MW-DEV W3a, review N7: a cut identity passes this test only because its CarriedSet is NONE in memory: its set is in the pending table, the
+        // character's own set in its bags, and its put away rows are a record that DeleteIdentityRows keeps)
         if (ROWOW->GetIdentity(player)->CarriedSet == ROWOW_CARRIED_SET_RO) // The put away set is the character's own: deleting it would lose it
         {
             ROWOW->GetIdentity(player)->IsLeavingForReset = false;
@@ -3677,7 +3707,7 @@ public:
         oldIdentity->ItemGUIDsByEquipPosition.clear();
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
         player->SaveToDB(trans, false, false);
-        ROWOW->DeleteIdentityRows(oldIdentity->IdentityID, trans);
+        ROWOW->DeleteIdentityRows(oldIdentity->IdentityID, player->GetGUID().GetCounter(), false, trans);
         CharacterDatabase.CommitTransaction(trans); // Before the new identity's save, which is queued after it
         ROWOWScriptVariables accountVariables = oldIdentity->AccountVariables;
         std::array<ROWOWIdentitySlot, ROWOW_IDENTITY_SLOT_COUNT> slots = oldIdentity->Slots;
@@ -3695,11 +3725,14 @@ public:
         bool isWarcraftHPRegen = oldIdentity->IsWarcraftHPRegen;
         bool isFiveSecondRuleSPRegen = oldIdentity->IsFiveSecondRuleSPRegen;
         uint8 hiddenLookMask = oldIdentity->HiddenLookMask;
-        if (slots[slot - 1].IdentityID == identityID) // MW-DEV 10.3: a Ragnarok class's identity in use may be in no save slot (the slot's own is untouched)
-        {
-            slots[slot - 1].Exists = false;
-            slots[slot - 1].HasRiding = false;
-        }
+        // MW-DEV chunk W3a (review M1 b, S8): the ID is used again and its marker stays, so the new identity is cut too (it never swaps), and its saves
+        // write the record's carried_set back
+        bool isCarriedSetCut = oldIdentity->IsCarriedSetCut;
+        bool isCharacterCarriedSetCut = oldIdentity->IsCharacterCarriedSetCut;
+        uint8 recordedCarriedSet = oldIdentity->RecordedCarriedSet;
+        // MW-DEV chunk R2 (R2-PLAN A14): the reset identity's summary goes (not made now), by its ID, in a save slot or not (a Ragnarok class's identity in
+        // use may be in no save slot); its next put away writes it again (UpdateIdentitySummary)
+        ROWOW->GetIdentitySummaries(player)->ByID.erase(identityID);
         player->CustomData.Erase("ROWOWIdentity");
         ROWOWIdentity* identity = player->CustomData.GetDefault<ROWOWIdentity>("ROWOWIdentity");
         identity->IsLoaded = true;
@@ -3721,6 +3754,9 @@ public:
         identity->IsWarcraftHPRegen = isWarcraftHPRegen;
         identity->IsFiveSecondRuleSPRegen = isFiveSecondRuleSPRegen;
         identity->HiddenLookMask = hiddenLookMask;
+        identity->IsCarriedSetCut = isCarriedSetCut;
+        identity->IsCharacterCarriedSetCut = isCharacterCarriedSetCut;
+        identity->RecordedCarriedSet = recordedCarriedSet;
         identity->AccountVariables = accountVariables;
         if (wasInForm == true)
             ROWOW->EnterROForm(player);

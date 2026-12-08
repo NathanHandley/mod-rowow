@@ -60,6 +60,7 @@ public:
         ROWOW->LoadMapGridData();
         ROWOW->LoadIdentityData();
         ROWOW->LoadLastIdentityID();
+        ROWOW->RunCarriedSetCut(); // MW-DEV chunk W3a: the cut when ROWOW.CarriedSetCut is on, and the markers' state the gates read (no session yet)
         ROWOW->LoadStatusData();
         ROWOW->LoadBattleData();
         ROWOW->LoadMobSpawnData();

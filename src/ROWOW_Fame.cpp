@@ -84,7 +84,8 @@ void ROWOWMod::LoadFameLists(ObjectGuid::LowType skippedGUID)
         for (ROWOWJobMapID const& jobMapID : ROWOWJobMapIDs)
             if ((uint64(jobMapID.MapID) & ROWOW_MAPID_SECONDMASK) == GetFameMapID(fameType))
                 jobIDs += fmt::format("{}{}", jobIDs.empty() == true ? "" : ",", jobMapID.JobID);
-        // An identity in another save slot than the first is keyed by its own ID: its character is its slot's (the lists name the character, as forged items do)
+        // An identity in another save slot than the first is keyed by its own ID: its character is its slot's (the lists name the character, as forged items do).
+        // MW-DEV chunk R2 (R2-PLAN B4): the slot rows are a read-only record now; the links and placement rows (MW-DEV 10.3, R1) name every other identity's
         QueryResult result = CharacterDatabase.Query("SELECT c.`guid`, i.`fame`, c.`name` FROM `mod_rowow_identity` i LEFT JOIN `mod_rowow_identity_slot` s ON s.`identity` = i.`guid` "
             "LEFT JOIN `mod_rowow_class_identity` ci ON ci.`identity` = i.`guid` " // MW-DEV 10.3: a Ragnarok class's identity in no save slot
             "LEFT JOIN `mod_rowow_identity_placement` ip ON ip.`identity` = i.`guid` " // MW-DEV R1: one named only by its placement row (a GM's unlink)

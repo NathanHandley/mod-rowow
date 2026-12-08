@@ -164,7 +164,7 @@ char ROWOWMod::GetWorldIdentityLock(Player* player, uint8 world, uint8 worldIden
     {
         if (world == ROWOW_WORLD_MIDGARD)
             return ROWOW_WORLD_IDENTITY_LOCK_NONE;
-        if (HasAnyIdentity(*GetIdentity(player)) == false)
+        if (HasAnyIdentity(player, *GetIdentity(player)) == false)
             return ROWOW_WORLD_IDENTITY_LOCK_NO_RO_CHARACTER;
         return ROWOW_WORLD_IDENTITY_LOCK_NONE;
     }
@@ -253,8 +253,10 @@ bool ROWOWMod::SetWorldIdentity(Player* player, uint8 world, uint8 worldIdentity
 
 uint32 ROWOWMod::GetWorldIdentityRagnarokLookSpellID(Player* player)
 {
-    // The Ragnarok identity's body: the job sprite shown (GetIdentityLookIllusionSpellID: the one picked, else the job of the save slot in use), in the
-    // form riding its Peco.  Out of Midgard with nothing picked and no character in the slot in use, the first slot's that has one.
+    // The Ragnarok identity's body: the job sprite shown (GetIdentityLookIllusionSpellID: the one picked, else the job of the identity in use), in the
+    // form riding its Peco.  Out of Midgard with nothing picked and nothing shown by the identity in use: MW-DEV chunk R2 (D534, R2-PLAN C8) the deepest
+    // made identity's (the summaries, by research 15e 3.3's key: IsIdentityDeeper; the identity in use skipped, R2-DESIGN-CHECK N1) whose job has a
+    // sprite in the character's gender (before R2: the first save slot's that had one).
     // On a WoW mount (in the form: unreachable since 18.24c, kept for A8b's audit) a Peco rider shows its body on foot, which sits on the mount's back (the body on its Peco
     // has no place there); it still rides its Peco, and shows it again once off the mount (UpdateWorldIdentity).
     // Out of Midgard (Nathan 2026-11-10) the body is the one on foot, whatever the RO character's Peco option, but for one case: on a ground mount
@@ -271,11 +273,32 @@ uint32 ROWOWMod::GetWorldIdentityRagnarokLookSpellID(Player* player)
     if (spellID != 0)
         return spellID;
     bool isMale = ROWOWGetOwnGender(player) == GENDER_MALE;
-    for (ROWOWIdentitySlot const& identitySlot : identity->Slots)
+    struct Candidate
     {
-        ROWOWJob const* job = identitySlot.Exists == true ? GetJob(identitySlot.JobID) : nullptr;
-        if (job == nullptr)
+        ObjectGuid::LowType IdentityID = 0;
+        ROWOWIdentityFacts const* Facts = nullptr;
+        int32 Step = -1;
+    };
+    std::vector<Candidate> candidates;
+    for (auto const& summaryPair : GetIdentitySummaries(player)->ByID)
+    {
+        if (summaryPair.first == identity->IdentityID || GetJob(summaryPair.second.Facts.JobID) == nullptr)
             continue;
+        Candidate candidate;
+        candidate.IdentityID = summaryPair.first;
+        candidate.Facts = &summaryPair.second.Facts;
+        uint16 memoClassID = 0;
+        bool isMemoContradicted = false;
+        GetIdentityClassLines(*candidate.Facts, candidate.Step, memoClassID, isMemoContradicted);
+        candidates.push_back(candidate);
+    }
+    std::sort(candidates.begin(), candidates.end(), [](Candidate const& a, Candidate const& b)
+    {
+        return IsIdentityDeeper(a.IdentityID, *a.Facts, a.Step, b.IdentityID, *b.Facts, b.Step);
+    });
+    for (Candidate const& candidate : candidates)
+    {
+        ROWOWJob const* job = GetJob(candidate.Facts->JobID);
         auto illusionSpellIDIter = IllusionSpellIDsByJobKey.end();
         if (IsPecoShownForMount(player, job) == true)
             illusionSpellIDIter = IllusionSpellIDsByJobKey.find(GetIllusionJobKey(job->IllusionJobKey + "_riding", isMale));
@@ -344,15 +367,15 @@ void ROWOWMod::RequestWorldIdentityLookRefresh(Player* player)
 
 bool ROWOWMod::HasLearnedPecoRiding(Player* player)
 {
-    // "Has learned Peco riding" (Nathan 2026-11-10, second ruling): the identity of any of the character's save slots has learned Riding (KN_RIDING,
-    // the one skill a Peco is mounted by: PCSetRiding; it is on the Knight's and the Crusader's trees and their transcendent and baby jobs'),
-    // whatever job sprite is shown.  The slot in use is asked for the skill itself, so learning or losing it counts at once; a slot put away by
-    // what it had when it was last in use (ROWOWIdentitySlot::HasRiding: read with the slots, set when the slot is changed, cleared by a reset)
+    // "Has learned Peco riding" (Nathan 2026-11-10, second ruling): any identity of the character has learned Riding (KN_RIDING, the one skill a Peco
+    // is mounted by: PCSetRiding; it is on the Knight's and the Crusader's trees and their transcendent and baby jobs'), whatever job sprite is shown.
+    // The identity in use is asked for the skill itself, so learning or losing it counts at once; another by what it had when it was last in use
+    // (MW-DEV chunk R2: its summary's HasRiding, in a save slot or not: read with the identity, set at each put away, erased by a reset)
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->Exists == true && PCCheckSkill(*identity, ROWOW_SKILL_KN_RIDING) > 0)
         return true;
-    for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-        if (IsIdentitySlotInUse(*identity, slotIndex) == false && identity->Slots[slotIndex].Exists == true && identity->Slots[slotIndex].HasRiding == true)
+    for (auto const& summaryPair : GetIdentitySummaries(player)->ByID)
+        if (summaryPair.first != identity->IdentityID && summaryPair.second.HasRiding == true)
             return true;
     return false;
 }
