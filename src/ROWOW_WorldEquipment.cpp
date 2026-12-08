@@ -109,17 +109,29 @@ Item* ROWOWMod::GetWornOrCarriedItem(Player* player, ObjectGuid::LowType itemGUI
     return player->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGUID));
 }
 
-uint32 ROWOWMod::GetFreeCarriedPlaces(Player* player) const
+uint32 ROWOWMod::GetFreeCarriedPlaces(Player* player, ItemTemplate const* proto) const
 {
-    // The free places in the backpack and the carried bags (what an item taken off can go to)
-    uint32 freePlaces = 0;
-    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; slot++)
-        if (player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) == nullptr)
-            freePlaces++;
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; bagSlot++)
-        if (Bag* bag = player->GetBagByPos(bagSlot))
-            freePlaces += bag->GetFreeSlots();
-    return freePlaces;
+    // The free places an item taken off can go to.  MW-DEV chunk W3b (research 19 X6): the take-off stores in the selected inventory, then "anywhere" down
+    // the overflow order (Player::TakeOffWorldEquipmentItem), so the count is the core's for the same item (Player::GetFreeInventorySpace(proto)), never
+    // the stock slots alone
+    return player->GetFreeInventorySpace(proto);
+}
+
+std::vector<Item*> ROWOWMod::GetCarriedItems(Player const* player) const
+{
+    // MW-DEV chunk W3b (research 19 X6, W3b review N1): the core's walk (Player::ForEachCarriedItem), the selected inventory first, then the held ones
+    std::vector<Item*> items;
+    auto visit = [player, &items](Item* item, uint8 /*inventory*/)
+    {
+        if (item == nullptr || player->IsHeldCarriedBag(item) == true)
+            return;
+        if (item->GetBagSlot() == INVENTORY_SLOT_BAG_0 && item->GetSlot() >= INVENTORY_SLOT_BAG_START && item->GetSlot() < INVENTORY_SLOT_BAG_END)
+            return; // A stock bag place's bag
+        items.push_back(item);
+    };
+    player->ForEachCarriedItem(uint8(1u << player->GetSelectedCarriedInventory()), visit);
+    player->ForEachCarriedItem(player->GetHeldCarriedInventoryMask(), visit);
+    return items;
 }
 
 void ROWOWMod::RebuildWornEquipment(Player* player, ROWOWIdentity& identity) const
@@ -314,12 +326,13 @@ bool ROWOWMod::TopUpWornAmmo(Player* player, Item* ammo)
         topUpFrom(ammo);
         return isTopped;
     }
-    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END && wornAmmo->GetCount() < maxCount; slot++)
-        topUpFrom(player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END && wornAmmo->GetCount() < maxCount; bagSlot++)
-        if (Bag* bag = player->GetBagByPos(bagSlot))
-            for (uint32 slot = 0; slot < bag->GetBagSize() && wornAmmo->GetCount() < maxCount; slot++)
-                topUpFrom(bag->GetItemByPos(uint8(slot)));
+    // MW-DEV chunk W3b (research 19 X6): every carried inventory, the selected one first (GetCarriedItems); each take is by the object found
+    for (Item* item : GetCarriedItems(player))
+    {
+        if (wornAmmo->GetCount() >= maxCount)
+            break;
+        topUpFrom(item);
+    }
     return isTopped;
 }
 

@@ -921,7 +921,7 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
         isAmmoTakenOff = ammoItem != nullptr && IsAmmoForWeaponType(ammoItem->AmmoType, roItem->WeaponType) == false;
     }
     uint32 placesNeeded = uint32(displacedItemGUIDs.size()) + (isAmmoTakenOff == true ? 1 : 0);
-    if (placesNeeded > 1 && GetFreeCarriedPlaces(player) < placesNeeded - 1)
+    if (placesNeeded > 1 && GetFreeCarriedPlaces(player, item->GetTemplate()) < placesNeeded - 1) // (The displaced are Ragnarok gear, as the item is: one world)
     {
         SendItemMessage(player, "There's no room in your bags for what you're wearing there.");
         return refuse(EQUIP_ERR_INVENTORY_FULL);
@@ -1002,7 +1002,7 @@ bool ROWOWMod::PCUnequipItem(Player* player, uint32 equipPosition, int32 flag, u
     bool isToMove = (flag & ROWOW_UNEQUIP_IN_PLACE) == 0 && GetWornItem(player, itemGUID) != nullptr;
     if (isToMove == true && (flag & ROWOW_UNEQUIP_ASKED) != 0)
     {
-        if (GetFreeCarriedPlaces(player) < (bag == NULL_BAG ? 1u : 0u) + (isAmmoTakenOff == true ? 1u : 0u))
+        if (GetFreeCarriedPlaces(player, item != nullptr ? item->GetTemplate() : nullptr) < (bag == NULL_BAG ? 1u : 0u) + (isAmmoTakenOff == true ? 1u : 0u))
         {
             SendItemMessage(player, "There's no room in your bags to take it off.");
             if (resultOut != nullptr)

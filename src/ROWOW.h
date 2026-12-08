@@ -3133,7 +3133,14 @@ public:
     uint32 GetWornEquipPositionOfSlot(ROWOWIdentity const& identity, uint8 slot) const; // The index entry whose item is in a slot, 0 for none
     Item* GetWornItem(Player* player, ObjectGuid::LowType itemGUID) const; // An item worn now, or null
     Item* GetWornOrCarriedItem(Player* player, ObjectGuid::LowType itemGUID) const;
-    uint32 GetFreeCarriedPlaces(Player* player) const;
+    // MW-DEV chunk W3b (research 19 X6): the free places an item of this template taken off can go to: the core's own count (the selected inventory when
+    // it may hold it, then each inventory of the overflow order that may), so a check and the take-off's store agree
+    uint32 GetFreeCarriedPlaces(Player* player, ItemTemplate const* proto) const;
+    // MW-DEV chunk W3b (research 19 X6): every item of the four carried inventories, the selected one first (the stock slots), then the others in the
+    // overflow order (Shared, the Primary's, the Secondary's, the Bonus's): each inventory's backpack places, then each bag's contents.  A bag AT a bag
+    // place is not listed (it is the bag, not a thing in the bags), as the client's bag walks never named one.  For the finders whose take is by the
+    // object found (Player::DestroyItemCount(Item*, ...)), which reaches a held item; a count and the take that follows use this same walk
+    std::vector<Item*> GetCarriedItems(Player const* player) const;
     void RebuildWornEquipment(Player* player, ROWOWIdentity& identity) const; // The index, from the container
     void ActivateIdentityEquipment(Player* player, ROWOWIdentity& identity); // The identity's set in use, the old rows moved in
     void MailWornItem(Player* player, uint8 slot);
