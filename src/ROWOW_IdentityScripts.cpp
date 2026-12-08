@@ -3632,11 +3632,13 @@ public:
         if (resetIdentity->Exists == false && resetIdentity->IsCarriedSetCut == false)
         {
             handler->SendSysMessage("This identity is not made yet: there is nothing to reset.");
+            handler->SetSentErrorMessage(true); // The refusal is the reply: no "USAGE" lines (W3b-PHASEB-PROOF-W2a finding)
             return false;
         }
         if (resetIdentity->IsCarriedSetCut == false)
         {
             handler->SendSysMessage("This identity waits for the next start's carried-set cut. Reset it after that.");
+            handler->SetSentErrorMessage(true); // The refusal is the reply: no "USAGE" lines (W3b-PHASEB-PROOF-W2a finding)
             return false;
         }
         // MW-DEV chunk W3b phase B (delta 1): a start store still waiting goes by mail before the identity object is made again

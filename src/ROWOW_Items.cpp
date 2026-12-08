@@ -1095,7 +1095,13 @@ bool ROWOWMod::PCCheckItem(Player* player, ROWOWIdentity& identity)
             continue;
         }
         if (item != nullptr)
+        {
+            // MW-DEV chunk W3b phase B (O-227; W3b-PHASEB-PROOF-W2a finding): one line per item taken off (a reset to Novice, a job change), as the
+            // plan says, so a GM can see where it went (the bags, else the mail MoveWornItemOff sends)
+            LOG_INFO("module.ROWOW", "ROWOWMod::PCCheckItem: {} (RO identity {}) can no longer wear item {} (entry {}, equip position {}): taken off to the bags, or by mail when they are full",
+                player->GetName(), identity.IdentityID, item->GetGUID().GetCounter(), item->GetEntry(), itemGUIDIter->first);
             MoveWornItemOff(player, GetWornSlot(itemGUIDIter->first), false);
+        }
         itemGUIDIter = identity.ItemGUIDsByEquipPosition.erase(itemGUIDIter);
         isChanged = true;
     }
