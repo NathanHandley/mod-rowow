@@ -511,16 +511,21 @@ namespace
             lines.push_back("Ragnarok: the identity is not loaded");
             return;
         }
-        int32 inUseSlot = -1;
-        for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-            if (ROWOW->IsIdentitySlotInUse(*identity, slotIndex) == true)
-                inUseSlot = slotIndex + 1;
         ROWOWJob const* job = ROWOW->GetJob(identity->JobID);
-        // (No word of the regressions' filter, "slot|dormant|level|roles", is in these lines: their cinfo keeps the lines that name one)
-        lines.push_back(Acore::StringFormat("Ragnarok identity in use: {} ({}), {}, job {} {}, base {} exp {}, job lv {}; {}; the page's save picked {}", identity->IdentityID,
-            inUseSlot > 0 ? Acore::StringFormat("save {}", inUseSlot) : std::string("in none of the three saves"), identity->Exists == true ? "made" : "not made yet", identity->JobID,
-            job != nullptr ? job->Name : "?", identity->BaseLevel, identity->BaseExp, identity->JobLevel, identity->ClassID != 0 ?
-            Acore::StringFormat("linked to class {} {}", identity->ClassID, GetROClassName(identity->ClassID)) : std::string("unaligned"), uint32(identity->Slot)));
+        ROWOWIdentitySummaries const* recordSummaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries");
+        // MW-DEV chunk R3 (R3-PLAN P19, C8; research 15e 5.1): the identity in use by its ID, or none (the empty identity, D531), the shared zeny, and the old
+        // save-slot pick from the record (read only).  (No word of the regressions' filter, "slot|dormant|level|roles", is in these lines: their cinfo keeps
+        // the lines that name one)
+        std::string const recordText = recordSummaries != nullptr ? Acore::StringFormat("the old save picked {} (identity {}), a record", uint32(recordSummaries->RecordedPick),
+            recordSummaries->GetRecordedPickIdentityID()) : std::string("the old saves are not read yet");
+        uint32 const zeny = identity->IsInForm == true ? player->GetMoney() : identity->Zeny;
+        if (identity->IdentityID == 0)
+            lines.push_back(Acore::StringFormat("Ragnarok identity in use: none (the empty identity); zeny {}; {}", zeny, recordText));
+        else
+            lines.push_back(Acore::StringFormat("Ragnarok identity in use: {}, {}, job {} {}, base {} exp {}, job lv {}; {}; zeny {}; {}", identity->IdentityID,
+                identity->Exists == true ? "made" : "not made yet", identity->JobID, job != nullptr ? job->Name : "?", identity->BaseLevel, identity->BaseExp, identity->JobLevel,
+                identity->ClassID != 0 ? Acore::StringFormat("linked to class {} {}", identity->ClassID, GetROClassName(identity->ClassID)) : std::string("unaligned"), zeny,
+                recordText));
         // MW-DEV chunk R2 (R2-PLAN C7): the summaries (every made identity but the one in use, which the line above reads) and what the readers moved to
         // them answer.  (No word of the regressions' filter in it either: "job lv", never the other word)
         if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"); summaries != nullptr &&
@@ -588,9 +593,9 @@ namespace
             }
             std::string compareText = hasValues == false ? std::string("the identity is not made yet") :
                 (row != nullptr && row->level == baseLevel && row->xp == baseExp ? std::string("equal") : std::string("DIFFER"));
-            std::string placeText = "in none of the three saves";
-            for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-                if (identity->Slots[slotIndex].IdentityID == link.IdentityID)
+            std::string placeText = "in none of the three saves"; // (MW-DEV chunk R3: the old saves' record, read only)
+            for (uint8 slotIndex = 0; recordSummaries != nullptr && slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
+                if (recordSummaries->RecordedSlotIdentityIDs[slotIndex] == link.IdentityID)
                     placeText = Acore::StringFormat("save {}", slotIndex + 1);
             lines.push_back(Acore::StringFormat("Ragnarok class {} {}: {} / identity {} ({}, {}, {}) job {} base {} exp {}: {}; linked by {} at {}", classID,
                 GetROClassName(classID), recordText, link.IdentityID, isInUse == true ? "in use" : "held", placeText, isInUse == true && hasValues == true ? "memory" :
@@ -659,12 +664,6 @@ uint16 ROWOWMod::GetActiveROClassID(Player const* player)
     return 0;
 }
 
-bool ROWOWMod::IsIdentitySlotInUse(ROWOWIdentity const& identity, uint8 slotIndex) const
-{
-    // A save slot's identity is the one in use; with a class's identity in no save slot in use, none is (before chunk 10.3: the slot picked)
-    return slotIndex < ROWOW_IDENTITY_SLOT_COUNT && identity.Slots[slotIndex].IdentityID != 0 && identity.Slots[slotIndex].IdentityID == identity.IdentityID;
-}
-
 void ROWOWMod::SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& identity)
 {
     // GetIdentity's, between the save slots' load and the identity's: with a Ragnarok class active, its identity is the one loaded, so a login on a Ragnarok
@@ -695,12 +694,10 @@ void ROWOWMod::SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& id
     if (identityID == 0 || identityID == identity.IdentityID)
         return;
     identity.IdentityID = identityID;
-    for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-        if (identity.Slots[slotIndex].IdentityID == identityID)
-            identity.Slot = slotIndex + 1;
-    LOG_INFO("module.ROWOW", "{} ({}): its Ragnarok class {} {} is active, so its identity {} is the one in use ({})", player->GetName(), player->GetGUID().GetCounter(),
-        classID, GetROClassName(classID), identityID, IsIdentitySlotInUse(identity, identity.Slot - 1) == true ? Acore::StringFormat("save slot {}", uint32(identity.Slot)) :
-        std::string("in no save slot"));
+    // (MW-DEV chunk R3, R3-PLAN P21: no save slot follows it; the old pick is the record's, named here for the log only.  GetDefault: inside GetIdentity)
+    ROWOWIdentitySummaries const* summaries = player->CustomData.GetDefault<ROWOWIdentitySummaries>("ROWOWIdentitySummaries");
+    LOG_INFO("module.ROWOW", "{} ({}): its Ragnarok class {} {} is active, so its identity {} is the one in use (the old save picked {}, identity {}: a record)", player->GetName(),
+        player->GetGUID().GetCounter(), classID, GetROClassName(classID), identityID, uint32(summaries->RecordedPick), summaries->GetRecordedPickIdentityID());
 }
 
 ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& identity, uint16 classID, char const* why, bool isInUseRowsLoaded)
@@ -1118,16 +1115,18 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
                 return &member;
         return nullptr;
     };
+    // MW-DEV chunk R3 (R3-PLAN P24, C2): the old save slots from the record (read only), the same set and the same Slot numbers as the picker had, so
+    // every stored reason stays byte-equal (no placement row is written again for it)
     for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
     {
-        ROWOWIdentitySlot const& identitySlot = identity->Slots[slotIndex];
-        if (identitySlot.IdentityID == 0 || findMember(identitySlot.IdentityID) != nullptr)
+        ObjectGuid::LowType const recordedID = summaries->RecordedSlotIdentityIDs[slotIndex];
+        if (recordedID == 0 || findMember(recordedID) != nullptr)
             continue;
-        bool const isMade = isMadeInMemory(identitySlot.IdentityID);
-        if (slotIndex == 0 && isMade == false && GetIdentityClassID(player, identitySlot.IdentityID) == 0 && rows.count(identitySlot.IdentityID) == 0)
+        bool const isMade = isMadeInMemory(recordedID);
+        if (slotIndex == 0 && isMade == false && GetIdentityClassID(player, recordedID) == 0 && rows.count(recordedID) == 0)
             continue; // The character's own identity, never made: no Ragnarok character (research 15e 6.2; R1-DESIGN-CHECK M1)
         Member member;
-        member.IdentityID = identitySlot.IdentityID;
+        member.IdentityID = recordedID;
         member.Slot = slotIndex + 1;
         member.IsMadeInMemory = isMade;
         members.push_back(member);
@@ -1562,9 +1561,9 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     }
     if (links->IsIdentitySelectPending == false)
         return;
-    // The identity in use: the active Ragnarok class's, else the save slot picked's
+    // The identity in use: the active Ragnarok class's, else the old pick's (the record's)
     uint16 classID = GetActiveROClassID(player);
-    ObjectGuid::LowType wantedID = identity->Slots[identity->Slot - 1].IdentityID;
+    ObjectGuid::LowType wantedID = GetIdentitySummaries(player)->GetRecordedPickIdentityID();
     if (classID != 0)
     {
         auto linkIter = links->LinksByClassID.find(classID);
@@ -1590,11 +1589,11 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
 
 bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID)
 {
-    // The identity in use becomes another (the active class's, or back to the save slot picked's), by the save slot change's steps (SwapIdentityInUse), on
-    // the world thread while the maps are idle (UpdateClassIdentity, from the player's session update).  A save slot's identity makes its slot the one
-    // picked, one in no save slot leaves the slot picked as it is.  Nothing is written to the slot table
+    // The identity in use becomes another (the active class's, or none: the empty identity, D531), by SwapIdentityInUse, on the world thread while the
+    // maps are idle (UpdateClassIdentity, from the player's session update).  MW-DEV chunk R3 (R3-PLAN P23): no save slot; 0 is accepted (the empty
+    // identity: nothing of it is made, the checks downstream read Exists).  Nothing is written to the slot tables
     ROWOWIdentity* identity = GetIdentity(player);
-    if (IsEnabled == false || identityID == 0)
+    if (IsEnabled == false)
         return false;
     if (identity->IdentityID == identityID)
         return true;
@@ -1602,15 +1601,10 @@ bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID)
         return false;
     bool wasPageShown = identity->IsPageShown;
     ObjectGuid::LowType oldIdentityID = identity->IdentityID;
-    uint8 slot = identity->Slot;
-    for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-        if (identity->Slots[slotIndex].IdentityID == identityID)
-            slot = slotIndex + 1;
-    identity = SwapIdentityInUse(player, identityID, slot, [](CharacterDatabaseTransaction /*trans*/, ROWOWIdentity& /*oldIdentity*/) { });
-    LOG_INFO("module.ROWOW", "{} ({}): the identity in use is {} ({}, {}) in place of {}, for {}", player->GetName(), player->GetGUID().GetCounter(), identityID,
-        IsIdentitySlotInUse(*identity, slot - 1) == true ? Acore::StringFormat("save slot {}", uint32(slot)) : std::string("in no save slot"),
-        identity->Exists == true ? "made" : "not made yet", oldIdentityID, GetActiveROClassID(player) != 0 ? Acore::StringFormat("its Ragnarok class {} {}",
-        identity->ClassID, GetROClassName(identity->ClassID)) : std::string("the save slot picked (no Ragnarok class is active)"));
+    identity = SwapIdentityInUse(player, identityID);
+    LOG_INFO("module.ROWOW", "{} ({}): the identity in use is {} ({}) in place of {}, for {}", player->GetName(), player->GetGUID().GetCounter(), identityID,
+        identityID == 0 ? "the empty identity" : (identity->Exists == true ? "made" : "not made yet"), oldIdentityID, GetActiveROClassID(player) != 0 ?
+        Acore::StringFormat("its Ragnarok class {} {}", identity->ClassID, GetROClassName(identity->ClassID)) : std::string("no Ragnarok class is active"));
 
     // The page (no area name here: that lookup is the world thread's page commands')
     identity->IsPageShown = wasPageShown;
@@ -2402,9 +2396,10 @@ void ROWOWMod::ListIdentityPlacement(Player* player, std::vector<std::string>& l
     };
     // MW-DEV chunk R2 (R2-PLAN A12, R2-DESIGN-CHECK M1): the in-memory set (GetCharacterIdentitySet's parts: the save slots' IDs, the links, the identity in
     // use, the summaries) with the rows just read, in the order of before (slots, links, rows, in use), the summaries last.  The rows stay in: an identity
-    // a GM unlinked before it was ever made is named by its row only
-    for (ROWOWIdentitySlot const& identitySlot : identity->Slots)
-        addID(identitySlot.IdentityID);
+    // a GM unlinked before it was ever made is named by its row only.  MW-DEV chunk R3 (R3-PLAN P25): the save slots' IDs are the record's (read only)
+    ROWOWIdentitySummaries const* summaries = GetIdentitySummaries(player);
+    for (ObjectGuid::LowType recordedID : summaries->RecordedSlotIdentityIDs)
+        addID(recordedID);
     for (auto const& linkPair : links->LinksByClassID)
         addID(linkPair.second.IdentityID);
     for (auto const& rowPair : rows)
@@ -2429,7 +2424,7 @@ void ROWOWMod::ListIdentityPlacement(Player* player, std::vector<std::string>& l
         GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
         std::string slotText = "in no save";
         for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-            if (identity->Slots[slotIndex].IdentityID == identityID)
+            if (summaries->RecordedSlotIdentityIDs[slotIndex] == identityID)
                 slotText = Acore::StringFormat("save {}", slotIndex + 1);
         uint16 const linkClassID = GetIdentityClassID(player, identityID);
         auto rowIter = rows.find(identityID);

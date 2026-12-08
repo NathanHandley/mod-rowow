@@ -1229,8 +1229,6 @@ public:
             { "hidelook", HandleROHideLookCommand, SEC_PLAYER,   Console::No },
             { "enter",    HandleROEnterCommand,  SEC_PLAYER,     Console::No },
             { "content",  HandleROContentCommand, SEC_GAMEMASTER, Console::Yes },
-            { "slot",     HandleROSlotCommand,   SEC_PLAYER,     Console::No },
-            { "slotname", HandleROSlotNameCommand, SEC_PLAYER,   Console::No },
             { "statup",   HandleROStatUpCommand, SEC_PLAYER,     Console::No },
             { "pet",      HandleROPetCommand,    SEC_PLAYER,     Console::No },
             { "hom",      HandleROHomCommand,    SEC_PLAYER,     Console::No },
@@ -1881,9 +1879,11 @@ public:
             Player* member = ROWOW->FindIdentityPlayer(identityID, false);
             return fmt::format("{} ({}, {})", identityID, name.empty() == false ? name : std::string("?"), member != nullptr ? "online" : "away");
         };
-        handler->PSendSysMessage("{} RO identity {} (slot {}): partner {}, father {}, mother {}, child {}{}; wearing a wedding ring: {}", player->GetName(),
-            identity->IdentityID, identity->Slot, describe(family.PartnerID), describe(family.FatherID), describe(family.MotherID), describe(family.ChildID),
-            family.IsRingRemovalPending == true ? ", ring removal pending" : "", ROWOW->IsWearingWeddingRing(player) == true ? "yes" : "no");
+        // (MW-DEV chunk R3, R3-PLAN P17: the identity by its ID, or none in use: the empty identity; no save slot any more)
+        handler->PSendSysMessage("{} RO identity {}: partner {}, father {}, mother {}, child {}{}; wearing a wedding ring: {}", player->GetName(),
+            identity->IdentityID != 0 ? fmt::format("{}", identity->IdentityID) : std::string("none in use"), describe(family.PartnerID), describe(family.FatherID),
+            describe(family.MotherID), describe(family.ChildID), family.IsRingRemovalPending == true ? ", ring removal pending" : "",
+            ROWOW->IsWearingWeddingRing(player) == true ? "yes" : "no");
         return true;
     }
 
@@ -3447,27 +3447,6 @@ public:
         return ROWOW->HandleCarriedCheckCommand(handler);
     }
 
-    // The page's save slot drop-down (Nathan 2026-11-09): the slot picked (1 to 3), and the rename of the slot in use
-    static bool HandleROSlotCommand(ChatHandler* handler, uint32 slot)
-    {
-        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || slot < 1 || slot > ROWOW_IDENTITY_SLOT_COUNT)
-            return false;
-        ROWOW->SelectIdentitySlot(player, uint8(slot));
-        return true;
-    }
-
-    static bool HandleROSlotNameCommand(ChatHandler* handler, Tail name)
-    {
-        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr)
-            return false;
-        std::string error;
-        if (ROWOW->RenameIdentitySlot(player, std::string(name), error) == false)
-            handler->SendNotification(std::string_view(error));
-        return true;
-    }
-
     static bool HandleROHairCommand(ChatHandler* handler, uint32 style, uint32 color)
     {
         // Options > Video > Ragnarok (the RO_Identity addon): the identity's hair style and color, as a stylist sets them (R9.1)
@@ -3662,8 +3641,6 @@ public:
         ROWOW->DeleteIdentityProgressRows(oldIdentity->IdentityID, trans);
         CharacterDatabase.CommitTransaction(trans); // Before the new identity's save, which is queued after it
         ROWOWScriptVariables accountVariables = oldIdentity->AccountVariables;
-        std::array<ROWOWIdentitySlot, ROWOW_IDENTITY_SLOT_COUNT> slots = oldIdentity->Slots;
-        uint8 slot = oldIdentity->Slot;
         ObjectGuid::LowType identityID = oldIdentity->IdentityID;
         uint32 zeny = oldIdentity->Zeny;
         bool isZenyShared = oldIdentity->IsZenyShared;
@@ -3696,8 +3673,6 @@ public:
         identity->IsLoaded = true;
         identity->AreRowsLoaded = true; // MW-DEV chunk R1 batch 2 (N4): a new identity, its rows deleted: nothing to read (it starts as a new one does)
         identity->CharacterGUID = player->GetGUID().GetCounter();
-        identity->Slots = slots;
-        identity->Slot = slot;
         identity->IdentityID = identityID;
         identity->ClassID = ROWOW->GetIdentityClassID(player, identityID); // MW-DEV 10.3: a linked identity stays linked (its record keeps its level until the new one reports)
         identity->Zeny = zeny;

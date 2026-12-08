@@ -2056,18 +2056,12 @@ struct ROWOWStartItem
 // and mod_rowow_identity_character for the one picked and the zeny they share).  Each identity's rows in the identity tables are keyed by its own ID
 // (rAthena's char_id): the character's GUID for the first slot, so the identities from before the slots are its first, and from
 // ROWOW_IDENTITY_ID_SLOT_START up for the others, past any character GUID.  The identities share only the zeny and the account's Ragnarok bank
+// MW-DEV chunk R3 (research 15e V.6, 2.2-2.4, D531): the save-slot picker is gone (no .ro slot, .ro slotname, ROWOWSLOTS, no slot in memory).  The slot
+// tables (mod_rowow_identity_slot, mod_rowow_identity_character.slot) are a read-only record: read at login into the summaries' record
+// (ROWOWIdentitySummaries::RecordedSlotIdentityIDs, RecordedPick), never written; only the character delete removes a deleted character's rows.
+// ROWOW_IDENTITY_SLOT_COUNT stays for the record (and the carried-set cut's reading of what an old binary had in use)
 #define ROWOW_IDENTITY_SLOT_COUNT                   3
 #define ROWOW_IDENTITY_ID_SLOT_START                0x80000000u
-#define ROWOW_IDENTITY_SLOT_NAME_MAX_LENGTH         24
-// MW-DEV chunk R2 (research 15e 5.1, 6.1): a save slot is only the page's picker now (R3 removes it): which identity each slot names, its name and
-// whether its row is written.  What an identity is (made, job, levels, Riding, the memo) is its summary's (ROWOWIdentitySummaries), for every identity
-// of the character, in a save slot or not
-struct ROWOWIdentitySlot
-{
-    ObjectGuid::LowType IdentityID = 0; // 0 for a slot never picked (no row yet)
-    std::string Name; // The slot's own name, never the character's ("Slot <n>" until renamed)
-    bool IsStored = false; // Its mod_rowow_identity_slot row is written
-};
 
 // The Midgard achievements (Nathan 2026-11-09): earned on the WoW character by what any of its identities reached (the converter's Ragnarok
 // AchievementData.csv has the rows, in Other Worlds > Ragnarok; they have no criteria, so only GrantMidgardAchievements gives them).  They have no
@@ -2168,12 +2162,9 @@ struct ROWOWContentState : public DataMap::Base
 struct ROWOWIdentity : public DataMap::Base
 {
     ObjectGuid::LowType CharacterGUID = 0; // The WoW character's GUID (fame's lists and forged items name the character)
-    ObjectGuid::LowType IdentityID = 0; // status.char_id: the key of the identity's rows, the slot's (see ROWOWIdentitySlot)
-    uint8 Slot = 1; // The save slot in use, 1 to ROWOW_IDENTITY_SLOT_COUNT
-    std::array<ROWOWIdentitySlot, ROWOW_IDENTITY_SLOT_COUNT> Slots;
+    ObjectGuid::LowType IdentityID = 0; // status.char_id: the key of the identity's rows (MW-DEV chunk R3: no save slot is kept with it)
     // MW-DEV stage 10 chunk 10.3 (ROWOW_ClassHandler.cpp): the Ragnarok class (mw_class.class_id of world 1) this identity belongs to
-    // (mod_rowow_class_identity), 0 for an unaligned identity, which plays as before.  A linked identity may be in no save slot (a class taken new): then
-    // IdentityID is its own and Slot stays the slot last picked (IsIdentitySlotInUse tells which slot's identity is the one in use)
+    // (mod_rowow_class_identity), 0 for an unaligned identity, which plays as before
     uint16 ClassID = 0;
     bool IsZenyShared = false; // Zeny holds the slots' shared zeny (one of them has had an identity), which a new identity keeps rather than start with its own
     bool IsLoaded = false; // Set by GetIdentity BEFORE the slots and rows load (a re-entrant GetIdentity returns this object): not "its values are read"
@@ -2379,8 +2370,8 @@ struct ROWOWIdentity : public DataMap::Base
     uint32 CompanionsAwayMapID = 0;
     uint32 CompanionsAwayInstanceID = 0;
     // The character window's Ragnarok page is open on the client (.ro view 1 until .ro view 0).  MW-DEV chunk W3b: the page no longer puts any carried
-    // set on the character (the swap is gone: a Ragnarok class's bags are its class inventory, picked in the bag selector); a save slot picked on an
-    // open page shows that slot's identity (SelectIdentitySlot)
+    // set on the character (the swap is gone: a Ragnarok class's bags are its class inventory, picked in the bag selector); an identity coming
+    // into use on an open page is shown (UseClassIdentity; MW-DEV chunk R3: the save-slot picker is gone)
     bool IsPageShown = false;
     std::string PageAreaName; // The page's MAP: the area the identity is in in the RO world, found when the page asks for its bags (world thread)
     uint64 WorldTravelRequestTick = 0; // When the Ragnarok page's Enter button asked for the world travel spell (.ro enter): a busy test (IsWorldTravelRequested)
@@ -2541,6 +2532,16 @@ struct ROWOWIdentitySummaries : public DataMap::Base
 {
     bool IsLoaded = false; // Set only by the load (LoadIdentitySummaries, inside GetIdentity)
     std::map<ObjectGuid::LowType, ROWOWIdentitySummary> ByID;
+    // MW-DEV chunk R3 (R3-PLAN C1): the old save-slot picker, frozen.  Read once at the identity's load (GetIdentity: LoadIdentityCharacter's slot column
+    // and LoadIdentitySlotRecord's slot rows), into this object, which survives SwapIdentityInUse and .ro identity reset; LoadIdentitySummaries clears
+    // only ByID, and nothing writes these after the load (no writer exists, and none may be added: the slot tables are a read-only record).  Slot 1's
+    // identity is the character's GUID; 0 for a slot never picked.  RecordedPick is normalised as the old picker did (R3-DESIGN-CHECK S7: a pick whose
+    // slot row is missing is slot 1): GetRecordedPickIdentityID is the identity the old rule had in use with no Ragnarok class active.  Readers: the
+    // placement's member set and stored reasons (byte-equal, R3-PLAN C2), GetFirstClassFor's step (1) (D533), the shared zeny and head of a character
+    // with no character row (R3-PLAN N12), the empty identity's way out (GetContentWayOut, S10), and the GM texts
+    std::array<ObjectGuid::LowType, ROWOW_IDENTITY_SLOT_COUNT> RecordedSlotIdentityIDs = { };
+    uint8 RecordedPick = 1;
+    ObjectGuid::LowType GetRecordedPickIdentityID() const { return RecordedSlotIdentityIDs[std::clamp<uint32>(RecordedPick, 1, ROWOW_IDENTITY_SLOT_COUNT) - 1]; }
 };
 
 // Marriage and adoption (ROWOW_Family.cpp, Nathan 2026-11-11): an RO identity's family, by the other identities' IDs (0 for none)
@@ -2848,19 +2849,14 @@ public:
     // updateClause on an existing row, a whole row (what the character shares now) when it has none
     void SaveIdentityCharacterColumns(ROWOWIdentity& identity, char const* updateClause);
 
-    // The save slots (see ROWOWIdentitySlot).  Picked and renamed from the Ragnarok page's drop-down (.ro slot, .ro slotname), the slot list sent with
-    // the page under the ROWOWSLOTS prefix (see SendIdentitySlotsToClient).  MW-DEV chunk R2 split the slots' load in three (GetIdentity, in this order):
-    void LoadIdentityCharacter(Player* player, ROWOWIdentity& identity); // The character's row: the slot picked (the picker's, until R3), the zeny, head and options they share
-    void LoadIdentitySlotPicks(Player* player, ROWOWIdentity& identity); // The slot rows (the picker's IDs and names; R3 deletes it) and the identity picked
+    // The identity's load (GetIdentity, in this order).  MW-DEV chunk R3: the save-slot picker is gone; its tables are a read-only record (see
+    // ROWOWIdentitySummaries::RecordedSlotIdentityIDs), read here and never written
+    void LoadIdentityCharacter(Player* player, ROWOWIdentity& identity); // The character's row: the zeny, head and options its identities share; the old pick (record)
+    void LoadIdentitySlotRecord(Player* player); // The slot rows into the record (read only), the old pick normalised (a missing row: slot 1)
     void LoadIdentitySummaries(Player* player, ROWOWIdentity& identity); // Every made identity's summary (GetCharacterIdentityIDs), and the old zeny of the one picked
-    void LoadIdentityRows(Player* player, ROWOWIdentity& identity); // The identity of the slot picked (IdentityID), from its rows
+    void LoadIdentityRows(Player* player, ROWOWIdentity& identity); // The identity in use (IdentityID), from its rows
     void LoadLastIdentityID();
-    char const* GetIdentitySlotBlockedText(Player* player, ROWOWIdentity const& identity) const; // Why the slot can't change now, null when it can
-    bool SelectIdentitySlot(Player* player, uint8 slot); // The current identity saved and put away, the slot's loaded (or made, empty)
-    bool RenameIdentitySlot(Player* player, std::string const& name, std::string& errorOut); // The current slot's name
-    static bool MakeIdentitySlotName(std::string const& name, std::string& nameOut, std::string& errorOut); // Trimmed and checked
-    void SendIdentitySlotsToClient(Player* player);
-    std::string GetIdentitySlotDefaultName(uint8 slot) const { return fmt::format("Slot {}", slot); }
+    char const* GetIdentitySlotBlockedText(Player* player, ROWOWIdentity const& identity) const; // Why the identity in use can't change now, null when it can
 
     // The Midgard achievements (see ROWOW_ACHIEVEMENT_MIDGARD_*).  The three Has functions tell whether the character has earned the achievement,
     // nothing else (false too while the achievement isn't in the server's Achievement.dbc).  No effect since 18.24c (D622); repurposed later
@@ -3170,7 +3166,6 @@ public:
     ROWOWClassLinks* GetClassLinks(Player* player); // The character's links, read at the first call (a blocking read)
     uint16 GetIdentityClassID(Player* player, ObjectGuid::LowType identityID); // The class an identity is linked to, 0 for none
     static uint16 GetActiveROClassID(Player const* player); // The Ragnarok class in the Primary or the Secondary slot, 0 for none
-    bool IsIdentitySlotInUse(ROWOWIdentity const& identity, uint8 slotIndex) const; // The save slot's identity is the one in use
     void SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& identity); // GetIdentity's: the active class's identity is the one loaded
     void ReportClassProgress(Player* player, ROWOWIdentity const& identity); // The linked identity's base level and exp to its class record
     void UpdateClassIdentity(Player* player); // The player's update: the checks and the identity select a load or a switch left pending
@@ -3223,10 +3218,11 @@ public:
     bool CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 slot, uint32 mapID, std::string& reason) const;
     bool UseClassIdentity(Player* player, ObjectGuid::LowType identityID);
     // The identity in use saved (W3b: no bags change), its summary written (by identity ID; MW-DEV R2), and the given identity loaded in its place with
-    // what the identities share carried over (the page's save slot change and UseClassIdentity: the one place the identity object is made again).  The
-    // caller has asked GetIdentitySlotBlockedText; slot is the save slot picked from now, appendRows adds the caller's rows to the save's transaction.
-    // The world thread, with the maps idle.  The new identity
-    ROWOWIdentity* SwapIdentityInUse(Player* player, ObjectGuid::LowType identityID, uint8 slot, std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)> const& appendRows);
+    // what the identities share carried over (UseClassIdentity: the one place the identity object is made again).  The caller has asked
+    // GetIdentitySlotBlockedText; appendRows (none when empty) adds the caller's rows to the save's transaction.  MW-DEV chunk R3: no save slot.  The
+    // world thread, with the maps idle.  The new identity
+    ROWOWIdentity* SwapIdentityInUse(Player* player, ObjectGuid::LowType identityID,
+        std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)> const& appendRows = std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)>());
     void CheckClassProgressAtLoad(Player* player, ROWOWIdentity& identity);
     bool SetClassLevelFromCore(Player* player, uint16 classID, uint8 level, std::string* refusal);
     bool CanSwitchROClass(Player* player, uint8 slot, uint16 toClassID, std::string& reason, bool border = false);
@@ -4238,7 +4234,7 @@ public:
     std::unordered_map<uint64, uint32> PetLookEntriesByKey; // By mob << 32 | accessory: its creature (startup only)
     std::unordered_map<uint64, std::vector<std::string>> PetTalkLinesByKey; // By mob, hunger and act (startup only)
     std::atomic<uint32> LastPetID { 0 }; // The char server's pet id
-    std::atomic<uint32> LastIdentityID { ROWOW_IDENTITY_ID_SLOT_START - 1 }; // The last ID given a save slot's identity (from ROWOW_IDENTITY_ID_SLOT_START up)
+    std::atomic<uint32> LastIdentityID { ROWOW_IDENTITY_ID_SLOT_START - 1 }; // The last ID given a new identity (from ROWOW_IDENTITY_ID_SLOT_START up; MW-DEV R3: a class's)
     bool ReadPetRow(Field const* fields, ROWOWPet& petOut) const;
     void PetDataInit(ROWOWIdentity& identity, ROWOWPet const& pet); // pet_data_init, without the placing
     void SavePet(ROWOWPet const& pet, CharacterDatabaseTransaction trans) const;
