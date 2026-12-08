@@ -68,7 +68,7 @@ void ROWOWMod::LoadConfigurationFile()
     ConfigGroundSnapTolerance = sConfigMgr->GetOption<float>("ROWOW.Creature.GroundSnapTolerance", 0.15f);
     ConfigCorpseTimeInMS = sConfigMgr->GetOption<uint32>("ROWOW.Creature.CorpseTimeInMS", 3000);
     ConfigIsWeightLimited = sConfigMgr->GetOption<bool>("ROWOW.WeightLimit", false);
-    ConfigIsBabyJobsEnabled = sConfigMgr->GetOption<bool>("ROWOW.BabyJobs", true); // MW-DEV R1 (research 32 D1512): a file without the line means on
+    // ROWOW.BabyJobs is gone (Nathan, O-039, 2026-12-08: "Let's not make Baby disable-able anymore"): Baby jobs are always on; a file that still has the line is not read
     // (MW-DEV W3b, plan 5.1: ROWOW.CarriedSetCut is retired, the cut always runs: RunCarriedSetCut.  A conf still holding the line is not read)
 
     // Event intervals of zero would make the AI's event loop run the same event over and over in one update
