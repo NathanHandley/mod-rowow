@@ -2398,7 +2398,7 @@ struct ROWOWIdentity : public DataMap::Base
 };
 
 // MW-DEV stage 10 chunk 10.3 (MWDevNotes research 15 section 3.2; ROWOW_ClassHandler.cpp): a WoW character's Ragnarok classes and the identity each one
-// plays (mod_rowow_class_identity), kept on the player apart from ROWOWIdentity, which a save slot change or an identity reset makes again.  Loaded at
+// plays (mod_rowow_class_identity), kept on the player apart from ROWOWIdentity, which a swap of the identity in use or a reset makes again.  Loaded at
 // the identity's first load (the login's arrival, the world thread) with a blocking read; then only the player's own thread reads and writes it (its map
 // thread, or the world thread for a login or a command); GM .mwclass info reads it on the world thread while the maps are idle
 #define ROWOW_CLASS_LINK_SOURCE_FILL        1   // The fill at a login: an identity whose job is on one class's line only
@@ -2837,7 +2837,7 @@ public:
     void UpdateLoginDeath(Player* player, uint32 diff); // An identity that logged out dead is dead again after its login (pc_authok's 0 HP)
     void CheckNoSaveArrival(Player* player); // After a login on a nosave map: to the save point
 
-    // The player's identity, loaded on first use (a row of defaults until the identity exists): the one in the save slot picked
+    // The player's identity, loaded on first use (a row of defaults until the identity exists): the active Ragnarok class's (MW-DEV chunk R3: else the empty one)
     ROWOWIdentity* GetIdentity(Player* player);
     void SaveIdentity(Player* player, CharacterDatabaseTransaction trans, bool isInventorySaved);
     // One identity's (its ID: a slot's), for a character delete: its progress, its set's purge, its record rows and marker, worn legacy rows, cart and
@@ -2849,7 +2849,7 @@ public:
     void DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans); // A deleted character's: every identity's (GetCharacterIdentityIDs with the cut markers), and the slots
 
     // MW-DEV chunk R2 (research 15e 6.4, D526; R2-PLAN C3): a character's Ragnarok identities.  GetCharacterIdentityIDs: the database's set, one blocking
-    // read: the character's GUID (slot 1's identity), its save slot rows (a read-only record until R3), its links and its placement rows; withCutMarkers
+    // read: the character's GUID (slot 1's identity), its save slot rows (a read-only record since R3), its links and its placement rows; withCutMarkers
     // adds the identities W3a's carried-set cut marked as the character's (a marker may name another character's identity: only the character delete
     // takes them).  GetCharacterIdentitySet: memory only, the save slots' IDs, the links, the summaries and the identity in use, in that order (no
     // placement row: a GM path adds the rows it read; an identity a GM unlinked and never made is in none of these)
@@ -2959,7 +2959,7 @@ public:
 
     // The character window's Ragnarok page (the RO_Identity addon), out of the form: the identity's look, equipment and bags, making a new identity, and
     // the way into the RO world.  The page tells the client under the ROWOWPAGE prefix (see SendRagnarokPageToClient)
-    // The page is shown (.ro view 1, a save slot picked on an open page): its values, equipment, cards and head.  MW-DEV chunk W3b: nothing is put on
+    // The page is shown (.ro view 1): its values, equipment, cards and head (MW-DEV chunk R3: no save slot is picked any more).  MW-DEV chunk W3b: nothing is put on
     // the character (the carried sets are gone), so the page is never refused ("B") and always says "C"
     void ShowRagnarokPage(Player* player);
     void SendRagnarokPageToClient(Player* player);
@@ -3223,7 +3223,7 @@ public:
     bool SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectGuid::LowType identityID, uint32 accountID, std::string& reply);
     static char const* const ClassLineRefusalText; // "That path is not compatible with your journey."
     // The handler's share (the player's own thread): the link of a class taken (an unaligned identity on its line adopted, else a new identity ID), in
-    // its own transaction with the record; the identity in use made the active class's (UseClassIdentity: the slot change's steps, out of the form);
+    // its own transaction with the record; the identity in use made the active class's (UseClassIdentity: SwapIdentityInUse, out of the form);
     // the drift guard; a GM's .mwclass level through the identity
     // MW-DEV chunk R1: isInUseRowsLoaded false from the login's repair (SelectActiveClassIdentityAtLoad), which runs before the identity in use's rows
     // are loaded: its job, levels and memo are read from its rows then

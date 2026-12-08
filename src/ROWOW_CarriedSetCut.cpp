@@ -243,7 +243,7 @@ namespace
             if (QueryResult result = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {} AND `slot` = {}", guid, slot))
                 if (uint32 identityID = result->Fetch()[0].Get<uint32>())
                     return identityID;
-        return guid; // Slot 1's, or a picked slot with no ID (LoadIdentitySlotPicks: slot 1 then)
+        return guid; // Slot 1's, or a picked slot with no ID (slot 1 then, as the old picker and R3's record, LoadIdentitySlotRecord, read it)
     }
 
     // Every identity ID of the character: its guid (the first slot's), its save slots', class links', placement rows' and markers'.  Table-guarded (the

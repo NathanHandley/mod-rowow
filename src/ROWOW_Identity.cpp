@@ -2161,8 +2161,8 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
     // The identity's rows are its own (keyed by its ID); the zeny goes to the character's row, which the other identities share
     uint32 guid = identity->IdentityID;
     // ... with the head, the job sprite picked and the options, which they share too.  MW-DEV chunk R2 (D527, K9): never the slot picked: an upsert of
-    // every other column, so an old row keeps its slot byte for byte and a first row takes the column's default (1).  Only the page's picker (.ro slot:
-    // SelectIdentitySlot's rows; .ro slotname) writes the slot tables until R3 removes them
+    // every other column, so an old row keeps its slot byte for byte and a first row takes the column's default (1).  MW-DEV chunk R3 (R3-PLAN P9, Q2):
+    // nothing writes the slot tables; only the character delete removes a deleted character's rows (DeleteCharacterIdentityRows)
     trans->Append("INSERT INTO `mod_rowow_identity_character` (`guid`, `zeny`, `hair_style`, `hair_color`, `sprite_job`, `peco_mount_look`, `autoloot`, `hp_regen_type`, `sp_regen_rule`, "
         "`hidden_looks`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON DUPLICATE KEY UPDATE `zeny` = VALUES(`zeny`), `hair_style` = VALUES(`hair_style`), `hair_color` = "
         "VALUES(`hair_color`), `sprite_job` = VALUES(`sprite_job`), `peco_mount_look` = VALUES(`peco_mount_look`), `autoloot` = VALUES(`autoloot`), `hp_regen_type` = "
@@ -2986,7 +2986,7 @@ bool ROWOWMod::IsStartBagMoveRefused(Player* player, uint8 sourceBag, uint8 sour
 
 void ROWOWMod::ShowRagnarokPage(Player* player)
 {
-    // The Ragnarok page is shown (.ro view 1, or a save slot picked on an open page): its values, the identity's equipment, cards and head.  MW-DEV
+    // The Ragnarok page is shown (.ro view 1; MW-DEV chunk R3: no save slot is picked any more): its values, the identity's equipment, cards and head.  MW-DEV
     // chunk W3b: nothing is put on the character for it (the carried sets are gone; the page's "B" answer went with them)
     ROWOWIdentity* identity = GetIdentity(player);
     if (IsEnabled == false || identity->IsInForm == true)
@@ -3008,7 +3008,8 @@ void ROWOWMod::SendRagnarokPageToClient(Player* player)
     // ROWOWPAGE: "N" with no identity yet in any save slot (the page then has the hair picked), "M<tab><hair style><tab><hair color>" with none in the
     // slot in use but one in another (a new one here has their head: no hair to pick), else "C", then "<tab><illusion job key of the job sprite shown:
     // GetIdentityLookJob><tab><job name><tab><base level><tab><job level><tab><zeny><tab><base exp><tab><HP><tab><SP><tab><STR>,<AGI>,<VIT>,<INT>,<DEX>,
-    // <LUK><tab><area>" (the HP and SP as saved: past any maximum for a new identity, which is full).  The save slots' list comes first.  MW-DEV chunk
+    // <LUK><tab><area>" (the HP and SP as saved: past any maximum for a new identity, which is full).  MW-DEV chunk R3: no save slot list (ROWOWSLOTS) is
+    // sent any more, and the empty identity gets "B" with its text (below; until R5 removes the page).  MW-DEV chunk
     // W3b: "V" (the form's carried set on the character) and "B" (its bags couldn't be opened) are retired with the carried sets: never sent
     ROWOWIdentity* identity = GetIdentity(player);
     std::string addonMessage;
@@ -3082,7 +3083,7 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
     player->SaveToDB(false, false);
     UpdatePageAreaName(*identity);
     LOG_INFO("module.ROWOW", "{} made a Ragnarok Online character on the Ragnarok page (hair {} {}, {})", player->GetName(), identity->HairStyle, identity->HairColor,
-        isHairPicked == true ? "picked" : "its other save slots'");
+        isHairPicked == true ? "picked" : "its other identities'");
     SendSpriteJobsToClient(player);
     SendRagnarokPageToClient(player);
     SendEquipmentToClient(player, *identity, true);
@@ -3140,7 +3141,7 @@ char const* ROWOWMod::GetMidgardEntryBlockedText(Player* player, ROWOWIdentity c
 
 ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType identityID, std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)> const& appendRows)
 {
-    // MW-DEV stage 10 chunk 10.3: the save slot change's steps, for a Ragnarok class's identity (UseClassIdentity).  MW-DEV chunk W3b (research 19 3.6): no
+    // MW-DEV stage 10 chunk 10.3: the old save slot change's steps, for a Ragnarok class's identity (UseClassIdentity).  MW-DEV chunk W3b (research 19 3.6): no
     // bags are put away or set apart any more (a Ragnarok class's bags are its class inventory): an identity change touches no item.  MW-DEV chunk R3
     // (R3-PLAN P14): the save-slot picker is gone, so no slot is written or carried over.  R3 (R3-PLAN C3, research 15e D531): either side may be the empty
     // identity (ID 0).  From the empty one nothing is saved (nothing of it exists; every R3 caller's appendRows is empty), so this also runs on the world

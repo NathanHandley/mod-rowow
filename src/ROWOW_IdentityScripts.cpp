@@ -482,11 +482,11 @@ public:
             player->SendActionButtons(1); // (In the form the client has the identity's buttons)
         ROWOW->SendWorldTravelSpellsToClient(player);
 
-        // The Midgard achievements of a character whose identities (any save slot's) are already past their levels
+        // The Midgard achievements of a character whose identities (any of them, MW-DEV R2) are already past their levels
         ROWOW->CheckMidgardAchievements(player);
 
         // MW-DEV chunk R1 (research 15e sections 3 and 4; in the 10.3 fill's place): the placement links the character's waiting identities to classes by
-        // depth and list order (held, no slot changes; ROWOW_ClassHandler.cpp RunIdentityPlacement), before the border's arrival repair (the player's first
+        // depth and list order (held; ROWOW_ClassHandler.cpp RunIdentityPlacement), before the border's arrival repair (the player's first
         // update); and the identity in use is looked at again by the next update.  MW-DEV chunk W3b phase B (G17, G10, PHASEB-PLAN 5.2 and 6): every
         // linked class is an adoption trigger (the session update adopts what is not adopted yet, one attempt per world tick, and reads the adopted
         // ones' markers for the refill), and the refill of the adopted classes' empty bag places follows
@@ -3739,7 +3739,7 @@ public:
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
             return false;
-        // The same guards as a save slot change (the form, Midgard, combat, a trade, travel, an NPC run)
+        // The same guards as a change of the identity in use (the form, Midgard, combat, a trade, travel, an NPC run)
         if (char const* blockedText = ROWOW->GetIdentitySlotBlockedText(player, *ROWOW->GetIdentity(player)))
         {
             handler->SendErrorMessage(blockedText);

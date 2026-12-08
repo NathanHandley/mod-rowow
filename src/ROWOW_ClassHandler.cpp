@@ -57,8 +57,12 @@
 // - Taking a class (OnClassActivated): its link, else the identity in use when it is eligible (10.12), else the deepest eligible waiting identity
 //   (R1, D536: the placement's rule for one class), else a new identity ID (Q7:
 //   no limit of three; the identity is made as any other, on the Ragnarok page or at the first arrival in Midgard).  The identity in use becomes the
-//   class's at the player's next update out of the form (UseClassIdentity, the save slot change's steps); while a Ragnarok class is active the page's
-//   slot choice is refused.  Nothing is taken away when the class leaves its slot: the identity stays linked and stored.
+//   class's at the player's next update out of the form (UseClassIdentity, SwapIdentityInUse).  Nothing is taken away when the class leaves its slot:
+//   the identity stays linked and stored.
+// - MW-DEV chunk R3 (research 15e V.6, 2.2-2.4, D531, D533, D541): the save-slot picker is gone (its tables are a read-only record, ROWOWIdentitySummaries).
+//   The identity in use is the active Ragnarok class's link (the Primary's, else the Secondary's), else the empty identity (ID 0: nothing made, never a
+//   row keyed by it).  Into Midgard the Primary's identity comes into use at the arrival, or at the next session update, before the form
+//   (UseMidgardPrimaryIdentityAtArrival, UpdateClassIdentity); the seat gate refuses only in the form; GetFirstClassFor answers from the links.
 // - The job-line rule (D45): a linked identity changes job only to the next step of its class's line (the gender's job of that step); a rebirth only at
 //   the line's High Novice step.  "That path is not compatible with your journey."  A GM's .ro job is not held to it (logged).  An unaligned identity
 //   changes jobs as before.  MW-DEV chunk R1 (research 32 D1500 to D1505): a Baby is a state of an identity on its line's class: it goes on to the Baby
@@ -82,7 +86,8 @@
 // map), the class switch engine's calls (the player's map thread), the player's update (its map thread), the RO commands and NPC script runs that
 // change its identity (the world thread with the maps idle, or its map thread); GM .mwclass info reads them on the world thread while the maps are idle;
 // what a load, a report or a switch left pending is done by the player's session update on the world thread while the maps are idle (OnSessionUpdate:
-// the identity in use changes there, as the page's save slot change does, so no other player's map thread can be reading it then).
+// the identity in use changes there, so no other player's map thread can be reading it then; MW-DEV chunk R3: also at a Midgard arrival, on the world
+// thread before the character is added to its map).
 // LastIdentityID is the module's std::atomic.  No module-global container is written after startup.  The core's SetClassProgress asserts nothing but
 // is documented for the player's own thread, which every caller here is.  The writes: the link and the record in one transaction of their own,
 // committed and waited for before memory takes the link (the fill, a class taken); the record's later changes with the character's save
@@ -732,8 +737,9 @@ void ROWOWMod::SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& id
 ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& identity, uint16 classID, char const* why, bool isInUseRowsLoaded)
 {
     // A class taken (research 15 section 3.4): its link if it has one; else (MW-DEV chunk 10.12's fix batch, review M1) the identity in use when it is
-    // eligible for the class, as the seat gate asks it (CanSeatROClassOnMap: on a Ragnarok map the identity in use cannot change): a made one is adopted,
-    // one not made yet (a first-timer's save slot) is the class's new identity, made at its first arrival in Midgard; else (MW-DEV chunk R1, research
+    // eligible for the class, as the seat gate asks it (CanSeatROClassOnMap: in the form the identity in use cannot change): a made one is adopted, one
+    // not made yet is the class's new identity, made at its first arrival in Midgard (MW-DEV chunk R3, R3-PLAN N10: the empty identity in use, ID 0, is
+    // eligible for nothing, so a first-timer gets a new identity ID, no longer its GUID; a GUID identity from before stays as it is); else (MW-DEV chunk R1, research
     // 15e 3.5's last paragraph, D536) the deepest eligible waiting identity of the character, Babies included (PickAdoptedClassIdentity); else a new
     // identity ID (Q7: no limit of three), the identity made as any other.  The link, the record and the identity's placement row (outcome 2: the
     // identity -> character index stays whole) in one transaction of their own, waited for (the player's own thread).  0 when it could not be done
@@ -1523,7 +1529,7 @@ void ROWOWMod::CheckClassProgressAtLoad(Player* player, ROWOWIdentity& identity)
 
 void ROWOWMod::UpdateClassIdentity(Player* player)
 {
-    // The player's session update (ROWOW_ClassSessionScript: the world thread, while the maps are idle, as the page's save slot change runs): what a load, a
+    // The player's session update (ROWOW_ClassSessionScript: the world thread, while the maps are idle, as the identity's swap needs): what a load, a
     // report or a class switch left, for a moment the player is settled.  It runs for every session every world tick, so with nothing pending it is one
     // lookup of the player's links and three flags
     if (IsEnabled == false)
@@ -2547,7 +2553,7 @@ void ROWOWMod::ListIdentityPlacement(Player* player, std::vector<std::string>& l
 
 namespace
 {
-    // GM .ro placement link, unlink and swap: what every one of them refuses (research 15e 4.4: the same guards as a save slot change, and the class in
+    // GM .ro placement link, unlink and swap: what every one of them refuses (research 15e 4.4: the same guards as a change of the identity in use, and the class in
     // no slot).  Null when none
     char const* GetPlacementCommandBlockedText(Player* player, ROWOWIdentity const& identity, uint16 classID)
     {
