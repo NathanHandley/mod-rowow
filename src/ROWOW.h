@@ -2444,7 +2444,7 @@ struct ROWOWClassLinks : public DataMap::Base
     bool IsClosedCheckPending = false; // The links were read (a login): the session update marks every linked class closed and in no slot again
     // MW-DEV chunk R1's fix batch (R1-REVIEW S2, R1-PLAN C2): the identities a placement row names that are in none of the save slots (a class's new
     // identity, one a GM unlinked), so PickAdoptedClassIdentity on the map thread needs no read of the placement rows.  Set from the rows read by the
-    // login's placement pass (RunIdentityPlacement) and GM .ro placement list; added to by the links and the GM unlink and swap
+    // placement pass (RunIdentityPlacement: the login's, a GM's run); added to by the links and the GM unlink and swap
     std::set<ObjectGuid::LowType> PlacementOnlyIdentityIDs;
     bool ArePlacementOnlyIdentityIDsRead = false;
 };
