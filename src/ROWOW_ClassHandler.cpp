@@ -2459,6 +2459,70 @@ namespace
             return "That class is in one of the character's slots (Primary, Secondary or Bonus).";
         return nullptr;
     }
+
+    // MW-DEV chunk W3b phase B (W2.7a, G19, PHASEB-PLAN 7.2 and 7.3; S6 a/c, S7): the class side of a GM unlink or swap.  The class inventory is not
+    // loaded; its rows are read strictly by the core (W2.7a ReadUnloadedClassInventoryRows: one bad row, two rows on one place included (S7), refuses the
+    // class whole); the old identity's marker read again in this call stack (S6 c); refused while its own set still waits for adoption (S6 a: its
+    // pending rows and these rows would mix).  Rows with no marker have nowhere to wait: refused.  Each row is turned into a pending row of the old
+    // identity: (bag 0, slot s) -> (255, s); (bag B, slot s) -> (B's bag place 19-22, s); a row inside a bag that is not at a bag place refuses the whole
+    // (never a row skipped: the INSERT set is the delete set).  The GM path on the world thread (W2a note 13).  Null when it may go on
+    struct ROWOWClassRowsToPending
+    {
+        std::vector<MWClassInventoryRow> Rows;
+        std::vector<ObjectGuid::LowType> ItemGUIDs;
+        std::vector<std::array<uint32, 3>> PendingRows; // item, bag, slot
+        bool HasMarker = false;
+    };
+    std::string ReadClassRowsToPending(Player* player, MWClassId cls, ObjectGuid::LowType identityID, ROWOWClassRowsToPending& out)
+    {
+        if (player->GetCarriedInventoryOfClass(cls) != MW_CARRIED_INVENTORY_COUNT)
+            return "Its class inventory is loaded (the class left its slot only now): try again after the character's next login.";
+        std::string refusal;
+        if (player->ReadUnloadedClassInventoryRows(cls, out.Rows, &refusal) == false)
+            return Acore::StringFormat("The core refused its class inventory's rows ({}): nothing changed.", refusal);
+        ROWOWAdoptableSet set;
+        if (ROWOW->ReadAdoptableSet(player->GetGUID().GetCounter(), identityID, set) == false)
+            return "The carried-set cut's tables are missing: nothing changed.";
+        out.HasMarker = set.HasMarker;
+        if (set.HasMarker == true && set.AdoptedAt == 0 && set.Rows.empty() == false)
+            return Acore::StringFormat("Identity {}'s Ragnarok bags are not adopted yet ({} pending rows): wait for the adoption (a moment after a login or the class's "
+                "next switch), then try again.", identityID, set.Rows.size());
+        if (out.Rows.empty() == false && set.HasMarker == false)
+            return Acore::StringFormat("Identity {} has no carried-set marker, so its class's {} rows would have nowhere to wait: nothing changed.", identityID,
+                out.Rows.size());
+        std::map<ObjectGuid::LowType, uint8> bagPlaceByGUID;
+        for (MWClassInventoryRow const& row : out.Rows)
+            if (row.bagGuid == 0 && row.slot >= INVENTORY_SLOT_BAG_START && row.slot < INVENTORY_SLOT_BAG_END)
+                bagPlaceByGUID[row.itemGuid] = row.slot;
+        for (MWClassInventoryRow const& row : out.Rows)
+        {
+            uint32 bag = 255;
+            if (row.bagGuid != 0)
+            {
+                auto placeIter = bagPlaceByGUID.find(row.bagGuid);
+                if (placeIter == bagPlaceByGUID.end())
+                    return Acore::StringFormat("Item {} is inside bag {}, which is not at a bag place: nothing changed.", row.itemGuid, row.bagGuid);
+                bag = placeIter->second;
+            }
+            out.ItemGUIDs.push_back(row.itemGuid);
+            out.PendingRows.push_back({ uint32(row.itemGuid), bag, uint32(row.slot) });
+        }
+        return std::string();
+    }
+
+    // Into the GM path's transaction, after the row lock: the rows above into the old identity's pending rows (a plain INSERT: a key clash fails the
+    // commit), the class rows deleted by the core (W2.7a), and the marker back to "not adopted" (class_id 0, adopted_at 0)
+    void AppendClassRowsToPending(Player* player, MWClassId cls, ObjectGuid::LowType identityID, ROWOWClassRowsToPending const& rowsToPending,
+        CharacterDatabaseTransaction trans)
+    {
+        for (std::array<uint32, 3> const& pendingRow : rowsToPending.PendingRows)
+            trans->Append("INSERT INTO `mod_rowow_identity_carried_pending` (`identity`, `item`, `bag`, `slot`) VALUES ({}, {}, {}, {})", identityID, pendingRow[0],
+                pendingRow[1], pendingRow[2]);
+        if (rowsToPending.ItemGUIDs.empty() == false)
+            player->AppendDeleteUnloadedClassInventoryRows(cls, rowsToPending.ItemGUIDs, trans);
+        if (rowsToPending.HasMarker == true)
+            trans->Append("UPDATE `mod_rowow_identity_carried_migration` SET `class_id` = 0, `adopted_at` = 0 WHERE `identity` = {}", identityID);
+    }
 }
 
 bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType identityID, uint16 classID, uint32 accountID, std::string& reply)
@@ -2564,11 +2628,12 @@ bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType ide
 
 bool ROWOWMod::UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint32 accountID, std::string& reply)
 {
-    // W3B-PHASE-B(G19, 5.5, S6 a/c, W2.2, W2.7a): refused while the class's inventory is loaded; its class rows re-keyed into the old identity's pending
-    // rows in the link's own transaction, marker class_id 0, adopted_at 0; refused with adopted_at 0 and pending rows
     // GM .ro placement unlink <class> (research 15e 4.4): the link row deleted (the new table only), the identity back to waiting (outcome 9: placed again at a
     // later login unless another identity is linked to the class first, R1-DESIGN-CHECK M4), the class's record left as it is (the identity's last values).
-    // Its row is kept (the identity -> character index).  A mail of the class's closed sets still queued is dropped (R1-DESIGN-CHECK S6)
+    // Its row is kept (the identity -> character index).  A mail of the class's closed sets still queued is dropped (R1-DESIGN-CHECK S6).
+    // MW-DEV chunk W3b phase B (G19, PHASEB-PLAN 7.2; W2.2, W2.7a): the class's bags go back to the identity: its class inventory's rows become the
+    // identity's pending rows, and its marker reads "not adopted", in the link's own transaction (the row lock first, waited for), so the next class it is
+    // linked to adopts them (ReadClassRowsToPending's refusals first: nothing changes)
     ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
     ROWOWIdentity* identity = GetIdentity(player);
     ROWOWClassLinks* links = GetClassLinks(player);
@@ -2611,9 +2676,20 @@ bool ROWOWMod::UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint3
     row.Reason = Acore::StringFormat("unlinked from {} by a GM", GetROClassName(classID));
     row.UpdatedAt = uint32(GameTime::GetGameTime().count());
     row.ChangedBy = accountID;
+    MWClassId const cls(MW_WORLD_MIDGARD, classID);
+    ROWOWClassRowsToPending rowsToPending;
+    if (std::string refusalText = ReadClassRowsToPending(player, cls, identityID, rowsToPending); refusalText.empty() == false)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement unlink of Ragnarok class {} {} (identity {}) refused: {}", player->GetName(), guid, accountID,
+            classID, GetROClassName(classID), identityID, refusalText);
+        reply = refusalText;
+        return false;
+    }
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    player->AppendCarriedRowLock(trans);
     trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {} AND `class_id` = {} AND `identity` = {}", guid, classID, identityID);
     AppendPlacementRow(trans, guid, row);
+    AppendClassRowsToPending(player, cls, identityID, rowsToPending, trans);
     if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
     {
         LOG_ERROR("module.ROWOW", "{} ({}): GM account {}'s .ro placement unlink of Ragnarok class {} {} (identity {}) did not commit: nothing changed", player->GetName(), guid,
@@ -2623,8 +2699,13 @@ bool ROWOWMod::UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint3
     }
     links->LinksByClassID.erase(classID);
     links->ClosedClassIDsToMail.erase(classID);
-    LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement unlink: Ragnarok class {} {} has no identity now; identity {} ({}) waits (outcome 9); the record is left as it is",
-        player->GetName(), guid, accountID, classID, GetROClassName(classID), identityID, GetROJobNameText(facts.JobID));
+    links->AdoptedClassIDs.erase(classID);
+    links->AdoptionClassIDs.erase(classID);
+    links->AdoptionRetryAtMS.erase(classID);
+    links->AdoptionBackOffMS.erase(classID);
+    LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement unlink: Ragnarok class {} {} has no identity now; identity {} ({}) waits (outcome 9); the record is left as it is; "
+        "its class inventory's {} rows are its pending rows now (marker {})", player->GetName(), guid, accountID, classID, GetROClassName(classID), identityID,
+        GetROJobNameText(facts.JobID), rowsToPending.PendingRows.size(), rowsToPending.HasMarker == true ? "not adopted" : "none");
     reply = Acore::StringFormat("{} is unlinked; identity {} ({}) waits (outcome 9). The next login places it again unless another identity is linked to a class it fits "
         "first: use .ro placement swap {} <identity> to choose who holds the class.", GetROClassName(classID), identityID, GetROJobNameText(facts.JobID), classID);
     return true;
@@ -2632,10 +2713,12 @@ bool ROWOWMod::UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint3
 
 bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectGuid::LowType identityID, uint32 accountID, std::string& reply)
 {
-    // W3B-PHASE-B(G19, 5.5, S6 b/c, S7, W2.7a): the old identity's side as unlink; the new identity's pending rows through adoption's validity test and
-    // translation into the class rows (its marker needed), its marker adopted
     // GM .ro placement swap <class> <identity> (research 15e 4.4): the class's identity unlinked (outcome 9) and the given waiting identity linked (outcome
-    // 8, source 4, the record from it) in ONE transaction, waited for; the guards of both
+    // 8, source 4, the record from it) in ONE transaction, waited for; the guards of both.
+    // MW-DEV chunk W3b phase B (G19, PHASEB-PLAN 7.3, Integrator I-4; W2.7a): the old identity's side exactly as unlink (its class rows become its pending
+    // rows, its marker "not adopted") in the same transaction, the row lock first.  The new identity needs a marker not adopted yet (S1, S6 b); its set is
+    // adopted after the commit by the normal adoption (a trigger: validity test and translation included), never written here (the core's Prepare in
+    // ROWS reads the class rows, which the old side still holds inside this transaction)
     ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
     ROWOWIdentity* identity = GetIdentity(player);
     ROWOWClassLinks* links = GetClassLinks(player);
@@ -2707,6 +2790,21 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     oldRow.Reason = Acore::StringFormat("unlinked from {} by a GM's swap", GetROClassName(classID));
     oldRow.UpdatedAt = now;
     oldRow.ChangedBy = accountID;
+    ROWOWAdoptableSet newSet;
+    if (ReadAdoptableSet(guid, identityID, newSet) == false || newSet.HasMarker == false || newSet.AdoptedAt != 0)
+    {
+        reply = newSet.HasMarker == false ? Acore::StringFormat("Identity {} has no carried-set marker (it waits for the next start's cut): nothing changed.", identityID) :
+            Acore::StringFormat("Identity {}'s set reads as adopted by class {} already: nothing changed.", identityID, newSet.ClassID);
+        return false;
+    }
+    ROWOWClassRowsToPending rowsToPending;
+    if (std::string refusalText = ReadClassRowsToPending(player, cls, oldIdentityID, rowsToPending); refusalText.empty() == false)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement swap of Ragnarok class {} {} (identity {} for {}) refused: {}", player->GetName(), guid, accountID,
+            classID, GetROClassName(classID), identityID, oldIdentityID, refusalText);
+        reply = refusalText;
+        return false;
+    }
     ROWOWPlacementRow row;
     GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
     row.IdentityID = identityID;
@@ -2721,6 +2819,7 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     row.UpdatedAt = now;
     row.ChangedBy = accountID;
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    player->AppendCarriedRowLock(trans);
     trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {} AND `class_id` = {} AND `identity` = {}", guid, classID, oldIdentityID);
     trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})", guid, classID, identityID, now,
         uint32(ROWOW_CLASS_LINK_SOURCE_PLACEMENT));
@@ -2733,6 +2832,7 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     }
     AppendPlacementRow(trans, guid, oldRow);
     AppendPlacementRow(trans, guid, row);
+    AppendClassRowsToPending(player, cls, oldIdentityID, rowsToPending, trans);
     if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
     {
         player->UndoClassProgress(cls); // MW-DEV chunk 10.10b
@@ -2746,9 +2846,11 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     link.LinkedAt = now;
     link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
     links->ClosedClassIDsToMail.erase(classID);
-    LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement swap: Ragnarok class {} {} is identity {}'s ({} {}, base {} exp {}; outcome 8) in place of identity {} (outcome 9)",
-        player->GetName(), guid, accountID, classID, GetROClassName(classID), identityID, facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.BaseExp,
-        oldIdentityID);
+    links->AdoptedClassIDs.erase(classID);
+    links->RequestAdoption(classID); // The new identity's set is adopted by the session update (ROWS: the class is in no slot)
+    LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement swap: Ragnarok class {} {} is identity {}'s ({} {}, base {} exp {}; outcome 8) in place of identity {} (outcome 9; "
+        "its class inventory's {} rows are its pending rows now); the new identity's set is adopted next", player->GetName(), guid, accountID, classID,
+        GetROClassName(classID), identityID, facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.BaseExp, oldIdentityID, rowsToPending.PendingRows.size());
     reply = Acore::StringFormat("{}'s {} is now identity {} ({}, base {}; outcome 8); identity {} waits (outcome 9).", player->GetName(), GetROClassName(classID), identityID,
         GetROJobNameText(facts.JobID), facts.BaseLevel, oldIdentityID);
     return true;
