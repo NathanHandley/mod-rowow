@@ -1544,6 +1544,13 @@ void ROWOWMod::LoadLastIdentityID()
     if (QueryResult result = CharacterDatabase.Query("SELECT MAX(`identity`) FROM `mod_rowow_identity_placement` WHERE `identity` >= {}", ROWOW_IDENTITY_ID_SLOT_START))
         if (result->Fetch()[0].IsNull() == false)
             LastIdentityID = std::max<uint32>(result->Fetch()[0].Get<uint32>(), LastIdentityID.load());
+    // MW-DEV chunk W3a (review S6): and the carried-set cut's markers and pending rows, which outlive an identity's slot, link and placement rows (a reset,
+    // a GM unlink), so an ID with a marker or a pending set is never given to a new identity
+    if (AreCarriedSetCutTablesReady() == true)
+        for (char const* table : { "mod_rowow_identity_carried_migration", "mod_rowow_identity_carried_pending" })
+            if (QueryResult result = CharacterDatabase.Query("SELECT MAX(`identity`) AS `last` FROM `{}` WHERE `identity` >= {}", table, ROWOW_IDENTITY_ID_SLOT_START))
+                if (result->Fetch()[0].IsNull() == false)
+                    LastIdentityID = std::max<uint32>(result->Fetch()[0].Get<uint32>(), LastIdentityID.load());
     // MergedWorlds devops (DevOpsNotes/plan.md section 22): in a rollover window the old release's process still gives out IDs from
     // the number just read, so this process starts a block above it
     if (sMWStandby->BesideOutgoing() == true)
@@ -2080,7 +2087,7 @@ void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDa
         while (result->NextRow());
     }
     // MW-DEV chunk W3a: and every identity the carried-set cut marked as the character's (so its pending set, record rows and marker go too)
-    if (AreCarriedSetCutTablesReady == true && HasCarriedSetCutMarkers == true)
+    if (HasCarriedSetCutMarkers() == true) // (read on first use: the purge of deleted characters runs before OnStartup, review M1)
     {
         if (QueryResult result = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_identity_carried_migration` WHERE `guid` = {}", guid))
         {
@@ -2686,7 +2693,7 @@ void ROWOWMod::UpdateCarriedSet(Player* player, ROWOWIdentity& identity)
         return;
     // MW-DEV chunk W3a (review M1): memory is not the only gate.  With markers in the database, ask it before any item moves: the character's markers (an
     // identity whose flags were lost), and the record rows of every cut identity against what would be stowed (an item traded from a cut character)
-    if (HasCarriedSetCutMarkers == true)
+    if (HasCarriedSetCutMarkers() == true)
     {
         if (IsCharacterCarriedSetCut(player->GetGUID().GetCounter()) == true)
         {
@@ -2695,10 +2702,16 @@ void ROWOWMod::UpdateCarriedSet(Player* player, ROWOWIdentity& identity)
             identity.IsCharacterCarriedSetCut = true; // (Not IsCarriedSetCut: its column was loaded as a live value, and is written back as it was)
             return;
         }
-        if (IsCarriedItemInCutRecord(player) == true)
+        if (uint32 recordItemID = GetCarriedItemInCutRecord(player))
         {
-            LOG_ERROR("module.ROWOW", "Carried set of {} ({}): identity {}: an item in the bags is named by a cut identity's record row, so no set is swapped (it "
-                "would clash with that row's key at the save)", player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID);
+            LOG_ERROR("module.ROWOW", "Carried set of {} ({}): identity {}: item {} in the bags is named by a cut identity's record row, so no set is swapped (it "
+                "would clash with that row's key at the save)", player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID, recordItemID);
+            // Review S8: the player is told, naming the item (a GM sees the count in .ro carried check)
+            std::string itemName = Acore::StringFormat("item {}", recordItemID);
+            if (Item* recordItem = player->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(recordItemID)))
+                itemName = recordItem->GetTemplate()->Name1;
+            ChatHandler(player->GetSession()).PSendSysMessage("Your Ragnarok Online bags cannot be swapped while you carry {}: it came from a character whose carried "
+                "set has been moved to the new class inventories. Ask a Game Master.", itemName);
             return;
         }
     }
@@ -3306,8 +3319,15 @@ void ROWOWMod::SaveIdentityStowedItems(Player* /*player*/, ROWOWIdentity& identi
     // reset, and UpdateCarriedSet asks the database too, so this is the last guard).  The flag is cleared, or the player's update would save every tick
     if (identity.IsCarriedSetCut == true || IsIdentityCarriedSetCut(identity.IdentityID) == true)
     {
+        // Review N1: unreachable while every swap is gated (UpdateCarriedSet).  Were it reached after a TakeCarriedSet, the inventory save would drop the
+        // taken items' bag rows; their item_instance rows stay (a removed item is not deleted), so the error names every one for a GM to put back
+        std::string itemIDs;
+        for (ROWOWStowedItem const& stowedItem : identity.StowedItems)
+            if (stowedItem.StowedItem != nullptr)
+                itemIDs += Acore::StringFormat("{}{}", itemIDs.empty() == true ? "" : ",", stowedItem.StowedItem->GetGUID().GetCounter());
         LOG_ERROR("module.ROWOW", "ROWOWMod::SaveIdentityStowedItems: identity {} (character {}) is cut from the old carried sets: its put away rows are a record "
-            "and were not written ({} items in memory)", identity.IdentityID, identity.CharacterGUID, identity.StowedItems.size());
+            "and were not written ({} items in memory, item_instance rows kept: {})", identity.IdentityID, identity.CharacterGUID, identity.StowedItems.size(),
+            itemIDs.empty() == true ? "none" : itemIDs);
         identity.AreStowedItemsChanged = false;
         return;
     }

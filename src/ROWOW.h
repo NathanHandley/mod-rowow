@@ -2791,15 +2791,24 @@ public:
     // form gets its own set back into character_inventory) and a marker row (mod_rowow_identity_carried_migration), in one transaction.  The MARKER, never
     // the switch, gates every reader and writer of the old column and rows, so a switch turned off again never brings them back
     bool ConfigIsCarriedSetCutEnabled = false; // ROWOW.CarriedSetCut (default off): the cut runs at a start
-    bool AreCarriedSetCutTablesReady = false; // Both new tables exist (read at startup): every query naming them asks this first (a missing table aborts)
-    bool HasCarriedSetCutMarkers = false; // Any marker row at startup (markers are only written at a start): false, and every gate is a no-op with no query
-    void RunCarriedSetCut(); // OnStartup, after LoadLastIdentityID, before any session: the tables, the cut when on, the markers' state
+    // The gates' state, read on first use (review M1: the purge of deleted characters, Player::DeleteOldCharacters, runs inside SetInitialWorldSettings,
+    // before OnStartup), whatever ROWOW.Enabled says (review S1), and read again by RunCarriedSetCut after it writes markers.  Any thread
+    bool AreCarriedSetCutTablesReady() const; // The new tables exist: every query naming them asks this first (a missing table aborts the server)
+    bool HasCarriedSetCutMarkers() const; // Any marker row (markers are written only by RunCarriedSetCut): false, and every gate is a no-op with no query
+    void RunCarriedSetCut(); // OnStartup, after LoadLastIdentityID, before any session: the cut when on, then the gates' state read again
     bool IsIdentityCarriedSetCut(ObjectGuid::LowType identityID) const; // Its marker, read from the database (an identity not in use, offline paths)
     bool IsCharacterCarriedSetCut(ObjectGuid::LowType guid) const; // Any marker of the character, from the database
     void ReadCarriedSetCutMarkers(Player* player, ROWOWIdentity& identity) const; // IsCarriedSetCut, IsCharacterCarriedSetCut, RecordedCarriedSet (a load)
-    bool IsCarriedItemInCutRecord(Player* player) const; // An item in the carried slots is named by a cut identity's record row (a swap would clash)
+    uint32 GetCarriedItemInCutRecord(Player* player) const; // An item in the carried slots named by a cut identity's record row (a swap would clash), or 0
     bool HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText); // .ro carried list <character name or guid> (read only)
     bool HandleCarriedCheckCommand(ChatHandler* handler); // .ro carried check: research 19 3.4's counts and the cut's invariants (read only)
+private:
+    void ReadCarriedSetCutStateLocked() const; // Under CarriedSetCutStateMutex
+    mutable std::mutex CarriedSetCutStateMutex;
+    mutable bool IsCarriedSetCutStateRead = false;
+    mutable bool CarriedSetCutTablesState = false;
+    mutable bool CarriedSetCutMarkersState = false;
+public:
 
     // The character window's Ragnarok page (the RO_Identity addon), out of the form: the identity's look, equipment and bags, making a new identity, and
     // the way into the RO world.  The page tells the client under the ROWOWPAGE prefix (see SendRagnarokPageToClient)

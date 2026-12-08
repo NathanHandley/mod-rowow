@@ -1888,9 +1888,9 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     std::string allIDs = wornIDs + (wornIDs.empty() == false && carriedIDs.empty() == false ? "," : "") + carriedIDs;
     std::string otherRowsText;
     // MW-DEV chunk W3a: a cut identity's record rows are not put away rows (they may name a worn item without holding it), and a pending row holds its item
-    char const* const stowedCountSql = AreCarriedSetCutTablesReady == true ? "(SELECT COUNT(*) FROM `mod_rowow_identity_stowed_item` WHERE `item_guid` IN ({0}) AND `guid` NOT "
+    char const* const stowedCountSql = AreCarriedSetCutTablesReady() == true ? "(SELECT COUNT(*) FROM `mod_rowow_identity_stowed_item` WHERE `item_guid` IN ({0}) AND `guid` NOT "
         "IN (SELECT `identity` FROM `mod_rowow_identity_carried_migration`))" : "(SELECT COUNT(*) FROM `mod_rowow_identity_stowed_item` WHERE `item_guid` IN ({0}))";
-    char const* const pendingCountSql = AreCarriedSetCutTablesReady == true ? "(SELECT COUNT(*) FROM `mod_rowow_identity_carried_pending` WHERE `item` IN ({0}))" : "0";
+    char const* const pendingCountSql = AreCarriedSetCutTablesReady() == true ? "(SELECT COUNT(*) FROM `mod_rowow_identity_carried_pending` WHERE `item` IN ({0}))" : "0";
     std::string const otherRowsSql = Acore::StringFormat("SELECT (SELECT COUNT(*) FROM `character_inventory` WHERE `item` IN ({{0}})), (SELECT COUNT(*) FROM "
         "`account_bank_item` WHERE `item` IN ({{0}})), (SELECT COUNT(*) FROM `auctionhouse` WHERE `itemguid` IN ({{0}})), (SELECT COUNT(*) FROM `mail_items` WHERE `item_guid` IN "
         "({{0}})), (SELECT COUNT(*) FROM `guild_bank_item` WHERE `item_guid` IN ({{0}})), (SELECT COUNT(*) FROM `character_world_item` WHERE `item` IN ({{0}})), {}, (SELECT "

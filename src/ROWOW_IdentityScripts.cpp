@@ -3674,6 +3674,8 @@ public:
     static bool HandleROIdentityResetCommand(ChatHandler* handler)
     {
         // Deletes the identity and its carried set's items, so the next entry into the RO world makes a new one (at once, when in the RO world now)
+        if (ROWOW->IsEnabled == false) // MW-DEV W3a (review S1): with the module off no identity is loaded as the gates see it
+            return false;
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || player->IsBeingTeleportedFar() == true)
             return false;
