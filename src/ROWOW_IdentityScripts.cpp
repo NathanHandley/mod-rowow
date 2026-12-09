@@ -3615,6 +3615,7 @@ public:
         if (ROWOW->GetIdentity(player)->IdentityID == 0)
         {
             handler->SendSysMessage("No Ragnarok Online character is in use.");
+            handler->SetSentErrorMessage(true); // The refusal is the reply: no "USAGE" lines (R3-REBASE-CHECK N1, as W3b's two refusals below)
             return false;
         }
         bool wasInForm = ROWOW->IsInROForm(player);
@@ -3648,8 +3649,8 @@ public:
         // items and carried rows as any save does; its own statements touch no item, bag or class row, so it needs no row lock and no waited commit
         // (an ordinary save).  A failed commit leaves the old progress rows: the new identity's first save writes over them, and deletes the old
         // script variables, homunculus and mercenary rows first (IsResetCleanupPending, review S2)
-        // Only the save slot in use is reset: the new identity keeps its slot, and what the slots share (the zeny, the head, the job history, which
-        // keeps the reset one's jobs, and the job sprite picked)
+        // Only the identity in use is reset (MW-DEV chunk R3: no save slot any more; R3-REBASE-CHECK N3): the new identity takes its place, with what the
+        // character's identities share (the zeny, the head, the job history, which keeps the reset one's jobs, and the job sprite picked)
         ROWOWIdentity* oldIdentity = ROWOW->GetIdentity(player);
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
         player->SaveToDB(trans, false, false);

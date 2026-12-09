@@ -2786,8 +2786,8 @@ void ROWOWMod::RunStartStore(Player* player, ROWOWIdentity& identity, ROWOWClass
     // W2.3 into a class inventory whose identity is not adopted.  So it waits, with no time limit, while the class's marker is not adopted (the identity's
     // making is an adoption trigger), then up to 30 s (counted from then) while its inventory is not loaded (the arrival repair seats the class).  Then
     // the bags into the empty bag places (GiveStartBags) and each unworn item into the class inventory (W2.3, bagPlace -1): no room, by mail; another
-    // refusal, tried again at the next update.  No class (a page-made identity, ClassID 0) or the 30 s passed: the unworn items by mail, no bags (the
-    // refill gives them once the class is adopted and loaded)
+    // refusal, tried again at the next update.  No class (ClassID 0: since R3 a page-made identity is always linked, so this is a fail-safe only;
+    // R3-REBASE-CHECK N4) or the 30 s passed: the unworn items by mail, no bags (the refill gives them once the class is adopted and loaded)
     links.IsStartStorePending = identity.IsStartStorePending;
     if (identity.IsStartStorePending == false)
         return;

@@ -2983,7 +2983,8 @@ public:
     // The character window's Ragnarok page (the RO_Identity addon), out of the form: the identity's look, equipment and bags, making a new identity, and
     // the way into the RO world.  The page tells the client under the ROWOWPAGE prefix (see SendRagnarokPageToClient)
     // The page is shown (.ro view 1): its values, equipment, cards and head (MW-DEV chunk R3: no save slot is picked any more).  MW-DEV chunk W3b: nothing is put on
-    // the character (the carried sets are gone), so the page is never refused ("B") and always says "C"
+    // the character (the carried sets are gone), so the page is never refused for a set; it says "B" only for the empty identity (MW-DEV chunk R3:
+    // nothing is in use; R3-REBASE-CHECK N3), else "C"
     void ShowRagnarokPage(Player* player);
     void SendRagnarokPageToClient(Player* player);
     void UpdatePageAreaName(ROWOWIdentity& identity) const; // The page's MAP line (world thread only)

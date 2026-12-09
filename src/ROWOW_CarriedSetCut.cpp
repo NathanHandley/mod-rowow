@@ -223,8 +223,8 @@ namespace
         return guid;
     }
 
-    // The identity a login would put in use (GetIdentity: the save slot picked, then SelectActiveClassIdentityAtLoad: an active Ragnarok class's link,
-    // the Primary first).  A Ragnarok class record's class_key is its class_id (D362); joined on class_id all the same
+    // The identity a login of the binary before R3 would have put in use (the save slot picked, then SelectActiveClassIdentityAtLoad: an active Ragnarok
+    // class's link, the Primary first): the cut reads the data that binary left (R3-REBASE-CHECK N3; since R3 GetIdentity picks no save slot).  A Ragnarok class record's class_key is its class_id (D362); joined on class_id all the same
     uint32 FindIdentityInUse(ROWOWCarriedCutContext const& context, uint32 guid)
     {
         if (context.Has("mw_character") == true && context.Has("mw_character_class") == true && context.Has("mod_rowow_class_identity") == true)
