@@ -2642,9 +2642,10 @@ namespace
         if (ROWOW->ReadAdoptableSet(player->GetGUID().GetCounter(), identityID, set) == false)
             return "The carried-set cut's tables are missing: nothing changed.";
         out.HasMarker = set.HasMarker;
+        // MW-DEV chunk RO-H1b (W3b-PHASEB-PROOF-W2b F-8): true also for an identity not made yet (it adopts only once made), for the unlink and the swap
         if (set.HasMarker == true && set.AdoptedAt == 0 && set.Rows.empty() == false)
-            return Acore::StringFormat("Identity {}'s Ragnarok bags are not adopted yet ({} pending rows): wait for the adoption (a moment after a login or the class's "
-                "next switch), then try again.", identityID, set.Rows.size());
+            return Acore::StringFormat("Identity {}'s Ragnarok bags are not adopted yet ({} pending rows): they are adopted a moment after a login or the class's "
+                "next switch once the identity is made (the Ragnarok page or the first arrival makes it); then try again.", identityID, set.Rows.size());
         if (out.Rows.empty() == false && set.HasMarker == false)
             return Acore::StringFormat("Identity {} has no carried-set marker, so its class's {} rows would have nowhere to wait: nothing changed.", identityID,
                 out.Rows.size());

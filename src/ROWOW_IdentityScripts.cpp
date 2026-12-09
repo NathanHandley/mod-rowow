@@ -1478,7 +1478,7 @@ public:
     static bool HandleROQuestListCommand(ChatHandler* handler)
     {
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->SendQuestsToClient(player);
         return true;
@@ -1488,7 +1488,7 @@ public:
     {
         // clif_parse_questStateAck: an active quest made inactive or back
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->QuestUpdateStatus(player, questID, isActive != 0 ? ROWOW_QUEST_STATE_ACTIVE : ROWOW_QUEST_STATE_INACTIVE);
         return true;
@@ -1497,7 +1497,7 @@ public:
     static bool HandleROQuestSetCommand(ChatHandler* handler, uint32 questID)
     {
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         handler->PSendSysMessage("setquest {}: {}", questID, ROWOW->QuestAdd(player, questID) == 0 ? "given" : "refused (unknown, or already in the log)");
         return true;
@@ -1506,7 +1506,7 @@ public:
     static bool HandleROQuestCompleteCommand(ChatHandler* handler, uint32 questID)
     {
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         handler->PSendSysMessage("completequest {}: {}", questID, ROWOW->QuestUpdateStatus(player, questID, ROWOW_QUEST_STATE_COMPLETE) == 0 ? "complete" : "not active");
         return true;
@@ -1515,7 +1515,7 @@ public:
     static bool HandleROQuestEraseCommand(ChatHandler* handler, uint32 questID)
     {
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         handler->PSendSysMessage("erasequest {}: {}", questID, ROWOW->QuestDelete(player, questID) == 0 ? "erased" : "not in the log");
         return true;
@@ -1524,7 +1524,7 @@ public:
     static bool HandleROQuestCheckCommand(ChatHandler* handler, uint32 questID)
     {
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOWIdentity const& identity = *ROWOW->GetIdentity(player);
         handler->PSendSysMessage("checkquest {}: HAVEQUEST {}, PLAYTIME {}, HUNTING {}", questID, ROWOW->QuestCheck(identity, questID, ROWOW_QUEST_CHECK_HAVEQUEST),
@@ -1536,7 +1536,7 @@ public:
     {
         // The Skill window's + buttons: one more level of a skill (by skill_db Name or ID), for a skill point (rAthena's clif_parse_SkillUp)
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         uint16 skillID = ROWOW->GetSkillIDByName(skillName);
         if (skillID == 0)
@@ -1551,7 +1551,7 @@ public:
         // The Skill window's Apply: the skill points it planned, "<skill ID>:<levels>,..." with the needed skills first, each level raised as
         // .ro skillup raises it (one command, as one chat line per level would trip the chat flood limit).  It stops at the first refused level
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         bool isRefused = false;
         for (std::string_view entryText : Acore::Tokenize(planText, ',', false))
@@ -1568,17 +1568,61 @@ public:
         return true;
     }
 
+    // MW-DEV chunk RO-H1b (R3-PROOF F-1, W3b-PHASEB-PROOF-W2b F-7): a command refused for the identity in use says why, and that line is the reply
+    // (SetSentErrorMessage: no core USAGE lines after it).  The empty identity (R3, ID 0) has its own line; the player's own or a GM's target
+    static bool IsEmptyIdentityInUse(Player const* player)
+    {
+        ROWOWIdentity const* identity = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+        return identity != nullptr && identity->IsLoaded == true && identity->IdentityID == 0;
+    }
+
+    static void SendEmptyIdentityRefusal(ChatHandler* handler, Player const* player)
+    {
+        if (handler->GetSession() != nullptr && handler->GetSession()->GetPlayer() == player)
+            handler->SendErrorMessage("No Ragnarok Online character is in use.");
+        else
+            handler->SendErrorMessage("{} has no Ragnarok Online character in use.", player->GetName());
+    }
+
+    // True in the form; else the refusal is sent (MW-DEV chunk RO-H1b, R3-PROOF F-1)
+    static bool IsFormPlayerOrRefuse(ChatHandler* handler, Player const* player)
+    {
+        if (player != nullptr && ROWOW->IsInROForm(player) == true)
+            return true;
+        if (player != nullptr && IsEmptyIdentityInUse(player) == true)
+            SendEmptyIdentityRefusal(handler, player);
+        else if (player != nullptr && (handler->GetSession() == nullptr || handler->GetSession()->GetPlayer() != player))
+            handler->SendErrorMessage("{} is not in the Ragnarok Online world.", player->GetName());
+        else
+            handler->SendErrorMessage("Only in the Ragnarok Online world.");
+        return false;
+    }
+
+    // MW-DEV chunk RO-H1b (W3b-PHASEB-PROOF-W2b F-7): .ro wear and .ro takeoff refused by D587 (IsROGearWearable) say why
+    static bool SendGearRefusal(ChatHandler* handler, Player const* player)
+    {
+        ROWOWIdentity const* identity = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+        if (player != nullptr && IsEmptyIdentityInUse(player) == true)
+            SendEmptyIdentityRefusal(handler, player);
+        else if (identity != nullptr && identity->IsLoaded == true && identity->Exists == false)
+            handler->SendErrorMessage("Your Ragnarok Online character is not made yet: the Ragnarok page or your first arrival in Midgard makes it.");
+        else
+            handler->SendErrorMessage("Ragnarok Online gear is worn and taken off only while your Ragnarok Online character's class is in a class slot.");
+        return false;
+    }
+
+    // The player in the form, else null with the refusal sent (MW-DEV chunk RO-H1b, R3-PROOF F-1)
     static Player* GetFormPlayer(ChatHandler* handler)
     {
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        return (player != nullptr && ROWOW->IsInROForm(player) == true) ? player : nullptr;
+        return IsFormPlayerOrRefuse(handler, player) == true ? player : nullptr;
     }
 
     static bool HandleROPetCommand(ChatHandler* handler, uint32 menuNum)
     {
         // The pet window's menu (clif_parse_PetMenu): 0 status, 1 feed, 2 performance, 3 return to egg, 4 take the accessory off
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->PetMenu(player, int32(menuNum));
         return true;
@@ -1588,7 +1632,7 @@ public:
     {
         // The homunculus window's menu (clif_parse_HomMenu): 0 information, 1 feed, 2 delete
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->HomMenu(player, int32(menuNum));
         return true;
@@ -1598,7 +1642,7 @@ public:
     {
         // The homunculus window's rename (clif_parse_ChangeHomunculusName)
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->HomChangeName(player, std::string(name));
         return true;
@@ -1608,7 +1652,7 @@ public:
     static bool HandleFollowerOrder(ChatHandler* handler, int32 followerType, std::string_view order)
     {
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         if (order == "follow")
             ROWOW->FollowerOrderFollow(player, followerType);
@@ -1637,7 +1681,7 @@ public:
     {
         // A skill of the homunculus window, on the selected unit (the master for a support skill, itself for a self skill)
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->FollowerOrderSkill(player, ROWOW_BL_HOM, uint16(skillID), uint16(skillLevel), player->GetSelectedUnit());
         return true;
@@ -1646,7 +1690,7 @@ public:
     static bool HandleROMerSkillCommand(ChatHandler* handler, uint32 skillID, uint32 skillLevel)
     {
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->FollowerOrderSkill(player, ROWOW_BL_MER, uint16(skillID), uint16(skillLevel), player->GetSelectedUnit());
         return true;
@@ -1774,7 +1818,7 @@ public:
         Creature* md = fd != nullptr ? ROWOW->GetFollowerCreature(player, *fd) : nullptr;
         if (md == nullptr || mob == nullptr || ROWOW->GetROMobID(mob) == 0)
         {
-            handler->SendSysMessage("Select an RO monster, with the homunculus or mercenary out.");
+            handler->SendErrorMessage("Select an RO monster, with the homunculus or mercenary out.");
             return false;
         }
         bool isHomunculus = followerType == ROWOW_BL_HOM;
@@ -1841,7 +1885,7 @@ public:
     {
         // The pet window's rename (clif_parse_ChangePetName)
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->PetChangeName(player, std::string(name));
         return true;
@@ -1908,7 +1952,7 @@ public:
     {
         // The pet window's pick of an egg (clif_parse_SelectEgg)
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->PetSelectEgg(player, itemGUID);
         return true;
@@ -1921,7 +1965,7 @@ public:
         ROWOWPetData* pd = ROWOW->GetPet(player);
         if (pd == nullptr)
         {
-            handler->SendSysMessage("No pet is out.");
+            handler->SendErrorMessage("No pet is out.");
             return false;
         }
         if (kind == "hungry")
@@ -1945,10 +1989,22 @@ public:
         auto petIter = ROWOW->PetsByMobID.find(mobID);
         if (petIter == ROWOW->PetsByMobID.end())
         {
-            handler->SendSysMessage("That monster isn't a pet.");
+            handler->SendErrorMessage("That monster isn't a pet.");
             return false;
         }
-        return ROWOW->PetCreateEgg(handler->GetSession()->GetPlayer(), petIter->second);
+        // MW-DEV chunk RO-H1b (R3-PROOF F-1): PetCreateEgg makes nothing for the empty identity, and its other refusals send no line of their own
+        Player* player = handler->GetSession()->GetPlayer();
+        if (IsEmptyIdentityInUse(player) == true)
+        {
+            SendEmptyIdentityRefusal(handler, player);
+            return false;
+        }
+        if (ROWOW->PetCreateEgg(player, petIter->second) == false)
+        {
+            handler->SendErrorMessage("No egg was made.");
+            return false;
+        }
+        return true;
     }
 
     static bool HandleROPetLootCommand(ChatHandler* handler, int32 max)
@@ -1967,7 +2023,7 @@ public:
         auto petIter = ROWOW->PetsByMobID.find(ROWOW->GetROMobID(md));
         if (petIter == ROWOW->PetsByMobID.end())
         {
-            handler->SendSysMessage("That monster isn't a pet.");
+            handler->SendErrorMessage("That monster isn't a pet.");
             return false;
         }
         int32 rate = ROWOW->PetCatchRate(handler->GetSession()->GetPlayer(), petIter->second, md);
@@ -2045,7 +2101,7 @@ public:
     {
         // rAthena's @spiritball: the selected player (or the player) has that many Spirit Spheres, which stay (as the oracle's runs set them)
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         number = std::min<uint32>(number, ROWOW_MAX_SPIRITBALL);
         ROWOW->PCDelSpiritBall(player, ROWOW->PCGetSpiritBall(player), 1);
@@ -2061,7 +2117,7 @@ public:
         // A Peco breeder's (the script command setriding, R8; rAthena's @mount toggles): mounts a Peco (it needs Riding) or, with 0,
         // dismounts it
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->PCSetRiding(player, flag.value_or(1) != 0);
         handler->PSendSysMessage("{} {}.", player->GetName(), ROWOW->PCIsRiding(player) == true ? "rides a Peco Peco" :
@@ -2074,7 +2130,7 @@ public:
         // The Hunter guild's falcon breeder (the script command setfalcon, R8; rAthena's @falcon toggles): a falcon (it needs Falconry Mastery)
         // or, with 0, none
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->PCSetFalcon(player, flag.value_or(1) != 0);
         handler->PSendSysMessage("{} {}.", player->GetName(), ROWOW->PCIsFalcon(player) == true ? "has a falcon" :
@@ -2106,7 +2162,7 @@ public:
         ROWOWNpc const* npc = name.empty() == true ? ROWOW->GetCreatureNpc(handler->getSelectedCreature()) : ROWOW->GetNpcByName(name, ROWOW->GetUnitMapKey(player));
         if (npc == nullptr || npc->Script == nullptr)
         {
-            handler->SendSysMessage("No such script NPC (give its name, or select its creature).");
+            handler->SendErrorMessage("No such script NPC (give its name, or select its creature).");
             return false;
         }
         handler->PSendSysMessage("Talking to {} ({}:{}).", npc->FullName, npc->SourceFile, npc->SourceLine);
@@ -2167,7 +2223,7 @@ public:
         // donpcevent "<NPC>::<label>", run at the next world update with no player
         if (ROWOW->QueueNpcEvent(eventName) == false)
         {
-            handler->SendSysMessage("No such NPC event.");
+            handler->SendErrorMessage("No such NPC event.");
             return false;
         }
         handler->PSendSysMessage("Queued {}.", eventName);
@@ -2225,7 +2281,7 @@ public:
         ROWOWNpc const* npc = ROWOW->GetNpcByName(std::string(name));
         if (npc == nullptr)
         {
-            handler->SendSysMessage("No such NPC.");
+            handler->SendErrorMessage("No such NPC.");
             return false;
         }
         std::lock_guard<std::mutex> lock(ROWOW->NpcStateMutex);
@@ -2262,7 +2318,7 @@ public:
         }
         if (variableName.empty() == false && variableName[0] == '.')
         {
-            handler->SendSysMessage("NPC variables (.name) need their NPC; use a script.");
+            handler->SendErrorMessage("NPC variables (.name) need their NPC; use a script.");
             return false;
         }
         // A parameter (SkillPoint, Zeny, StatusPoint...) is read and set as the scripts do
@@ -2296,7 +2352,7 @@ public:
         // A Kafra's cart rental (the script command setcart, R8): a cart of a look (1-5), or none (0).  A weight (in tenths) is what
         // the cart weighs until its items next change, as the oracle's @oraclecart sets it, for Cart Revolution's damage checks
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         if (ROWOW->PCSetCart(player, int32(type)) == false)
         {
@@ -2435,7 +2491,12 @@ public:
         Player* player = GetFormPlayer(handler);
         if (player == nullptr)
             return false;
-        return ROWOW->PCAddFame(player, fame);
+        if (ROWOW->PCAddFame(player, fame) == false)
+        {
+            handler->SendErrorMessage("This job has no fame ranking."); // MW-DEV chunk RO-H1b (R3-PROOF F-1)
+            return false;
+        }
+        return true;
     }
 
     static bool HandleROVendCommand(ChatHandler* handler, std::string items, Tail title)
@@ -2638,7 +2699,7 @@ public:
         auto produceIter = std::find_if(ROWOW->ProduceDB.begin(), ROWOW->ProduceDB.end(), [itemID](ROWOWProduce const& produce) { return produce.NameID == itemID; });
         if (player == nullptr || produceIter == ROWOW->ProduceDB.end())
         {
-            handler->PSendSysMessage("No produce_db recipe makes {}.", itemID);
+            handler->SendErrorMessage("No produce_db recipe makes {}.", itemID);
             return false;
         }
         int32 const stoneElements[5] = { ROWOW_ELEMENT_NEUTRAL, ROWOW_ELEMENT_FIRE, ROWOW_ELEMENT_WATER, ROWOW_ELEMENT_WIND, ROWOW_ELEMENT_EARTH };
@@ -2682,7 +2743,7 @@ public:
         ROWOWStatus const* status = md != nullptr ? ROWOW->GetROStatus(md) : nullptr;
         if (status == nullptr)
         {
-            handler->SendSysMessage("Select an RO monster.");
+            handler->SendErrorMessage("Select an RO monster.");
             return false;
         }
         static char const* const stateNames[] = { "idle", "walk", "loot", "dead", "berserk", "angry", "rush", "follow" };
@@ -2906,7 +2967,7 @@ public:
         // Every monster's skill rows as loaded, in the format of the oracle's @oraclemobskills
         if (ROWOW->WriteMobSkillDump(filePath) == false)
         {
-            handler->SendSysMessage("Can't write that file.");
+            handler->SendErrorMessage("Can't write that file.");
             return false;
         }
         handler->PSendSysMessage("Wrote {}", filePath);
@@ -2977,7 +3038,7 @@ public:
         uint16 skillID = GetSkillIDByNameOrNumber(skillName);
         if (player == nullptr || creature == nullptr || ROWOW->GetROMobID(creature) == 0 || ROWOW->GetROStatus(creature) == nullptr || skillID == 0 || skillLevel == 0)
         {
-            handler->SendSysMessage("Select an RO monster and name an RO skill and level.");
+            handler->SendErrorMessage("Select an RO monster and name an RO skill and level.");
             return false;
         }
         MobSkillDirect(creature, player, skillID, uint16(skillLevel), rowNumber.value_or(1));
@@ -3005,7 +3066,7 @@ public:
         ROWOWDataTable const* skillTable = ROWOW->GetDataTable("mod_rowow_db_mob_skill");
         if (player == nullptr || ROWOW->IsInROForm(player) == false || skillTable == nullptr)
         {
-            handler->SendSysMessage("In the Ragnarok Online world, with the mob skill table loaded.");
+            handler->SendErrorMessage("In the Ragnarok Online world, with the mob skill table loaded.");
             return false;
         }
         int32 skillColumnIndex = skillTable->GetColumnIndex("SkillID");
@@ -3047,7 +3108,7 @@ public:
         uint16 skillID = GetSkillIDByNameOrNumber(skillName);
         if (player == nullptr || ROWOW->IsInROForm(player) == false || creature == nullptr || ROWOW->GetROStatus(creature) == nullptr || skillID == 0 || skillLevel == 0)
         {
-            handler->SendSysMessage("Select an RO monster, in the Ragnarok Online world, and name an RO skill and level.");
+            handler->SendErrorMessage("Select an RO monster, in the Ragnarok Online world, and name an RO skill and level.");
             return false;
         }
         ROWOWSkill const* skill = ROWOW->GetSkill(skillID);
@@ -3076,14 +3137,14 @@ public:
         ROWOWSkill const* skill = ROWOW->GetSkill(skillID);
         if (player == nullptr || creature == nullptr || ROWOW->GetROStatus(creature) == nullptr || skill == nullptr)
         {
-            handler->SendSysMessage("Select an RO monster and name an RO skill.");
+            handler->SendErrorMessage("Select an RO monster and name an RO skill.");
             return false;
         }
         uint16 level = uint16(std::clamp<uint32>(skillLevel.value_or(1), 1, skill->MaxLevel));
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(ROWOW->GetSkillSpellID(skillID, level));
         if (spellInfo == nullptr)
         {
-            handler->SendSysMessage("That skill level has no spell.");
+            handler->SendErrorMessage("That skill level has no spell.");
             return false;
         }
         SpellCastTargets targets;
@@ -3128,7 +3189,7 @@ public:
     {
         // The Skill window asks for the tree when it opens
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->SendSkillsToClient(player, *ROWOW->GetIdentity(player), true);
         return true;
@@ -3140,7 +3201,7 @@ public:
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || ROWOW->GetIdentity(player)->Exists == false)
         {
-            handler->SendSysMessage("No identity yet.");
+            handler->SendErrorMessage("No identity yet.");
             return false;
         }
         uint16 skillID = ROWOW->GetSkillIDByName(skillName);
@@ -3149,7 +3210,7 @@ public:
         ROWOWSkill const* skill = ROWOW->GetSkill(skillID);
         if (skill == nullptr)
         {
-            handler->PSendSysMessage("There is no RO skill '{}'.", skillName);
+            handler->SendErrorMessage("There is no RO skill '{}'.", skillName);
             return false;
         }
         ROWOW->PCSkill(player, skillID, uint16(std::min<uint32>(level, skill->MaxLevel)));
@@ -3165,7 +3226,7 @@ public:
         // equipment positions asked for or wherever it goes (rAthena's clif_parse_EquipItem)
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
         if (player == nullptr || ROWOW->IsROGearWearable(player) == false) // MW-DEV chunk W3b (D587): its Ragnarok class in a slot, in the form or not
-            return false;
+            return SendGearRefusal(handler, player); // MW-DEV chunk RO-H1b (W3b-PHASEB-PROOF-W2b F-7): a line, not the USAGE lines
         Item* item = ROWOWMod::GetItemByClientPosition(player, bag, slot);
         ROWOWItem const* roItem = ROWOW->GetROItem(item);
         if (roItem == nullptr || roItem->Locations == 0)
@@ -3189,7 +3250,7 @@ public:
         // Takes off what's worn in an RO equipment position (rAthena's clif_parse_UnequipItem)
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
         if (player == nullptr || ROWOW->IsROGearWearable(player) == false) // MW-DEV chunk W3b (D587): its Ragnarok class in a slot, in the form or not
-            return false;
+            return SendGearRefusal(handler, player); // MW-DEV chunk RO-H1b (W3b-PHASEB-PROOF-W2b F-7): a line, not the USAGE lines
         if (ROWOW->IsItemUseBlockedByNpc(player) == true)
         {
             handler->SendSysMessage("You can't take this item off.");
@@ -3203,7 +3264,7 @@ public:
     {
         // A card used from the bags: the items it can go into (rAthena's clif_parse_UseCard)
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->SendCardTargetsToClient(player, ROWOWMod::GetItemByClientPosition(player, bag, slot));
         return true;
@@ -3213,7 +3274,7 @@ public:
     {
         // The item picked from a card's list (rAthena's clif_parse_InsertCard)
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         Item* card = ROWOWMod::GetItemByClientPosition(player, cardBag, cardSlot);
         Item* equipment = ROWOWMod::GetItemByClientPosition(player, bag, slot, true); // Worn or not
@@ -3227,7 +3288,7 @@ public:
     {
         // An item's card slots and the cards in the bags that fit it (ROWOWCARDSLOTS)
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->SendCardSlotsToClient(player, ROWOWMod::GetItemByClientPosition(player, bag, slot, true)); // Worn or not
         return true;
@@ -3237,7 +3298,7 @@ public:
     {
         // A card from the bags into the item's first free slot, then the item's slots again
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         Item* card = ROWOWMod::GetItemByClientPosition(player, cardBag, cardSlot);
         Item* equipment = ROWOWMod::GetItemByClientPosition(player, bag, slot, true); // Worn or not
@@ -3251,7 +3312,7 @@ public:
     {
         // The card in one of the item's slots (from 1) out into the bags, then the item's slots again
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         Item* equipment = ROWOWMod::GetItemByClientPosition(player, bag, slot, true); // Worn or not
         if (equipment == nullptr || cardSlot < 1 || ROWOW->RemoveCardFreely(player, equipment, uint8(cardSlot - 1)) == false)
@@ -3264,7 +3325,7 @@ public:
     {
         // The item picked from a Magnifier's list (rAthena's clif_parse_ItemIdentify)
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         if (ROWOW->PCCantAct(player) == false) // A Magnifier is used up by this
             ROWOW->SkillIdentify(player, ROWOWMod::GetItemByClientPosition(player, bag, slot));
@@ -3299,7 +3360,7 @@ public:
             return false;
         if (ROWOW->CreateIdentity(player, style.value_or(0), color.value_or(0)) == false)
         {
-            handler->SendSysMessage("Your Ragnarok Online character can't be made right now.");
+            handler->SendErrorMessage("Your Ragnarok Online character can't be made right now."); // MW-DEV chunk RO-H1b (R3-PROOF F-1): the reply
             ROWOW->SendRagnarokPageToClient(player);
             return false;
         }
@@ -3472,7 +3533,7 @@ public:
             return false;
         if (ROWOW->SetIdentityHair(player, style, color) == false)
         {
-            handler->PSendSysMessage("There's no RO hair style {} in color {}.", style, color);
+            handler->SendErrorMessage("There's no RO hair style {} in color {}.", style, color);
             ROWOW->SendHairToClient(player);
             return false;
         }
@@ -3507,7 +3568,7 @@ public:
         // The Status window's + buttons: raises a stat of the player's own identity, paying its status points (rAthena's pc_statusup)
         static char const* const statNames[ROWOW_STAT_COUNT] = { "str", "agi", "vit", "int", "dex", "luk" };
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         for (char& curChar : statName)
             curChar = char(tolower((unsigned char)curChar));
@@ -3519,7 +3580,7 @@ public:
                 ROWOW->SendROStatusToClient(player); // Refused: the window shows the values again
             return true;
         }
-        handler->SendSysMessage("Raise which stat: str, agi, vit, int, dex or luk?");
+        handler->SendErrorMessage("Raise which stat: str, agi, vit, int, dex or luk?");
         return false;
     }
 
@@ -3557,7 +3618,7 @@ public:
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || ROWOW->GetMapIDByMapName(mapName) == 0)
         {
-            handler->PSendSysMessage("No converted RO map '{}'.", mapName);
+            handler->SendErrorMessage("No converted RO map '{}'.", mapName);
             return false;
         }
         ROWOWPosition destination;
@@ -3831,7 +3892,7 @@ public:
         ROWOWIdentity* identity = ROWOW->GetIdentity(player);
         if (job == nullptr || identity->Exists == false)
         {
-            handler->SendSysMessage("No such job, or no identity yet.");
+            handler->SendErrorMessage("No such job, or no identity yet.");
             return false;
         }
         // A job change, as rAthena's @job makes it (job level 1, the skills and skill points kept).  MW-DEV stage 10 chunk 10.3: a GM's change is not held
@@ -3850,7 +3911,7 @@ public:
         ROWOWJob const* job = ROWOW->GetJob(identity->JobID);
         if (job == nullptr || identity->Exists == false)
         {
-            handler->SendSysMessage("No identity yet.");
+            handler->SendErrorMessage("No identity yet.");
             return false;
         }
         // The status points go with the base level (statpoint.yml's totals), and a skill point with each job level, as rAthena's level
@@ -3884,7 +3945,7 @@ public:
     {
         // What the rAthena oracle's @oracleexp prints, and the party's sharing (exp: 1 Even Share; item: ROWOW_PARTY_ITEM_*), for comparing what a kill gave
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOWIdentity const* identity = ROWOW->GetIdentity(player);
         handler->PSendSysMessage("expinfo {} base {} job {} blvl {} jlvl {} party {} exp {} item {} spheres {}", player->GetName(), identity->BaseExp, identity->JobExp, identity->BaseLevel, identity->JobLevel,
@@ -3898,7 +3959,7 @@ public:
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || ROWOW->IsInROForm(player) == false)
         {
-            handler->SendSysMessage("Only in the Ragnarok Online world.");
+            handler->SendErrorMessage("Only in the Ragnarok Online world.");
             return false;
         }
         ROWOW->PCGainExp(player, baseExp, jobExp.value_or(0));
@@ -3911,7 +3972,7 @@ public:
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || ROWOW->GetIdentity(player)->Exists == false)
         {
-            handler->SendSysMessage("No identity yet.");
+            handler->SendErrorMessage("No identity yet.");
             return false;
         }
         ROWOWIdentity* identity = ROWOW->GetIdentity(player);
@@ -3940,27 +4001,27 @@ public:
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || ROWOW->GetIdentity(player)->Exists == false)
         {
-            handler->SendSysMessage("No identity yet.");
+            handler->SendErrorMessage("No identity yet.");
             return false;
         }
         auto itemTemplateIDIter = ROWOW->ItemTemplateIDsByItemID.find(itemID);
         auto itemIter = itemTemplateIDIter != ROWOW->ItemTemplateIDsByItemID.end() ? ROWOW->ItemsByItemTemplateID.find(itemTemplateIDIter->second) : ROWOW->ItemsByItemTemplateID.end();
         if (itemIter == ROWOW->ItemsByItemTemplateID.end() || itemIter->second.Locations == 0)
         {
-            handler->PSendSysMessage("There is no converted RO item {} that can be worn.", itemID);
+            handler->SendErrorMessage("There is no converted RO item {} that can be worn.", itemID);
             return false;
         }
         ROWOWItem const& roItem = itemIter->second;
         uint32 count = amount.value_or(0) != 0 ? *amount : (roItem.IsAmmo == true ? 100 : 1);
         if (refine.value_or(0) > ROWOW_MAX_REFINE)
         {
-            handler->SendSysMessage("A refine level past 10.");
+            handler->SendErrorMessage("A refine level past 10.");
             return false;
         }
         ItemPosCountVec itemDestination;
         if (count == 0 || player->CanStoreNewItem(NULL_BAG, NULL_SLOT, itemDestination, roItem.ItemTemplateID, count) != EQUIP_ERR_OK)
         {
-            handler->SendSysMessage("No room in the bags for it.");
+            handler->SendErrorMessage("No room in the bags for it.");
             return false;
         }
         Item* item = player->StoreNewItem(itemDestination, roItem.ItemTemplateID, true);
@@ -4004,7 +4065,7 @@ public:
         Item* item = player != nullptr ? ROWOW->GetIdentityEquippedItem(player, equipPosition) : nullptr;
         if (item == nullptr || refine > ROWOW_MAX_REFINE)
         {
-            handler->SendSysMessage("Nothing worn there, or a refine level past 10.");
+            handler->SendErrorMessage("Nothing worn there, or a refine level past 10.");
             return false;
         }
         ROWOWMod::SetItemState(player, item, refine, isBroken.has_value() == true ? *isBroken != 0 : ROWOWMod::IsItemBroken(item), ROWOWMod::IsItemIdentified(item));
@@ -4021,7 +4082,7 @@ public:
         auto itemIter = itemTemplateIDIter != ROWOW->ItemTemplateIDsByItemID.end() ? ROWOW->ItemsByItemTemplateID.find(itemTemplateIDIter->second) : ROWOW->ItemsByItemTemplateID.end();
         if (player == nullptr || itemIter == ROWOW->ItemsByItemTemplateID.end())
         {
-            handler->PSendSysMessage("There is no converted RO item {}.", itemID);
+            handler->SendErrorMessage("There is no converted RO item {}.", itemID);
             return false;
         }
         uint8 type = itemIter->second.Type;
@@ -4107,7 +4168,7 @@ public:
         Creature* creature = handler->getSelectedCreature();
         if (player == nullptr || ROWOW->IsInROForm(player) == false || creature == nullptr || ROWOW->GetROStatus(creature) == nullptr)
         {
-            handler->SendSysMessage("Select an RO monster, in the Ragnarok Online world.");
+            handler->SendErrorMessage("Select an RO monster, in the Ragnarok Online world.");
             return false;
         }
         auto print = [handler](std::string_view format, auto&&... args)
@@ -4230,7 +4291,7 @@ public:
         int32 type = GetStatusTypeByName(statusName);
         if (unit == nullptr || type < 0)
         {
-            handler->SendSysMessage(unit == nullptr ? "Select an RO combatant, in the Ragnarok Online world." : "No such RO status.");
+            handler->SendErrorMessage(unit == nullptr ? "Select an RO combatant, in the Ragnarok Online world." : "No such RO status.");
             return false;
         }
         int64 tick = duration.value_or(0);
@@ -4264,7 +4325,7 @@ public:
         ROWOWSkill const* skill = ROWOW->GetSkill(skillID);
         if (skill == nullptr || skill->UnitTypeID == 0 || skill->StatusID == ROWOW_SC_NONE)
         {
-            handler->SendSysMessage("No RO song or dance of that name.");
+            handler->SendErrorMessage("No RO song or dance of that name.");
             return false;
         }
         uint16 level = uint16(std::clamp<uint32>(skillLevel.value_or(1), 1, skill->MaxLevel));
@@ -4274,7 +4335,7 @@ public:
         std::shared_ptr<ROWOWSkillUnitGroup> group = ROWOW->SkillUnitSetting(player, skillID, level, x, y, 0);
         if (group == nullptr)
         {
-            handler->SendSysMessage("The song's units couldn't be set here.");
+            handler->SendErrorMessage("The song's units couldn't be set here.");
             return false;
         }
         int32 val1 = group->Val1, val2 = group->Val2;
@@ -4293,7 +4354,7 @@ public:
         int32 type = GetStatusTypeByName(statusName);
         if (unit == nullptr || type < 0)
         {
-            handler->SendSysMessage(unit == nullptr ? "Select an RO combatant, in the Ragnarok Online world." : "No such RO status.");
+            handler->SendErrorMessage(unit == nullptr ? "Select an RO combatant, in the Ragnarok Online world." : "No such RO status.");
             return false;
         }
         bool ended = ROWOW->StatusChangeEnd(unit, type);
@@ -4308,7 +4369,7 @@ public:
         Unit* unit = GetSelectedROCombatant(handler);
         if (unit == nullptr)
         {
-            handler->SendSysMessage("Select an RO combatant, in the Ragnarok Online world.");
+            handler->SendErrorMessage("Select an RO combatant, in the Ragnarok Online world.");
             return false;
         }
         ROWOWStatusChange const* sc = ROWOW->GetStatusChange(static_cast<Unit const*>(unit));
@@ -4344,7 +4405,7 @@ public:
         int32 type = GetStatusTypeByName(statusName);
         if (player == nullptr || monster == nullptr || monster == player || ROWOW->IsROCombatant(monster) == false || ROWOW->IsInROForm(player) == false || type < 0)
         {
-            handler->SendSysMessage(type < 0 ? "No such RO status." : "Select an RO monster, in the Ragnarok Online world.");
+            handler->SendErrorMessage(type < 0 ? "No such RO status." : "Select an RO monster, in the Ragnarok Online world.");
             return false;
         }
         Unit* source = isOnPlayer.value_or(0) != 0 ? monster : static_cast<Unit*>(player);
@@ -4385,7 +4446,7 @@ public:
             skillID = uint16(strtoul(skillName.c_str(), nullptr, 10));
         if (player == nullptr || creature == nullptr || ROWOW->GetROStatus(creature) == nullptr || ROWOW->IsInROForm(player) == false || ROWOW->GetSkill(skillID) == nullptr)
         {
-            handler->SendSysMessage("Select an RO monster, in the Ragnarok Online world, and name a strip skill.");
+            handler->SendErrorMessage("Select an RO monster, in the Ragnarok Online world, and name a strip skill.");
             return false;
         }
         int32 const strips[4] = { ROWOW_SC_STRIPWEAPON, ROWOW_SC_STRIPSHIELD, ROWOW_SC_STRIPARMOR, ROWOW_SC_STRIPHELM };
@@ -4429,7 +4490,7 @@ public:
         ROWOWIdentity* identity = ROWOW->GetIdentity(player);
         if (identity->Exists == false)
         {
-            handler->SendSysMessage("No identity yet.");
+            handler->SendErrorMessage("No identity yet.");
             return false;
         }
         if (identity->IsInForm == true)

@@ -1471,8 +1471,9 @@ public:
         for (size_t index = 0; index < guids.size(); index++)
             if (guids[index] == refusedGuid)
                 refusedName = names[index];
-        handler.SendSysMessage(Acore::StringFormat("Refused: {}'s Ragnarok Online bags are not adopted yet (a player dump would leave them out). Log the character in "
-            "once so its class adopts them, then dump it.", refusedName));
+        // MW-DEV chunk RO-H1b (W3b-PHASEB-PROOF-W2b F-8): true also for an identity linked to no class (it adopts only after a link) or not made yet
+        handler.SendSysMessage(Acore::StringFormat("Refused: {}'s Ragnarok Online bags are not adopted yet (a player dump would leave them out). They are adopted "
+            "while the character is logged in, once its identity is made and linked to a Ragnarok class; then dump it.", refusedName));
         LOG_INFO("module.ROWOW", "A player dump of character {} ({}) was refused: its Ragnarok Online bags are not adopted yet ({}: {})", refusedName, refusedGuid,
             handler.IsConsole() == true ? "the console or SOAP" : "in game", std::string(cmdStr));
         return false;
