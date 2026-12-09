@@ -343,7 +343,8 @@ namespace
             ROWOW->IsStorageBagMoveRefused(player, move.SourceBag, move.SourceSlot, move.DestinationBag, move.DestinationSlot) == false)
             return false;
         ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags stay in the Ragnarok tab's bag slots.");
-        player->SendEquipError(EQUIP_ERR_NONE, player->GetItemByPos(move.SourceBag, move.SourceSlot), nullptr);
+        // MW-DEV chunk T430 (W4 Q2): the silent code, as EQUIP_ERR_NONE (59) shows "cannot be disenchanted" on this client; the notification is the line
+        player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), player->GetItemByPos(move.SourceBag, move.SourceSlot), nullptr);
         return true;
     }
 
@@ -386,6 +387,7 @@ namespace
             ROWOWItem const* roItem = ROWOW->GetROItem(item);
             if (roItem != nullptr && roItem->Locations != 0)
             {
+                // MW-DEV chunk T430 (W4 Q2): left at 59: no module line goes with it here (T430-BUILD.md open question)
                 player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
                 return true;
             }
@@ -393,7 +395,8 @@ namespace
         if (ROWOW->IsStartBagMoveRefused(player, move.SourceBag, move.SourceSlot, move.DestinationBag, move.DestinationSlot) == false)
             return false;
         ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags can't be taken off.");
-        player->SendEquipError(EQUIP_ERR_NONE, player->GetItemByPos(move.SourceBag, move.SourceSlot), nullptr);
+        // MW-DEV chunk T430 (W4 Q2): the silent code, as EQUIP_ERR_NONE (59) shows "cannot be disenchanted" on this client; the notification is the line
+        player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), player->GetItemByPos(move.SourceBag, move.SourceSlot), nullptr);
         return true;
     }
 }
@@ -981,7 +984,8 @@ public:
                 if (item == nullptr || ROWOW->GetIdentityEquipPosition(*ROWOW->GetIdentity(player), item->GetGUID().GetCounter()) == 0)
                     return true;
                 ChatHandler(session).SendSysMessage("Take it off before destroying it.");
-                player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+                // MW-DEV chunk T430 (W4 Q2): the silent code, as EQUIP_ERR_NONE (59) shows "cannot be disenchanted" on this client
+                player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr);
                 return false;
             }
             case CMSG_SELL_ITEM:

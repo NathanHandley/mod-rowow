@@ -376,12 +376,12 @@ InventoryResult ROWOWMod::WearWornSlotFromClient(Player* player, Item* item, uin
     if (IsItemIdentified(item) == false)
     {
         ChatHandler(player->GetSession()).SendSysMessage("Appraise it before wearing it.");
-        return EQUIP_ERR_NONE;
+        return InventoryResult(ROWOW_EQUIP_ERR_SILENT); // MW-DEV chunk T430 (W4 Q2): the core sends any result but OK; 59 showed "cannot be disenchanted"
     }
     if (IsItemUseBlockedByNpc(player) == true)
     {
         ChatHandler(player->GetSession()).SendSysMessage("You can't put this item on.");
-        return EQUIP_ERR_NONE;
+        return InventoryResult(ROWOW_EQUIP_ERR_SILENT); // MW-DEV chunk T430 (W4 Q2)
     }
     uint32 slotPosition = uint32(1) << slot;
     if ((uint32(PCEquipPoint(player, *GetIdentity(player), *roItem)) & slotPosition) == 0)
@@ -401,7 +401,7 @@ InventoryResult ROWOWMod::TakeOffWornSlotFromClient(Player* player, uint8 slot, 
     if (IsItemUseBlockedByNpc(player) == true)
     {
         ChatHandler(player->GetSession()).SendSysMessage("You can't take this item off.");
-        return EQUIP_ERR_NONE;
+        return InventoryResult(ROWOW_EQUIP_ERR_SILENT); // MW-DEV chunk T430 (W4 Q2)
     }
     if (bagSlot != NULL_SLOT)
     {
