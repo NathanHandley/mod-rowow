@@ -1373,6 +1373,9 @@ void ROWOWMod::SendSkillsToClient(Player* player, ROWOWIdentity& identity, bool 
         allMessages += message + "\n";
     if (isForced == false && allMessages == identity.SentSkillsMessage)
         return;
+    // MW-DEV chunk 35-R1b (M4, design check N1): after the de-duplication (an unchanged tree means unchanged skill points).  The writers that send
+    // the tree without a refresh: the scripts' set SkillPoint, GM .ro skill, .ro skillplan's resend
+    MarkROProgression(player);
     identity.SentSkillsMessage = allMessages;
     for (std::string const& message : messages)
         SendAddonMessage(player, message);

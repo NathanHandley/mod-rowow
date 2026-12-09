@@ -1211,40 +1211,61 @@ bool ROWOWMod::PCStatusUp(Player* player, uint8 statIndex, int32 increase)
 
 bool ROWOWMod::PCIsMaxBaseLevel(ROWOWIdentity const& identity) const
 {
-    ROWOWJob const* job = GetJob(identity.JobID);
-    return job == nullptr || identity.BaseLevel >= job->MaxBaseLevel;
+    return PCIsMaxBaseLevel(identity.JobID, identity.BaseLevel);
 }
 
 bool ROWOWMod::PCIsMaxJobLevel(ROWOWIdentity const& identity) const
 {
-    ROWOWJob const* job = GetJob(identity.JobID);
-    return job == nullptr || identity.JobLevel >= job->MaxJobLevel;
+    return PCIsMaxJobLevel(identity.JobID, identity.JobLevel);
 }
 
 uint64 ROWOWMod::PCNextBaseExp(ROWOWIdentity const& identity) const
 {
-    // pc_nextbaseexp
-    if (identity.BaseLevel == 0)
-        return 0;
-    if (PCIsMaxBaseLevel(identity) == true)
-        return ROWOW_MAX_LEVEL_BASE_EXP;
-    ROWOWJob const* job = GetJob(identity.JobID);
-    if (job == nullptr || identity.BaseLevel > job->BaseExpByLevel.size())
-        return 0;
-    return job->BaseExpByLevel[identity.BaseLevel - 1];
+    return PCNextBaseExp(identity.JobID, identity.BaseLevel);
 }
 
 uint64 ROWOWMod::PCNextJobExp(ROWOWIdentity const& identity) const
 {
+    return PCNextJobExp(identity.JobID, identity.JobLevel);
+}
+
+// MW-DEV chunk 35-R1b (35R1b-PLAN 2.1): the bodies, by a job and a level (a summary's identity has no ROWOWIdentity); unchanged otherwise
+bool ROWOWMod::PCIsMaxBaseLevel(uint16 jobID, uint32 baseLevel) const
+{
+    ROWOWJob const* job = GetJob(jobID);
+    return job == nullptr || baseLevel >= job->MaxBaseLevel;
+}
+
+bool ROWOWMod::PCIsMaxJobLevel(uint16 jobID, uint32 jobLevel) const
+{
+    ROWOWJob const* job = GetJob(jobID);
+    return job == nullptr || jobLevel >= job->MaxJobLevel;
+}
+
+uint64 ROWOWMod::PCNextBaseExp(uint16 jobID, uint32 baseLevel) const
+{
+    // pc_nextbaseexp
+    if (baseLevel == 0)
+        return 0;
+    if (PCIsMaxBaseLevel(jobID, baseLevel) == true)
+        return ROWOW_MAX_LEVEL_BASE_EXP;
+    ROWOWJob const* job = GetJob(jobID);
+    if (job == nullptr || baseLevel > job->BaseExpByLevel.size())
+        return 0;
+    return job->BaseExpByLevel[baseLevel - 1];
+}
+
+uint64 ROWOWMod::PCNextJobExp(uint16 jobID, uint32 jobLevel) const
+{
     // pc_nextjobexp
-    if (identity.JobLevel == 0)
+    if (jobLevel == 0)
         return 0;
-    if (PCIsMaxJobLevel(identity) == true)
+    if (PCIsMaxJobLevel(jobID, jobLevel) == true)
         return ROWOW_MAX_LEVEL_JOB_EXP;
-    ROWOWJob const* job = GetJob(identity.JobID);
-    if (job == nullptr || identity.JobLevel > job->JobExpByLevel.size())
+    ROWOWJob const* job = GetJob(jobID);
+    if (job == nullptr || jobLevel > job->JobExpByLevel.size())
         return 0;
-    return job->JobExpByLevel[identity.JobLevel - 1];
+    return job->JobExpByLevel[jobLevel - 1];
 }
 
 void ROWOWMod::PCCalcExp(Player* player, uint64& baseExp, uint64& jobExp, Unit const* src) const
@@ -1326,6 +1347,8 @@ void ROWOWMod::PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* sr
         SendROStatusToClient(player);
     if (baseExp != 0)
         ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's base exp is its Ragnarok class record's
+    if (baseExp != 0 || jobExp != 0)
+        MarkROProgression(player); // MW-DEV chunk 35-R1b (M1): job exp, and the level-ups' job level and skill point (base exp is marked by the core too)
 }
 
 void ROWOWMod::SendROExpGainToClient(Player* player, uint64 baseExp, uint64 jobExp, Unit* src)
@@ -1479,6 +1502,7 @@ void ROWOWMod::PCLostExp(Player* player, uint64 baseExp, uint64 jobExp)
     ChatHandler(player->GetSession()).PSendSysMessage("You lost {} base experience and {} job experience.", baseExp, jobExp);
     SendROStatusToClient(player);
     ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's base exp is its Ragnarok class record's
+    MarkROProgression(player); // MW-DEV chunk 35-R1b (M2): the death penalty's job exp
 }
 
 void ROWOWMod::MobLogDamage(Creature* creature, Unit* attacker, uint32 damage, uint32 damageTanked)

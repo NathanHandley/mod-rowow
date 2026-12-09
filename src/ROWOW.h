@@ -51,6 +51,7 @@ unsigned char ROWOWGetOwnGender(Unit const* unit);
 #include <vector>
 
 struct MWClassStage; // MWClasses.h (MW-DEV chunk R1: ROWOWMod::GetBabyLineEndStep)
+struct MWProgressionSummary; // MWProgression.h (MW-DEV chunk 35-R1b: ROWOWMod::FillROProgressionSummary)
 
 class Aura;
 class Corpse;
@@ -2607,6 +2608,10 @@ struct ROWOWIdentitySummary
     ROWOWPosition SavePoint;
     ROWOWPosition LastPosition;
     ROWOWPosition ReturnPosition;
+    // MW-DEV chunk 35-R1b (35R1b-PLAN 2.1): its skill points and job exp, as of its row or its put away, for the Progression summary's kind 5 of a row
+    // whose identity is not in use (FillROProgressionSummary, the map thread: memory only).  Not in Facts, which other readers reset and compare
+    uint32 SkillPoints = 0;
+    uint32 JobExp = 0;
 };
 struct ROWOWIdentitySummaries : public DataMap::Base
 {
@@ -3232,6 +3237,11 @@ public:
     uint64 PCNextJobExp(ROWOWIdentity const& identity) const; // pc_nextjobexp
     bool PCIsMaxBaseLevel(ROWOWIdentity const& identity) const; // pc_is_maxbaselv
     bool PCIsMaxJobLevel(ROWOWIdentity const& identity) const; // pc_is_maxjoblv
+    // MW-DEV chunk 35-R1b (35R1b-PLAN 2.1): the same four by a job and a level, for an identity known only by its summary (the identity versions call them)
+    uint64 PCNextBaseExp(uint16 jobID, uint32 baseLevel) const;
+    uint64 PCNextJobExp(uint16 jobID, uint32 jobLevel) const;
+    bool PCIsMaxBaseLevel(uint16 jobID, uint32 baseLevel) const;
+    bool PCIsMaxJobLevel(uint16 jobID, uint32 jobLevel) const;
     void PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* src = nullptr); // pc_gainexp: src is the exp's source (the monster), for the bonuses against it
     void SendROExpGainToClient(Player* player, uint64 baseExp, uint64 jobExp, Unit* src); // The chat's experience lines (CHAT_MSG_COMBAT_XP_GAIN) of what PCGainExp gave
     void PCCalcExp(Player* player, uint64& baseExp, uint64& jobExp, Unit const* src) const; // pc_calcexp
@@ -3616,6 +3626,17 @@ public:
     void GrantIdentitySkillSpells(Player* player, ROWOWIdentity& identity); // The learned skills' spells while in the form, none otherwise
     bool IsIdentitySkillSpell(Player* player, uint32 spellID) const; // A spell of a skill the form knows
     void SendSkillsToClient(Player* player, ROWOWIdentity& identity, bool isForced); // The skill window's tree (ROWOWSKILLS)
+
+    // MW-DEV chunk 35-R1b (ROWOW_Progression.cpp; 35R1b-PLAN 2.1, 2.2; LAYOUT-0x57C-v1): the Progression summary's Ragnarok rows.  Kind 5
+    // (MW_PROGRESSION_KIND_RAGNAROK_SKILLS) on every seated Midgard class's row: count the skill points of the class's identity, flags 1|8 when they can
+    // be spent now (CanSpendROSkillsNow, with points) or 0 (none), 2 (read-only) otherwise; and the row's base exp (xp, xpForNext), job exp and job level
+    // (0/0 pairs at the top level).  FillROProgressionSummary: the core's OnPlayerProgressionSummary, memory only (the identity in use, the links, the
+    // summaries; no load, no database, no send, never a mark).  CanSpendROSkillsNow: the one test of "spendable now" (made, the active Ragnarok class's,
+    // no identity select or form entry waiting, in the form: the last term is the one B23 drops, O-140).  MarkROProgression: the summary is built again
+    // at the player's next second (Player::MarkProgressionSummaryDirty), after a change of anything kind 5 or the job fields show; never from the hook
+    void FillROProgressionSummary(Player* player, MWProgressionSummary& summary) const;
+    bool CanSpendROSkillsNow(Player* player, ROWOWIdentity const& identity) const;
+    void MarkROProgression(Player* player) const;
 
     // The RO skill engine (ROWOW_SkillEngine.cpp): the port of rAthena's skill use (skill.cpp, and unit.cpp's casting).  An RO skill level is
     // a WoW spell that only shows the cast; ROWOW_SkillSpellScript hands it here: the cast conditions and costs, the cast time and after-cast

@@ -1512,7 +1512,7 @@ void ROWOWMod::LoadIdentitySummaries(Player* player, ROWOWIdentity& identity)
     ObjectGuid::LowType const recordedPickID = summaries->GetRecordedPickIdentityID();
     if (QueryResult result = CharacterDatabase.Query("SELECT i.`guid`, i.`job`, i.`job_level`, i.`zeny`, i.`base_level`, i.`base_exp`, v.`value`, i.`hair_style`, i.`hair_color`, "
         "i.`save_map`, i.`save_x`, i.`save_y`, i.`save_z`, i.`save_o`, i.`last_map`, i.`last_x`, i.`last_y`, i.`last_z`, i.`last_o`, i.`return_map`, i.`return_x`, i.`return_y`, "
-        "i.`return_z`, i.`return_o` FROM `mod_rowow_identity` i LEFT JOIN `mod_rowow_identity_variable` v ON v.`guid` = i.`guid` AND LOWER(v.`name`) = 'advjob' AND "
+        "i.`return_z`, i.`return_o`, i.`skill_points`, i.`job_exp` FROM `mod_rowow_identity` i LEFT JOIN `mod_rowow_identity_variable` v ON v.`guid` = i.`guid` AND LOWER(v.`name`) = 'advjob' AND "
         "v.`index` = 0 WHERE i.`guid` IN ({})", idList))
     {
         do
@@ -1530,6 +1530,8 @@ void ROWOWMod::LoadIdentitySummaries(Player* player, ROWOWIdentity& identity)
             ReadPosition(fields, 9, summary.SavePoint);
             ReadPosition(fields, 14, summary.LastPosition);
             ReadPosition(fields, 19, summary.ReturnPosition);
+            summary.SkillPoints = fields[24].Get<uint16>(); // MW-DEV chunk 35-R1b (35R1b-PLAN 2.1): kind 5 of its row; last, after the positions' fixed indices
+            summary.JobExp = fields[25].Get<uint32>();
             // From before the shared zeny and head (a character with no mod_rowow_identity_character row, or one with no head in it): the identity's own
             // are the shared ones.  MW-DEV chunk R3 (R3-PLAN N12; R3-DESIGN-CHECK S7): the old pick's identity (the record's, normalised), which is the
             // identity the old rule had in use at this point (the zeny was read here before R3 too, before the active class's link was chosen).  The head
@@ -1634,6 +1636,7 @@ void ROWOWMod::UpdateIdentitySummary(Player* player, ROWOWIdentity const& identi
     // when made (as fresh as its save, queued in the same step), erased when not (a reset one, a slot never made).  SwapIdentityInUse's, the world thread
     if (identity.IdentityID == 0)
         return;
+    MarkROProgression(player); // MW-DEV chunk 35-R1b (M7): a row whose identity is not in use reads its summary (FillROProgressionSummary)
     ROWOWIdentitySummaries* summaries = GetIdentitySummaries(player);
     if (identity.Exists == false)
     {
@@ -1653,6 +1656,8 @@ void ROWOWMod::UpdateIdentitySummary(Player* player, ROWOWIdentity const& identi
     summary.SavePoint = identity.SavePoint; // MW-DEV chunk R3 (R3-PLAN C6, R3-DESIGN-CHECK S10)
     summary.LastPosition = identity.LastPosition;
     summary.ReturnPosition = identity.ReturnPosition;
+    summary.SkillPoints = identity.SkillPoints; // MW-DEV chunk 35-R1b (35R1b-PLAN 2.1)
+    summary.JobExp = identity.JobExp;
 }
 
 void ROWOWMod::SaveIdentityCharacterColumns(ROWOWIdentity& identity, char const* updateClause)
@@ -2062,6 +2067,9 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
     // answer: the world equipment set the core put in use at load is put away, so no set is worn under the empty identity
     ROWOWIdentity* identity = &slotIdentity;
     uint32 guid = identity->IdentityID;
+    // MW-DEV chunk 35-R1b (M6): the identity in use's values, read now (both exits below; a mark is a flag the next second's build reads, so its place in
+    // a call does not matter).  At login the player is not in the world yet: the first send after the login covers it as well
+    MarkROProgression(player);
     // MW-DEV stage 10 chunk 10.3: the Ragnarok class it is linked to, and its record compared with it by the player's own next update (the drift guard:
     // a load can be lazy, on another thread, where the class set is not to be touched; ROWOW_ClassHandler.cpp CheckClassProgressAtLoad)
     identity->ClassID = GetIdentityClassID(player, guid);
@@ -2446,6 +2454,7 @@ void ROWOWMod::EnterROForm(Player* player)
                 LOG_ERROR("module.ROWOW", "EnterROForm refused: {} ({}) on map {}: its Primary {} {} has no link at the arrival (the next login's repair links it)",
                     player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, primary.cls.id)));
             links->IsFormEntryPending = true; // (Logged once; the session update finds no link and leaves it)
+            MarkROProgression(player); // MW-DEV chunk 35-R1b (M10): CanSpendROSkillsNow reads it
             return;
         }
         if (linkIter->second.IdentityID != identity->IdentityID)
@@ -2457,6 +2466,7 @@ void ROWOWMod::EnterROForm(Player* player)
                     linkIter->second.IdentityID, identity->IdentityID);
             links->IsIdentitySelectPending = true;
             links->IsFormEntryPending = true;
+            MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
             return;
         }
     }
@@ -2491,6 +2501,7 @@ void ROWOWMod::EnterROForm(Player* player)
         if (IsROMap(player->GetMapId()) == true && primary.IsSet() && primary.cls.world == MW_WORLD_MIDGARD)
             if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
                 links->IsFormEntryPending = true;
+        MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
         return;
     }
 
@@ -2531,6 +2542,7 @@ void ROWOWMod::EnterROForm(Player* player)
     }
     identity->IsInForm = true;
     ClearFormEntryPending(player, "the form is on"); // MW-DEV chunk R3 (R3-DESIGN-CHECK S5)
+    MarkROProgression(player); // MW-DEV chunk 35-R1b (M5): kind 5's flags go from 2 to 1|8 (or 0) with the form
     // (MW-DEV chunk W3b, D665: no bags change at the form's start: the selected carried inventory stays selected, and a Ragnarok class's bags are its
     // class inventory, picked in the bag selector)
 
@@ -2593,6 +2605,7 @@ void ROWOWMod::CompleteROFormChange(Player* player)
     if (IsLoginRefused(player) == true)
         return;
     ROWOWIdentity* identity = GetIdentity(player);
+    MarkROProgression(player); // MW-DEV chunk 35-R1b (M5): the form's arrival or departure finished (its flags)
     bool isROMap = IsROMap(player->GetMapId());
     if (isROMap == false)
         ClearFormEntryPending(player, "an arrival off the Ragnarok Online world"); // MW-DEV chunk R3 (R3-DESIGN-CHECK S5)
@@ -3373,6 +3386,7 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
         identity->Zeny = StartZeny;
         identity->IsZenyShared = true;
     }
+    MarkROProgression(player); // MW-DEV chunk 35-R1b (M6): the rows' sources changed (the identity put away reads its summary now, the other its memory)
     return identity;
 }
 
@@ -3469,6 +3483,9 @@ void ROWOWMod::RefreshROFormValues(Player* player, ROWOWIdentity& identity)
 void ROWOWMod::RefreshROForm(Player* player)
 {
     ROWOWIdentity* identity = GetIdentity(player);
+    // MW-DEV chunk 35-R1b (M3): before the out-of-form return.  Every changer of skills, skill points, the job and the levels refreshes here (PCSkillUp,
+    // PCJobChange, the resets, the level-ups, .ro skillpoints, .ro level, .mwclass level)
+    MarkROProgression(player);
     if (identity->IsInForm == false)
         return;
     PCCheckItem(player, *identity);
@@ -3537,6 +3554,7 @@ void ROWOWMod::LeaveROForm(Player* player)
     SyncIdentitySP(player, *identity); // Before the form power mask comes off and the SP maximum with it
     player->InterruptNonMeleeSpells(false);
     identity->IsInForm = false;
+    MarkROProgression(player); // MW-DEV chunk 35-R1b (M5): kind 5's flags go to 2 (read-only) out of the form
     ForgetWorldIdentityFight(player); // MW-DEV chunk 18.32 fix batch (1832-REVIEW N1): no RO fight stamp outlasts the form
     player->EndGameForm(MW_WORLD_MIDGARD); // MW-DEV stage 10 chunk 10.2: with the flag; the own values below are the core's
     // (MW-DEV chunk W3b, D665: no bags change at the form's end)

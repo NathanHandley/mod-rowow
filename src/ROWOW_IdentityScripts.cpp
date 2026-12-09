@@ -624,6 +624,7 @@ public:
         ROWOW->RunIdentityPlacement(player);
         ROWOWClassLinks* links = ROWOW->GetClassLinks(player);
         links->IsIdentitySelectPending = true;
+        ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
         for (auto const& linkPair : links->LinksByClassID)
             links->RequestAdoption(linkPair.first);
         links->IsRefillPending = true;
@@ -3985,6 +3986,7 @@ public:
         if (wasInForm == true)
             ROWOW->EnterROForm(player);
         ROWOW->SendSpriteJobsToClient(player); // With no identity left in any slot, the options page's job sprite is off
+        ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M6): the reset identity's row (not made: count 0) and its summary gone
         LOG_INFO("module.ROWOW", "{} ({}): Ragnarok identity {} reset (progress only, O-162): its bags, items, worn set, cart ({} slots used) and family are kept",
             player->GetName(), player->GetGUID().GetCounter(), identityID, cartNum);
         handler->PSendSysMessage("Reset {}'s Ragnarok Online identity (its progress; its bags and items stay).", player->GetName());
