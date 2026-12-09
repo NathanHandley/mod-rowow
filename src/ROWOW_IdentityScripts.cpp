@@ -1570,10 +1570,9 @@ public:
 
     // MW-DEV chunk RO-H1b (R3-PROOF F-1, W3b-PHASEB-PROOF-W2b F-7): a command refused for the identity in use says why, and that line is the reply
     // (SetSentErrorMessage: no core USAGE lines after it).  The empty identity (R3, ID 0) has its own line; the player's own or a GM's target
-    static bool IsEmptyIdentityInUse(Player const* player)
+    static bool IsEmptyIdentityInUse(Player* player)
     {
-        ROWOWIdentity const* identity = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
-        return identity != nullptr && identity->IsLoaded == true && identity->IdentityID == 0;
+        return player != nullptr && ROWOW->GetIdentity(player)->IdentityID == 0; // (GetIdentity loads it, as .ro level asks)
     }
 
     static void SendEmptyIdentityRefusal(ChatHandler* handler, Player const* player)
@@ -1585,7 +1584,7 @@ public:
     }
 
     // True in the form; else the refusal is sent (MW-DEV chunk RO-H1b, R3-PROOF F-1)
-    static bool IsFormPlayerOrRefuse(ChatHandler* handler, Player const* player)
+    static bool IsFormPlayerOrRefuse(ChatHandler* handler, Player* player)
     {
         if (player != nullptr && ROWOW->IsInROForm(player) == true)
             return true;
@@ -1599,12 +1598,11 @@ public:
     }
 
     // MW-DEV chunk RO-H1b (W3b-PHASEB-PROOF-W2b F-7): .ro wear and .ro takeoff refused by D587 (IsROGearWearable) say why
-    static bool SendGearRefusal(ChatHandler* handler, Player const* player)
+    static bool SendGearRefusal(ChatHandler* handler, Player* player)
     {
-        ROWOWIdentity const* identity = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
         if (player != nullptr && IsEmptyIdentityInUse(player) == true)
             SendEmptyIdentityRefusal(handler, player);
-        else if (identity != nullptr && identity->IsLoaded == true && identity->Exists == false)
+        else if (player != nullptr && ROWOW->GetIdentity(player)->Exists == false)
             handler->SendErrorMessage("Your Ragnarok Online character is not made yet: the Ragnarok page or your first arrival in Midgard makes it.");
         else
             handler->SendErrorMessage("Ragnarok Online gear is worn and taken off only while your Ragnarok Online character's class is in a class slot.");
@@ -1700,9 +1698,14 @@ public:
     {
         // pc_skillup's homunculus branch
         Player* player = handler->GetSession()->GetPlayer();
-        ROWOWHomunData* hd = ROWOW->IsInROForm(player) == true ? ROWOW->GetHomunculus(player) : nullptr;
-        if (hd == nullptr)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
+        ROWOWHomunData* hd = ROWOW->GetHomunculus(player);
+        if (hd == nullptr)
+        {
+            handler->SendErrorMessage("No homunculus is out.");
+            return false;
+        }
         ROWOW->HomSkillUp(player, *hd, uint16(skillID));
         return true;
     }
@@ -1711,9 +1714,14 @@ public:
     {
         // clif_parse_configuration's CONFIG_HOMUNCULUS_AUTOFEED
         Player* player = handler->GetSession()->GetPlayer();
-        ROWOWHomunData* hd = ROWOW->IsInROForm(player) == true ? ROWOW->GetHomunculus(player) : nullptr;
-        if (hd == nullptr || ROWOW->BattleConfig.FeatureHomunculusAutofeed == 0)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
+        ROWOWHomunData* hd = ROWOW->GetHomunculus(player);
+        if (hd == nullptr || ROWOW->BattleConfig.FeatureHomunculusAutofeed == 0)
+        {
+            handler->SendErrorMessage(hd == nullptr ? "No homunculus is out." : "Homunculus autofeed is off on this server.");
+            return false;
+        }
         hd->IsAutoFeed = isOn != 0;
         ROWOW->ClifHomInfo(player);
         return true;
@@ -1728,7 +1736,10 @@ public:
             return ROWOW->HomGMSetClass(player, uint32(value));
         ROWOWHomunData* hd = identity->Homunculus.get();
         if (hd == nullptr)
+        {
+            handler->SendErrorMessage("No homunculus."); // MW-DEV chunk RO-H1b (R3-PROOF F-1)
             return false;
+        }
         if (field == "evolve")
             return ROWOW->HomEvolution(player, *hd);
         if (field == "level")
@@ -1778,7 +1789,10 @@ public:
         ROWOWHomunData* hd = ROWOW->GetHomunculus(player);
         ROWOWHomunculusDB const* db = ROWOW->GetHomunculusDBForTest(classID);
         if (hd == nullptr || db == nullptr)
+        {
+            handler->SendErrorMessage(hd == nullptr ? "No homunculus is out." : "No such homunculus class."); // MW-DEV chunk RO-H1b (R3-PROOF F-1)
             return false;
+        }
         hd->DB = db;
         hd->ClassID = classID;
         hd->Level = level;
@@ -1803,7 +1817,10 @@ public:
         Player* player = handler->GetSession()->GetPlayer();
         ROWOWHomunData* hd = ROWOW->GetHomunculus(player);
         if (hd == nullptr)
+        {
+            handler->SendErrorMessage("No homunculus is out."); // MW-DEV chunk RO-H1b (R3-PROOF F-1)
             return false;
+        }
         hd->Skills[uint16(skillID)] = uint16(skillLevel);
         ROWOW->HomGMRefresh(player, *hd);
         return true;
@@ -1849,8 +1866,13 @@ public:
     {
         // clif_parse_mercenary_action's delete
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false || ROWOW->GetMercenary(player) == nullptr)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
+        if (ROWOW->GetMercenary(player) == nullptr)
+        {
+            handler->SendErrorMessage("No mercenary is out.");
+            return false;
+        }
         ROWOW->MercenaryDelete(player, 2);
         return true;
     }
@@ -2061,8 +2083,13 @@ public:
     {
         // A cart item taken back into the bags (clif_parse_GetItemFromCart)
         Player* player = GetFormPlayer(handler);
-        if (player == nullptr || ROWOW->PCIsCartOn(player) == false || cartSlot >= ROWOW_MAX_CART)
+        if (player == nullptr)
             return false;
+        if (ROWOW->PCIsCartOn(player) == false || cartSlot >= ROWOW_MAX_CART)
+        {
+            handler->SendErrorMessage("No cart is on, or no such cart slot."); // MW-DEV chunk RO-H1b (R3-PROOF F-1)
+            return false;
+        }
         ROWOW->PCGetItemFromCart(player, int32(cartSlot), int32(amount.value_or(ROWOW->GetIdentity(player)->CartItems[cartSlot].Count)));
         return true;
     }
@@ -2071,10 +2098,18 @@ public:
     {
         // clif_parse_ChangeCart: Change Cart picks a look its base level allows (2 above 40, 3 above 65, 4 above 80, 5 above 90)
         Player* player = GetFormPlayer(handler);
-        if (player == nullptr || ROWOW->PCIsCartOn(player) == false)
+        if (player == nullptr)
             return false;
+        if (ROWOW->PCIsCartOn(player) == false)
+        {
+            handler->SendErrorMessage("No cart is on."); // MW-DEV chunk RO-H1b (R3-PROOF F-1)
+            return false;
+        }
         if (ROWOW->PCCheckSkill(player, ROWOW_SKILL_MC_CHANGECART) <= 0 && ROWOW->PCCheckSkill(player, ROWOW_SKILL_MC_CARTDECORATE) <= 0)
+        {
+            handler->SendErrorMessage("You don't know Change Cart."); // MW-DEV chunk RO-H1b (R3-PROOF F-1)
             return false;
+        }
         uint32 baseLevel = ROWOW->GetIdentity(player)->BaseLevel;
         if ((type == 5 && baseLevel > 90) || (type == 4 && baseLevel > 80) || (type == 3 && baseLevel > 65) || (type == 2 && baseLevel > 40) || type == 1)
             ROWOW->PCSetCart(player, int32(type));
