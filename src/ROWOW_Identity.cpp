@@ -2357,8 +2357,9 @@ void ROWOWMod::EnterROForm(Player* player)
         if (identity->FormRefusalLogTick == 0 || now - identity->FormRefusalLogTick >= ROWOW_FORM_REFUSAL_LOG_TIME_IN_MS)
         {
             identity->FormRefusalLogTick = std::max<uint64>(now, 1);
-            // MW-DEV chunk RO-H1b (R3-PROOF F-2): "waits", not "refused" (errgate's problem words); the meaning is the same: no form for this identity
-            LOG_INFO("module.ROWOW", "EnterROForm waits: {} ({}) on map {}: the identity in use is {} (the form plays a Ragnarok class's identity)", player->GetName(),
+            // MW-DEV chunk RO-H1b (R3-PROOF F-2): "holds", not "refused" (errgate's problem words); the meaning is the same: no form for this identity.
+            // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW N4): "holds", not "waits" (a repeating refusal, not the transitional wait above)
+            LOG_INFO("module.ROWOW", "EnterROForm holds: {} ({}) on map {}: the identity in use is {} (the form plays a Ragnarok class's identity)", player->GetName(),
                 player->GetGUID().GetCounter(), player->GetMapId(), identity->IdentityID == 0 ? std::string("the empty one") : fmt::format("{}, linked to no class",
                 identity->IdentityID));
         }
@@ -3201,6 +3202,7 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     uint8 hairStyle = identity->HairStyle;
     uint8 hairColor = identity->HairColor;
     ROWOWScriptVariables accountVariables = identity->AccountVariables;
+    bool const isAccountDeleted = identity->IsAccountDeleted; // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW Q1): kept with the account's variables
     uint32 zeny = identity->Zeny;
     bool isZenyShared = identity->IsZenyShared;
     // MW-DEV chunk R3 (R3-DESIGN-CHECK M1): the way back of this trip.  Into Midgard the departure (OnPlayerBeforeTeleport) wrote it to the identity in
@@ -3246,6 +3248,7 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
         FlushCharacterWrites(guid);
     LoadIdentityRows(player, *identity); // (Its Ragnarok class, and the check of its record: LoadIdentityRows)
     identity->AccountVariables = accountVariables; // Its rows may not have the save above yet
+    identity->IsAccountDeleted = isAccountDeleted;
     if (tripReturnPosition.IsSet == true && identityID != 0)
         identity->ReturnPosition = tripReturnPosition;
     // A character that never had a made identity in use: the zeny its first one starts with is the identities' from now.  MW-DEV chunk R3

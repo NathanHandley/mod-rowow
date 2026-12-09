@@ -1570,9 +1570,27 @@ public:
 
     // MW-DEV chunk RO-H1b (R3-PROOF F-1, W3b-PHASEB-PROOF-W2b F-7): a command refused for the identity in use says why, and that line is the reply
     // (SetSentErrorMessage: no core USAGE lines after it).  The empty identity (R3, ID 0) has its own line; the player's own or a GM's target
-    static bool IsEmptyIdentityInUse(Player* player)
+    // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW S1): read only, never loaded here (GetIdentity's load puts a world equipment set in use, and the
+    // next save writes its rows): with the module on, every logged-in character's identity is loaded at login; one not loaded yet is not "empty"
+    static ROWOWIdentity const* GetLoadedIdentity(Player const* player)
     {
-        return player != nullptr && ROWOW->GetIdentity(player)->IdentityID == 0; // (GetIdentity loads it, as .ro level asks)
+        ROWOWIdentity const* identity = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+        return identity != nullptr && identity->IsLoaded == true && identity->AreRowsLoaded == true ? identity : nullptr;
+    }
+
+    static bool IsEmptyIdentityInUse(Player const* player)
+    {
+        ROWOWIdentity const* identity = GetLoadedIdentity(player);
+        return identity != nullptr && identity->IdentityID == 0;
+    }
+
+    // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW S1): with the module off, this line first, and no identity is touched
+    static bool IsModuleOffRefused(ChatHandler* handler)
+    {
+        if (ROWOW->IsEnabled == true)
+            return false;
+        handler->SendErrorMessage("Ragnarok Online is off on this realm.");
+        return true;
     }
 
     static void SendEmptyIdentityRefusal(ChatHandler* handler, Player const* player)
@@ -1586,6 +1604,8 @@ public:
     // True in the form; else the refusal is sent (MW-DEV chunk RO-H1b, R3-PROOF F-1)
     static bool IsFormPlayerOrRefuse(ChatHandler* handler, Player* player)
     {
+        if (IsModuleOffRefused(handler) == true)
+            return false;
         if (player != nullptr && ROWOW->IsInROForm(player) == true)
             return true;
         if (player != nullptr && IsEmptyIdentityInUse(player) == true)
@@ -1600,10 +1620,15 @@ public:
     // MW-DEV chunk RO-H1b (W3b-PHASEB-PROOF-W2b F-7): .ro wear and .ro takeoff refused by D587 (IsROGearWearable) say why
     static bool SendGearRefusal(ChatHandler* handler, Player* player)
     {
+        if (IsModuleOffRefused(handler) == true)
+            return false;
+        ROWOWIdentity const* identity = GetLoadedIdentity(player); // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW S1): read only
         if (player != nullptr && IsEmptyIdentityInUse(player) == true)
             SendEmptyIdentityRefusal(handler, player);
-        else if (player != nullptr && ROWOW->GetIdentity(player)->Exists == false)
+        else if (identity != nullptr && identity->Exists == false)
             handler->SendErrorMessage("Your Ragnarok Online character is not made yet: the Ragnarok page or your first arrival in Midgard makes it.");
+        else if (identity != nullptr && identity->ClassID == 0) // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW N1): made, but linked to no class
+            handler->SendErrorMessage("Your Ragnarok Online character is linked to no class yet.");
         else
             handler->SendErrorMessage("Ragnarok Online gear is worn and taken off only while your Ragnarok Online character's class is in a class slot.");
         return false;
@@ -2008,6 +2033,8 @@ public:
     static bool HandleROPetMakeCommand(ChatHandler* handler, uint32 mobID)
     {
         // GM: the script command makepet, an egg of the monster's pet
+        if (IsModuleOffRefused(handler) == true) // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW S1): first; PetCreateEgg would load the identity
+            return false;
         auto petIter = ROWOW->PetsByMobID.find(mobID);
         if (petIter == ROWOW->PetsByMobID.end())
         {
@@ -2731,8 +2758,10 @@ public:
         // and an element stone (1-4: Flame Heart, Mystic Frozen, Rough Wind, Great Nature), over many tries of skill_produce_mix's rate (its random
         // part rolled each), without making anything
         Player* player = GetFormPlayer(handler);
+        if (player == nullptr)
+            return false; // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW S3): GetFormPlayer sent the line; no recipe line after it
         auto produceIter = std::find_if(ROWOW->ProduceDB.begin(), ROWOW->ProduceDB.end(), [itemID](ROWOWProduce const& produce) { return produce.NameID == itemID; });
-        if (player == nullptr || produceIter == ROWOW->ProduceDB.end())
+        if (produceIter == ROWOW->ProduceDB.end())
         {
             handler->SendErrorMessage("No produce_db recipe makes {}.", itemID);
             return false;
@@ -3762,6 +3791,7 @@ public:
         ROWOW->DeleteIdentityProgressRows(oldIdentity->IdentityID, trans);
         CharacterDatabase.CommitTransaction(trans); // Before the new identity's save, which is queued after it
         ROWOWScriptVariables accountVariables = oldIdentity->AccountVariables;
+        bool const isAccountDeleted = oldIdentity->IsAccountDeleted; // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW Q1): kept with the account's variables
         ObjectGuid::LowType identityID = oldIdentity->IdentityID;
         uint32 zeny = oldIdentity->Zeny;
         bool isZenyShared = oldIdentity->IsZenyShared;
@@ -3811,6 +3841,7 @@ public:
         identity->IsCarriedSetCut = isCarriedSetCut;
         identity->RecordedCarriedSet = recordedCarriedSet;
         identity->AccountVariables = accountVariables;
+        identity->IsAccountDeleted = isAccountDeleted;
         identity->CartItems = cartItems;
         identity->CartNum = cartNum;
         identity->IsCartKeptByReset = isCartInMemory; // MakeNewIdentity: true, the cart in memory is the cart (no read, no rewrite); false, it reads the rows
