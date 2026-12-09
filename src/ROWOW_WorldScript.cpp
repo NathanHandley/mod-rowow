@@ -45,8 +45,14 @@ public:
             ROWOW->RegisterWorldEquipment();
             ROWOW->RegisterGameFormHandler(); // MW-DEV stage 10 chunk 10.2: the core holds the RO form's seam (before its class ownership is built)
             ROWOW->RegisterClassHandler(); // MW-DEV stage 10 chunk 10.3: the Ragnarok classes' world handler (ROWOW_ClassHandler.cpp)
-            ROWOW->RegisterCarriedSlotsUser(); // MW-DEV chunk W1 (T127): the core's freeze asks whether the form's set is in the stock slots
         }
+    }
+
+    // MW-DEV chunk W3b phase B (PHASEB-PLAN 5.2): the world tick counter (World::Update runs the sessions' updates, then this), which spends the one
+    // adoption attempt per tick (ROWOWMod::RunAdoptionPass).  The world thread
+    void OnUpdate(uint32 /*diff*/) override
+    {
+        ++ROWOW->WorldTick;
     }
 
     void OnStartup() override
@@ -60,7 +66,9 @@ public:
         ROWOW->LoadMapGridData();
         ROWOW->LoadIdentityData();
         ROWOW->LoadLastIdentityID();
+        ROWOW->CheckCharacterWorkerThreads(); // MW-DEV chunk R3's fix batch (R3-REVIEW S3): the identity swap's flush assumes CharacterDatabase.WorkerThreads = 1
         ROWOW->RunCarriedSetCut(); // MW-DEV chunk W3a: the cut when ROWOW.CarriedSetCut is on, and the markers' state the gates read (no session yet)
+        ROWOW->CheckWorldIdentityAtStartup(); // MW-DEV chunk 18.32 fix batch (1832-REVIEW M1, N5): the mode table's state (one error line if missing), the CoH form body call
         ROWOW->LoadStatusData();
         ROWOW->LoadBattleData();
         ROWOW->LoadMobSpawnData();

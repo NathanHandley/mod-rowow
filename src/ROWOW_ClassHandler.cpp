@@ -16,6 +16,7 @@
 
 #include "Bag.h"
 #include "Chat.h"
+#include "Configuration/Config.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "Item.h"
@@ -27,6 +28,7 @@
 #include "QueryResult.h"
 #include "ScriptMgr.h"
 #include "StringFormat.h"
+#include "Timer.h"
 #include "WorldSession.h"
 
 #include "ROWOW.h"
@@ -56,14 +58,19 @@
 // - Taking a class (OnClassActivated): its link, else the identity in use when it is eligible (10.12), else the deepest eligible waiting identity
 //   (R1, D536: the placement's rule for one class), else a new identity ID (Q7:
 //   no limit of three; the identity is made as any other, on the Ragnarok page or at the first arrival in Midgard).  The identity in use becomes the
-//   class's at the player's next update out of the form (UseClassIdentity, the save slot change's steps); while a Ragnarok class is active the page's
-//   slot choice is refused.  Nothing is taken away when the class leaves its slot: the identity stays linked and stored.
+//   class's at the player's next update out of the form (UseClassIdentity, SwapIdentityInUse).  Nothing is taken away when the class leaves its slot:
+//   the identity stays linked and stored.
+// - MW-DEV chunk R3 (research 15e V.6, 2.2-2.4, D531, D533, D541): the save-slot picker is gone (its tables are a read-only record, ROWOWIdentitySummaries).
+//   The identity in use is the active Ragnarok class's link (the Primary's, else the Secondary's), else the empty identity (ID 0: nothing made, never a
+//   row keyed by it).  Into Midgard the Primary's identity comes into use at the arrival, or at the next session update, before the form
+//   (UseMidgardPrimaryIdentityAtArrival, UpdateClassIdentity); the seat gate refuses only in the form; GetFirstClassFor answers from the links.
 // - The job-line rule (D45): a linked identity changes job only to the next step of its class's line (the gender's job of that step); a rebirth only at
 //   the line's High Novice step.  "That path is not compatible with your journey."  A GM's .ro job is not held to it (logged).  An unaligned identity
 //   changes jobs as before.  MW-DEV chunk R1 (research 32 D1500 to D1505): a Baby is a state of an identity on its line's class: it goes on to the Baby
 //   job of the next step (never a transcendent one), an adoption takes the Baby job of its own step, and a Baby never becomes an adult again.
 // - D367: a Ragnarok class owns no spell or skill line of the character's tables (its skills are its identity's temporary spells, learned only in the
-//   form).  D368: no comparable equipment groups (its gear is the identity's world equipment set).  D369: no carried class inventory.  The travel spells
+//   form).  D368: no comparable equipment groups (its gear is the identity's world equipment set).  D369 (no carried class inventory) is reversed by
+//   MW-DEV chunk W3b phase B (D580): its class inventory holds its bags, and a cut identity's set is adopted into it (RunAdoption).  The travel spells
 //   are character-wide.
 // - MW-DEV chunk 10.10 (research 15a section 4): CanBePrimary says true, so a Ragnarok class may be the Primary through the class switch engine (where it
 //   may be is chunk 10.11's place rule; until then a GM's .mwclass set, in place).  Its level is then the character's: a report (SetClassProgress)
@@ -80,7 +87,8 @@
 // map), the class switch engine's calls (the player's map thread), the player's update (its map thread), the RO commands and NPC script runs that
 // change its identity (the world thread with the maps idle, or its map thread); GM .mwclass info reads them on the world thread while the maps are idle;
 // what a load, a report or a switch left pending is done by the player's session update on the world thread while the maps are idle (OnSessionUpdate:
-// the identity in use changes there, as the page's save slot change does, so no other player's map thread can be reading it then).
+// the identity in use changes there, so no other player's map thread can be reading it then; MW-DEV chunk R3: also at a Midgard arrival, on the world
+// thread before the character is added to its map).
 // LastIdentityID is the module's std::atomic.  No module-global container is written after startup.  The core's SetClassProgress asserts nothing but
 // is documented for the player's own thread, which every caller here is.  The writes: the link and the record in one transaction of their own,
 // committed and waited for before memory takes the link (the fill, a class taken); the record's later changes with the character's save
@@ -226,17 +234,6 @@ namespace
             row.AdvJobID, reason, row.UpdatedAt, row.ChangedBy);
     }
 
-    // Everything queued for the character before this is written (a save, the commit of an identity put away), so its identities' rows read after it
-    // are current (as MailClosedClassIdentity does).  Waited for: the caller's thread may block
-    void FlushCharacterWrites(ObjectGuid::LowType guid)
-    {
-        CharacterDatabaseTransaction flushTrans = CharacterDatabase.BeginTransaction();
-        CharacterDatabasePreparedStatement* lockStmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
-        lockStmt->SetData(0, guid);
-        flushTrans->Append(lockStmt);
-        CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
-    }
-
     // The identities' rows as placement reads them (research 15e 3.1): job, levels, and the Valkyrie's memo (ADVJOB, stored lowercase by
     // SetIdentityVariable; matched without case).  One not in the map is not made.  Blocking reads
     std::map<ObjectGuid::LowType, ROWOWIdentityFacts> ReadIdentityFacts(std::vector<ObjectGuid::LowType> const& identityIDs)
@@ -329,6 +326,11 @@ namespace
         {
             ROWOW->LeaveROForm(player);
         }
+
+        // MW-DEV chunk W3b phase B (W2.1, D582, G2; core W2a MWGameFormHandler::BorrowsCarriedSlots): the RO form borrows no carried slot (the stock
+        // slots hold the selected inventory, a Ragnarok class's own bags among them), so the four inventories are not frozen while it is on.  A constant:
+        // any thread.  (The moment between EndGameForm and the module's own form flag going off reads as borrowed, as before: harmless, plan N7)
+        bool BorrowsCarriedSlots() const override { return false; }
     };
 
     ROWOWGameFormHandler GameFormHandler;
@@ -371,49 +373,83 @@ namespace
             return cls.world != MW_WORLD_MIDGARD || ROWOW->CanSeatROClassOnMap(player, cls.id, slot, mapId, reason);
         }
 
-        // MW-DEV chunk 10.11: the class the character already has a claim to in Midgard (the core's resolver, step (c)): the identity in use's linked class,
-        // else the first listed offered class whose line holds that identity's job (a Novice: every line's first step, so the first listed class).  Memory only:
-        // the core also asks it from packet handlers (GetLevelForMap), so an identity not loaded yet answers none.  The player's own thread, or the world
-        // thread while the maps are idle.  MW-DEV chunk R1: a Baby's job is read as its adult job (research 32 D1505), and the first class the seat gate
-        // takes comes first (the identity in use eligible for it: its memo, the roles and alignment; R1-DESIGN-CHECK S4); R1 batch 2: with none, none
+        // MW-DEV chunk 10.11: the class the character already has a claim to in Midgard (the core's resolver, step (c)).  Memory only: the core also asks it
+        // from packet handlers (GetLevelForMap), so an identity not loaded yet answers none.  The player's own thread, or the world thread while the maps
+        // are idle.  MW-DEV chunk R3 (R3-PLAN C6, research 15e D533): outside Midgard the identity in use is now the empty one, so the answer no longer
+        // follows it.  In order:
+        //   (0) the identity in use's linked class (an astral Secondary's link in use, or Midgard's own Primary);
+        //   (1) the class linked to the old save-slot pick's identity (the record), when it is offered and not closed by the roles or alignment;
+        //   (2) among the linked classes offered and not closed, the one whose MADE identity is deepest (IsIdentityDeeper, from the summaries; an
+        //       identity never made has no depth and is passed over);
+        //   (3) none: the core's step (c) goes on to the class records and the list (a class with no link: LinkClassIdentity gives it a waiting identity
+        //       or a new one).
+        // Only CustomData.Get, never GetIdentitySummaries or GetClassLinks (either may load from the database).  (R1 batch 2: none until the identity's
+        // rows are loaded, AreRowsLoaded, and the links and summaries read)
         MWClassId GetFirstClassFor(Player const* player) const override
         {
             if (ROWOW->IsEnabled == false || player == nullptr)
                 return MWClassId();
-            // R1 batch 2 (Lane Core's TODO rows from R1-REVIEW N3, N4): none until the identity's rows are loaded (AreRowsLoaded, not IsLoaded: GetIdentity
-            // sets that first, T277) and the links read; none when no class is eligible (the core's step (c) goes on to the records and the list then),
-            // never a line linked to another identity or closed, which the seat gate would only refuse
             ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
             if (identity == nullptr || identity->AreRowsLoaded == false)
                 return MWClassId();
             if (identity->ClassID != 0)
                 return MWClassId(MW_WORLD_MIDGARD, identity->ClassID);
             ROWOWClassLinks const* links = player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey);
-            if (links == nullptr || links->IsLoaded == false)
+            ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries");
+            if (links == nullptr || links->IsLoaded == false || summaries == nullptr || summaries->IsLoaded == false)
                 return MWClassId();
-            uint16 bestEligibleClassID = 0;
-            uint64 bestEligibleOrder = 0;
-            for (uint16 classID : GetClassIDsOfJob(identity->JobID))
+            bool const hasAttributes = player->HasClassMatrixAttributes();
+            auto isOpen = [player, hasAttributes](uint16 classID) -> bool
             {
                 MWClassId const cls(MW_WORLD_MIDGARD, classID);
-                if (sMWClassMgr->GetClassInfo(cls) == nullptr || sMWClassMgr->IsClassOffered(cls) == false)
+                return sMWClassMgr->GetClassInfo(cls) != nullptr && sMWClassMgr->IsClassOffered(cls) == true &&
+                    (hasAttributes == false || player->GetClassClosedReasons(cls) == 0);
+            };
+            // (1)
+            ObjectGuid::LowType const pickID = summaries->GetRecordedPickIdentityID();
+            for (auto const& linkPair : links->LinksByClassID)
+                if (pickID != 0 && linkPair.second.IdentityID == pickID && isOpen(linkPair.first) == true)
+                    return MWClassId(MW_WORLD_MIDGARD, linkPair.first);
+            // (2)
+            uint16 deepestClassID = 0;
+            ObjectGuid::LowType deepestID = 0;
+            ROWOWIdentityFacts deepestFacts;
+            int32 deepestStep = -1;
+            for (auto const& linkPair : links->LinksByClassID)
+            {
+                auto summaryIter = summaries->ByID.find(linkPair.second.IdentityID);
+                if (summaryIter == summaries->ByID.end() || isOpen(linkPair.first) == false)
                     continue;
-                uint64 const order = GetROClassListOrder(classID);
-                if (links->LinksByClassID.count(classID) == 0 && ROWOW->IsInUseIdentityOpenForClass(player, *identity, *links, classID) == true &&
-                    (bestEligibleClassID == 0 || order < bestEligibleOrder))
+                ROWOWIdentityFacts const& facts = summaryIter->second.Facts;
+                int32 step = -1;
+                uint16 memoClassID = 0;
+                bool isMemoContradicted = false;
+                ROWOW->GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
+                if (deepestClassID == 0 || ROWOWMod::IsIdentityDeeper(linkPair.second.IdentityID, facts, step, deepestID, deepestFacts, deepestStep) == true)
                 {
-                    bestEligibleClassID = classID;
-                    bestEligibleOrder = order;
+                    deepestClassID = linkPair.first;
+                    deepestID = linkPair.second.IdentityID;
+                    deepestFacts = facts;
+                    deepestStep = step;
                 }
             }
-            return bestEligibleClassID != 0 ? MWClassId(MW_WORLD_MIDGARD, bestEligibleClassID) : MWClassId();
+            // (3)
+            return deepestClassID != 0 ? MWClassId(MW_WORLD_MIDGARD, deepestClassID) : MWClassId();
         }
 
-        // However it ended, the identity in use is looked at again (a class that left: back to the save slot's identity)
+        // However it ended, the identity in use is looked at again (a class that left: back to the empty identity, MW-DEV chunk R3).  MW-DEV chunk W3b phase B
+        // (G10, G17, PHASEB-PLAN 5.2 and 6): an adoption trigger for every seated Ragnarok class (its class inventory just loaded), and the refill of the
+        // adopted classes' empty bag places.  Flags only (the player's thread); the session update does the work
         void OnClassSwitchEnded(Player* player, uint8 /*outcome*/) override
         {
-            if (ROWOW->IsEnabled == true)
-                ROWOW->GetClassLinks(player)->IsIdentitySelectPending = true;
+            if (ROWOW->IsEnabled == false)
+                return;
+            ROWOWClassLinks* links = ROWOW->GetClassLinks(player);
+            links->IsIdentitySelectPending = true;
+            for (MWActiveClass const* slot : { &player->GetPrimaryClass(), &player->GetSecondaryClass(), &player->GetBonusClass() })
+                if (slot->IsSet() && slot->cls.world == MW_WORLD_MIDGARD && links->LinksByClassID.count(slot->cls.id) != 0)
+                    links->RequestAdoption(slot->cls.id);
+            links->IsRefillPending = true;
         }
 
         bool OwnsClassProgress(uint16 /*classId*/) const override { return true; }
@@ -424,7 +460,40 @@ namespace
         }
 
         uint32 GetEquipmentGroupMask(uint16 /*classId*/) const override { return 0; }     // D368
-        bool UsesClassInventory(uint16 /*classId*/) const override { return false; }        // D369
+        // MW-DEV chunk W3b phase B (research 19 D580, G1, G20; D369 reversed for Midgard): a Ragnarok class has its own carried class inventory (its
+        // bags: the identity's Adventurer's Bags and its Ragnarok items).  The core's closed-class mail takes it (D589, W2a W2.5)
+        bool UsesClassInventory(uint16 /*classId*/) const override { return true; }
+
+        // MW-DEV chunk W3b phase B (W2.6, D586, G7, G8 b; PHASEB-PLAN section 8).  Asked of the BAG's world, so of this handler for an Adventurer's
+        // Bag.  An Adventurer's Bag enters only a Ragnarok class's bag place (inventoryWorld Midgard); Shared (254) and another world's class refuse it.
+        // The core sends the reason at its action sites (never from CanEquipItem, which passes no reason).  Memory only (StartBagItemTemplateID, set at
+        // startup): any thread
+        bool MayCarriedBagPlaceHold(Player const* /*player*/, ItemTemplate const* bag, uint8 /*inventory*/, uint8 inventoryWorld, std::string* reason) const override
+        {
+            if (bag == nullptr || ROWOW->StartBagItemTemplateID == 0 || bag->ItemId != ROWOW->StartBagItemTemplateID || inventoryWorld == MW_WORLD_MIDGARD)
+                return true;
+            if (reason != nullptr)
+                *reason = "The Adventurer's Bags go only in a Ragnarok class's bag places.";
+            return false;
+        }
+
+        // An Adventurer's Bag held at a Ragnarok class inventory's bag place never leaves it by the core's carried move (it can't be taken off).  One at a
+        // Shared held bag place (from before the cut) may leave, so it can be cleaned up.  The stock opcodes stay with IsStartBagMoveRefused
+        bool MayBagLeaveCarriedBagPlace(Player const* /*player*/, Item const* bag, uint8 /*inventory*/, uint8 inventoryWorld, std::string* reason) const override
+        {
+            if (bag == nullptr || ROWOW->StartBagItemTemplateID == 0 || bag->GetEntry() != ROWOW->StartBagItemTemplateID || inventoryWorld != MW_WORLD_MIDGARD)
+                return true;
+            if (reason != nullptr)
+                *reason = "The Adventurer's Bags can't be taken off.";
+            return false;
+        }
+
+        // MW-DEV chunk W3b phase B (W2.7, PHASEB-PLAN 9): the legacy import's check, for an item the core found in no place of its own: a pending row (a
+        // set waiting for its class) or an uncut identity's put away row holds it.  One blocking read; no module memory (the switch's map thread)
+        bool IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const override
+        {
+            return ROWOW->IsItemHeldByModule(characterGuid, itemGuid, where);
+        }
 
         // Chunk 10.5: a change of roles or alignment closed the class and it is in no slot (the core's _MailClosedClassEquipment).  Only marked here, on
         // the thread that runs the player (its map thread, or the world thread for a GM's change that needed no switch): its identity's things are
@@ -443,7 +512,7 @@ namespace
             }
             links->ClosedClassIDsToMail.insert(cls.id);
             links->ClosedMailSaveRequests = 0;
-            LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed by a change of roles or alignment: its identity {}'s worn and carried sets are mailed once the "
+            LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed by a change of roles or alignment: its identity {}'s worn set is mailed once the "
                 "character is settled", player->GetName(), player->GetGUID().GetCounter(), cls.id, GetROClassName(cls.id), linkIter->second.IdentityID);
         }
     };
@@ -463,16 +532,21 @@ namespace
             lines.push_back("Ragnarok: the identity is not loaded");
             return;
         }
-        int32 inUseSlot = -1;
-        for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-            if (ROWOW->IsIdentitySlotInUse(*identity, slotIndex) == true)
-                inUseSlot = slotIndex + 1;
         ROWOWJob const* job = ROWOW->GetJob(identity->JobID);
-        // (No word of the regressions' filter, "slot|dormant|level|roles", is in these lines: their cinfo keeps the lines that name one)
-        lines.push_back(Acore::StringFormat("Ragnarok identity in use: {} ({}), {}, job {} {}, base {} exp {}, job lv {}; {}; the page's save picked {}", identity->IdentityID,
-            inUseSlot > 0 ? Acore::StringFormat("save {}", inUseSlot) : std::string("in none of the three saves"), identity->Exists == true ? "made" : "not made yet", identity->JobID,
-            job != nullptr ? job->Name : "?", identity->BaseLevel, identity->BaseExp, identity->JobLevel, identity->ClassID != 0 ?
-            Acore::StringFormat("linked to class {} {}", identity->ClassID, GetROClassName(identity->ClassID)) : std::string("unaligned"), uint32(identity->Slot)));
+        ROWOWIdentitySummaries const* recordSummaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries");
+        // MW-DEV chunk R3 (R3-PLAN P19, C8; research 15e 5.1): the identity in use by its ID, or none (the empty identity, D531), the shared zeny, and the old
+        // save-slot pick from the record (read only).  (No word of the regressions' filter, "slot|dormant|level|roles", is in these lines: their cinfo keeps
+        // the lines that name one)
+        std::string const recordText = recordSummaries != nullptr ? Acore::StringFormat("the old save picked {} (identity {}), a record", uint32(recordSummaries->RecordedPick),
+            recordSummaries->GetRecordedPickIdentityID()) : std::string("the old saves are not read yet");
+        uint32 const zeny = identity->IsInForm == true ? player->GetMoney() : identity->Zeny;
+        if (identity->IdentityID == 0)
+            lines.push_back(Acore::StringFormat("Ragnarok identity in use: none (the empty identity); zeny {}; {}", zeny, recordText));
+        else
+            lines.push_back(Acore::StringFormat("Ragnarok identity in use: {}, {}, job {} {}, base {} exp {}, job lv {}; {}; zeny {}; {}", identity->IdentityID,
+                identity->Exists == true ? "made" : "not made yet", identity->JobID, job != nullptr ? job->Name : "?", identity->BaseLevel, identity->BaseExp, identity->JobLevel,
+                identity->ClassID != 0 ? Acore::StringFormat("linked to class {} {}", identity->ClassID, GetROClassName(identity->ClassID)) : std::string("unaligned"), zeny,
+                recordText));
         // MW-DEV chunk R2 (R2-PLAN C7): the summaries (every made identity but the one in use, which the line above reads) and what the readers moved to
         // them answer.  (No word of the regressions' filter in it either: "job lv", never the other word)
         if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"); summaries != nullptr &&
@@ -540,9 +614,9 @@ namespace
             }
             std::string compareText = hasValues == false ? std::string("the identity is not made yet") :
                 (row != nullptr && row->level == baseLevel && row->xp == baseExp ? std::string("equal") : std::string("DIFFER"));
-            std::string placeText = "in none of the three saves";
-            for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-                if (identity->Slots[slotIndex].IdentityID == link.IdentityID)
+            std::string placeText = "in none of the three saves"; // (MW-DEV chunk R3: the old saves' record, read only)
+            for (uint8 slotIndex = 0; recordSummaries != nullptr && slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
+                if (recordSummaries->RecordedSlotIdentityIDs[slotIndex] == link.IdentityID)
                     placeText = Acore::StringFormat("save {}", slotIndex + 1);
             lines.push_back(Acore::StringFormat("Ragnarok class {} {}: {} / identity {} ({}, {}, {}) job {} base {} exp {}: {}; linked by {} at {}", classID,
                 GetROClassName(classID), recordText, link.IdentityID, isInUse == true ? "in use" : "held", placeText, isInUse == true && hasValues == true ? "memory" :
@@ -566,6 +640,46 @@ void ROWOWMod::RegisterClassHandler()
     for (uint32 spellID : { uint32(ROWOW_SPELL_WORLD_TRAVEL), uint32(ROWOW_SPELL_WORLD_RETURN), uint32(ROWOW_SPELL_FOLLOWER_ORDER) })
         sMWClassMgr->RegisterCharacterWideSpell(spellID);
     sMWClassMgr->RegisterInfoLineProvider(AddROClassInfoLines);
+}
+
+void ROWOWMod::FlushCharacterWrites(ObjectGuid::LowType guid) const
+{
+    // Everything queued for the character before this is written (a save, the commit of an identity put away), so its identities' rows read after it
+    // are current (as MailClosedClassIdentity does).  Waited for: the caller's thread may block.  MW-DEV chunk R3 (R3-DESIGN-CHECK M2): a member now, so
+    // SwapIdentityInUse flushes with it.  ONE waited commit, never a loop until the whole queue is empty (a world-thread stall on a loaded server).  It
+    // relies on CharacterDatabase.WorkerThreads = 1 (this env's worldserver.conf and the dist default): the one connection runs the async queue in
+    // order, so this commit returns only after everything queued before it.  With more worker threads it would have to wait on each connection.
+    // MW-DEV chunk R3's fix batch (R3-REVIEW S3, a lane decision): the setting is read at startup (CheckCharacterWorkerThreads).  With 1 (Live today)
+    // nothing changes here.  With another value the startup has logged one error naming the risk (a swap that reads an identity's rows before its
+    // queued save is written, whose next save then writes the old values back: a rollback of exp, levels, stats, skills, positions, variables), and
+    // this waits for the whole queue instead (WaitForQueuedCharacterWrites, as the carried-set cut does): waited commits until the queue is empty.
+    // That narrows the window but does not close it (a write another connection already took off the queue may still be running): a mitigation, not
+    // a fix; the setting must be 1.  The core refuses to start with more than one anyway (World.cpp, the account bank's gate), so this is a backstop
+    if (IsCharacterWriteOrderUnsure == true)
+    {
+        if (WaitForQueuedCharacterWrites() == false)
+            LOG_ERROR("module.ROWOW", "FlushCharacterWrites ({}): the characters database's async queue is still not empty after 10 waits; the identity's rows "
+                "read now may be older than its queued save (CharacterDatabase.WorkerThreads is not 1)", guid);
+        return;
+    }
+    CharacterDatabaseTransaction flushTrans = CharacterDatabase.BeginTransaction();
+    CharacterDatabasePreparedStatement* lockStmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
+    lockStmt->SetData(0, guid);
+    flushTrans->Append(lockStmt);
+    CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
+}
+
+void ROWOWMod::CheckCharacterWorkerThreads()
+{
+    // MW-DEV chunk R3's fix batch (R3-REVIEW S3): OnStartup, once (one thread, no session yet).  The same read as the core's (DatabaseLoader, World.cpp)
+    // and mod-everquest's warning.  1: nothing changes.  Else one error at start, and FlushCharacterWrites waits for the whole queue (see there)
+    int32 const workerThreads = sConfigMgr->GetOption<int32>("CharacterDatabase.WorkerThreads", 1);
+    IsCharacterWriteOrderUnsure = workerThreads != 1;
+    if (IsCharacterWriteOrderUnsure == true)
+        LOG_ERROR("module.ROWOW", "ROWOWMod expects CharacterDatabase.WorkerThreads to be 1 (it is {}). With more than one, a Ragnarok identity read back right after "
+            "it was put away (a Midgard round trip, a class change) can miss its queued save, and its next save writes the old values back (exp, levels, stats, "
+            "skills, positions, variables). Each identity change now waits for the whole characters queue, which narrows this but does not close it: set it to 1.",
+            workerThreads);
 }
 
 ROWOWClassLinks* ROWOWMod::GetClassLinks(Player* player)
@@ -611,12 +725,6 @@ uint16 ROWOWMod::GetActiveROClassID(Player const* player)
     return 0;
 }
 
-bool ROWOWMod::IsIdentitySlotInUse(ROWOWIdentity const& identity, uint8 slotIndex) const
-{
-    // A save slot's identity is the one in use; with a class's identity in no save slot in use, none is (before chunk 10.3: the slot picked)
-    return slotIndex < ROWOW_IDENTITY_SLOT_COUNT && identity.Slots[slotIndex].IdentityID != 0 && identity.Slots[slotIndex].IdentityID == identity.IdentityID;
-}
-
 void ROWOWMod::SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& identity)
 {
     // GetIdentity's, between the save slots' load and the identity's: with a Ragnarok class active, its identity is the one loaded, so a login on a Ragnarok
@@ -647,23 +755,23 @@ void ROWOWMod::SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& id
     if (identityID == 0 || identityID == identity.IdentityID)
         return;
     identity.IdentityID = identityID;
-    for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-        if (identity.Slots[slotIndex].IdentityID == identityID)
-            identity.Slot = slotIndex + 1;
-    LOG_INFO("module.ROWOW", "{} ({}): its Ragnarok class {} {} is active, so its identity {} is the one in use ({})", player->GetName(), player->GetGUID().GetCounter(),
-        classID, GetROClassName(classID), identityID, IsIdentitySlotInUse(identity, identity.Slot - 1) == true ? Acore::StringFormat("save slot {}", uint32(identity.Slot)) :
-        std::string("in no save slot"));
+    // (MW-DEV chunk R3, R3-PLAN P21: no save slot follows it; the old pick is the record's, named here for the log only.  GetDefault: inside GetIdentity)
+    ROWOWIdentitySummaries const* summaries = player->CustomData.GetDefault<ROWOWIdentitySummaries>("ROWOWIdentitySummaries");
+    LOG_INFO("module.ROWOW", "{} ({}): its Ragnarok class {} {} is active, so its identity {} is the one in use (the old save picked {}, identity {}: a record)", player->GetName(),
+        player->GetGUID().GetCounter(), classID, GetROClassName(classID), identityID, uint32(summaries->RecordedPick), summaries->GetRecordedPickIdentityID());
 }
 
 ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& identity, uint16 classID, char const* why, bool isInUseRowsLoaded)
 {
     // A class taken (research 15 section 3.4): its link if it has one; else (MW-DEV chunk 10.12's fix batch, review M1) the identity in use when it is
-    // eligible for the class, as the seat gate asks it (CanSeatROClassOnMap: on a Ragnarok map the identity in use cannot change): a made one is adopted,
-    // one not made yet (a first-timer's save slot) is the class's new identity, made at its first arrival in Midgard; else (MW-DEV chunk R1, research
+    // eligible for the class, as the seat gate asks it (CanSeatROClassOnMap: in the form the identity in use cannot change): a made one is adopted, one
+    // not made yet is the class's new identity, made at its first arrival in Midgard (MW-DEV chunk R3, R3-PLAN N10: the empty identity in use, ID 0, is
+    // eligible for nothing, so a first-timer gets a new identity ID, no longer its GUID; a GUID identity from before stays as it is); else (MW-DEV chunk R1, research
     // 15e 3.5's last paragraph, D536) the deepest eligible waiting identity of the character, Babies included (PickAdoptedClassIdentity); else a new
     // identity ID (Q7: no limit of three), the identity made as any other.  The link, the record and the identity's placement row (outcome 2: the
     // identity -> character index stays whole) in one transaction of their own, waited for (the player's own thread).  0 when it could not be done
-    // (R1's fix batch, R1-REVIEW S3: also when the core refuses the record, a class switch pending: nothing is committed).
+    // (R1's fix batch, R1-REVIEW S3: also when the core refuses the record, a class switch pending: nothing is committed).  MW-DEV chunk W3b phase B
+    // (G17, PHASEB-PLAN 5.2): a committed link is an adoption trigger (a flag: the session update adopts, after its own flush; no marker yet: it waits).
     // isInUseRowsLoaded false: the login's repair, before the identity in use's rows are loaded (GetIdentity sets IsLoaded first): its rows are read,
     // after one flush (the world thread).  True (a class taken, the player's map thread): no flush, memory first (PickAdoptedClassIdentity)
     ROWOWClassLinks* links = GetClassLinks(player);
@@ -772,6 +880,7 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     link.IdentityID = identityID;
     link.LinkedAt = linkedAt;
     link.Source = source;
+    links->RequestAdoption(classID); // MW-DEV chunk W3b phase B: an adoption trigger
     if (identity.IdentityID == identityID)
         identity.ClassID = classID;
     LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} {}: linked to {} identity {} (record level {} xp {}; its placement row: outcome 2)", player->GetName(), guid,
@@ -970,7 +1079,7 @@ bool ROWOWMod::IsInUseIdentityOpenForClass(Player const* player, ROWOWIdentity c
 bool ROWOWMod::CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 slot, uint32 mapID, std::string& reason) const
 {
     // MW-DEV chunk 10.12 (research 15b's read at ~356) and its fix batch (review M1): the identity in use changes only out of the Ragnarok world
-    // (GetIdentitySlotBlockedText; the change remakes the identity object on the world thread, SwapIdentityInUse), and the form plays the identity in use.
+    // (GetIdentityChangeBlockedText; the change remakes the identity object on the world thread, SwapIdentityInUse), and the form plays the identity in use.
     // So on a Ragnarok map a Ragnarok class becomes the Primary only when it is played by the identity in use: its link is that identity, or it has no
     // link and the identity in use is open to it (IsInUseIdentityOpenForClass: LinkClassIdentity then links it to that identity).  A class linked to
     // another identity (made or not: the form would play the identity in use under another's level) is refused.  A Secondary never selects an
@@ -982,6 +1091,13 @@ bool ROWOWMod::CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 s
     ROWOWClassLinks const* links = player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey);
     // (R1 batch 2, N4: the identity's rows loaded, AreRowsLoaded, not only IsLoaded, which GetIdentity sets first: T277)
     if (identity == nullptr || identity->AreRowsLoaded == false || links == nullptr || links->IsLoaded == false)
+        return true;
+    // MW-DEV chunk R3 (R3-PLAN C4, N1; T315 d): the rule below holds only in the form, where the identity in use cannot change.  Out of it (entering
+    // Midgard from another world, or standing on a Ragnarok map without the form) any class is seated: a linked class's identity is put in use at the
+    // arrival or the next session update (UseMidgardPrimaryIdentityAtArrival, UpdateClassIdentity), and a class with no link gets one when it is taken
+    // (LinkClassIdentity: a waiting identity, else a new one).  With the empty identity in use outside Midgard the rule would refuse every class.  The
+    // core still asks the matrix, "offered" and the place rule.  (IsInForm is read on the thread that runs the player, which sets it)
+    if (identity->IsInForm == false)
         return true;
     std::string const className = GetROClassName(classID);
     if (auto linkIter = links->LinksByClassID.find(classID); linkIter != links->LinksByClassID.end())
@@ -1068,16 +1184,18 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
                 return &member;
         return nullptr;
     };
+    // MW-DEV chunk R3 (R3-PLAN P24, C2): the old save slots from the record (read only), the same set and the same Slot numbers as the picker had, so
+    // every stored reason stays byte-equal (no placement row is written again for it)
     for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
     {
-        ROWOWIdentitySlot const& identitySlot = identity->Slots[slotIndex];
-        if (identitySlot.IdentityID == 0 || findMember(identitySlot.IdentityID) != nullptr)
+        ObjectGuid::LowType const recordedID = summaries->RecordedSlotIdentityIDs[slotIndex];
+        if (recordedID == 0 || findMember(recordedID) != nullptr)
             continue;
-        bool const isMade = isMadeInMemory(identitySlot.IdentityID);
-        if (slotIndex == 0 && isMade == false && GetIdentityClassID(player, identitySlot.IdentityID) == 0 && rows.count(identitySlot.IdentityID) == 0)
+        bool const isMade = isMadeInMemory(recordedID);
+        if (slotIndex == 0 && isMade == false && GetIdentityClassID(player, recordedID) == 0 && rows.count(recordedID) == 0)
             continue; // The character's own identity, never made: no Ragnarok character (research 15e 6.2; R1-DESIGN-CHECK M1)
         Member member;
-        member.IdentityID = identitySlot.IdentityID;
+        member.IdentityID = recordedID;
         member.Slot = slotIndex + 1;
         member.IsMadeInMemory = isMade;
         members.push_back(member);
@@ -1438,14 +1556,18 @@ void ROWOWMod::CheckClassProgressAtLoad(Player* player, ROWOWIdentity& identity)
 
 void ROWOWMod::UpdateClassIdentity(Player* player)
 {
-    // The player's session update (ROWOW_ClassSessionScript: the world thread, while the maps are idle, as the page's save slot change runs): what a load, a
+    // The player's session update (ROWOW_ClassSessionScript: the world thread, while the maps are idle, as the identity's swap needs): what a load, a
     // report or a class switch left, for a moment the player is settled.  It runs for every session every world tick, so with nothing pending it is one
-    // lookup of the player's links and three flags
+    // lookup of the player's links and its flags.  MW-DEV chunk R3's fix batch (R3-REVIEW S4): IsFormEntryPending is one of them, so a form entry the core
+    // refused after the swap is tried again (below, every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS)
     if (IsEnabled == false)
         return;
     ROWOWClassLinks* links = player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey);
+    // MW-DEV chunk W3b phase B (S14, PHASEB-PLAN 5.2 and 6): a class to adopt, the refill and the start store join this early return (they run from here; a
+    // refused login never)
     if (links == nullptr || (links->IsCheckPending == false && links->IsReportPending == false && links->IsIdentitySelectPending == false &&
-        links->ClosedClassIDsToMail.empty() == true && links->IsClosedCheckPending == false))
+        links->ClosedClassIDsToMail.empty() == true && links->IsClosedCheckPending == false && links->AdoptionClassIDs.empty() == true &&
+        links->IsRefillPending == false && links->IsStartStorePending == false && links->IsFormEntryPending == false) || IsLoginRefused(player) == true)
         return;
     if (player->IsInWorld() == false || player->IsBeingTeleported() == true || player->IsClassSwitchPending() == true || player->IsProfileSwapReloading() == true ||
         player->GetSession() == nullptr || player->GetSession()->PlayerLoading() == true || player->GetSession()->PlayerLogout() == true)
@@ -1463,6 +1585,12 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
         links->IsReportPending = false;
         ReportClassProgress(player, *identity);
     }
+    // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588, D666; PHASEB-PLAN 5 and 6): (1) the adoption (one attempt per world tick for the server),
+    // (2) a new identity's start store, (3) the refill of the adopted classes' empty bag places.  Before the closed-class mail and the identity select
+    // (R3-PLAN 4: the adoption first), and only here: W2.3 and W2.4 are never asked from a load or a logout hook (W2a notes 9 and 13)
+    RunAdoptionPass(player, *identity, *links);
+    RunStartStore(player, *identity, *links);
+    RunBagRefill(player, *identity, *links);
     // Chunk 10.5: after a login, every linked class the roles or the alignment close (the core's test in _MailClosedClassEquipment) and that is in no slot is
     // marked again, so a mark a logout dropped is not lost; one line per class
     // (Only for a character whose roles and alignment are set: with them unset no class is closed, the core's own walk returns there too, and
@@ -1484,7 +1612,7 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
                     isActive = true;
             if (isActive == true || links->ClosedClassIDsToMail.insert(linkPair.first).second == false)
                 continue;
-            LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed by the roles or the alignment at this login: its identity {}'s worn and carried sets are mailed "
+            LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed by the roles or the alignment at this login: its identity {}'s worn set is mailed "
                 "once the character is settled", player->GetName(), player->GetGUID().GetCounter(), linkPair.first, GetROClassName(linkPair.first), linkPair.second.IdentityID);
         }
     }
@@ -1501,11 +1629,14 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
             links->ClosedMailSaveRequests = 0; // Done with this class however it ended: the next one gets its own two saves
         }
     }
-    if (links->IsIdentitySelectPending == false)
+    // MW-DEV chunk R3's fix batch (R3-REVIEW S4): a pending form entry goes on too (a retry: the identity select was done, EnterROForm was refused)
+    bool const isFormEntryRetry = links->IsIdentitySelectPending == false;
+    if (isFormEntryRetry == true && links->IsFormEntryPending == false)
         return;
-    // The identity in use: the active Ragnarok class's, else the save slot picked's
+    // The identity in use: the active Ragnarok class's, else (MW-DEV chunk R3, R3-PLAN P22, research 15e D531) the empty identity, 0: no save slot is
+    // picked any more
     uint16 classID = GetActiveROClassID(player);
-    ObjectGuid::LowType wantedID = identity->Slots[identity->Slot - 1].IdentityID;
+    ObjectGuid::LowType wantedID = 0;
     if (classID != 0)
     {
         auto linkIter = links->LinksByClassID.find(classID);
@@ -1516,42 +1647,126 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
         }
         wantedID = linkIter->second.IdentityID;
     }
-    if (wantedID == 0 || wantedID == identity->IdentityID)
+    // MW-DEV chunk R3 (R3-PLAN C5 b, N5; research 15e D541): the Midgard entry, the one change of the identity in use on a Ragnarok map: out of the form,
+    // with the Primary a Midgard class (the class wanted here, GetActiveROClassID's first).  The arrival could not swap its identity in (the core's arrival
+    // repair seated the class on the map thread; an NPC run held the identity; a made identity was still in use), so EnterROForm refused and left
+    // IsFormEntryPending: the swap runs here, then the form starts
+    MWActiveClass const& primary = player->GetPrimaryClass();
+    bool const isMidgardEntry = IsROMap(player->GetMapId()) == true && identity->IsInForm == false && primary.IsSet() && primary.cls.world == MW_WORLD_MIDGARD &&
+        primary.cls.id == classID;
+    if (isFormEntryRetry == true && isMidgardEntry == false)
+        return; // (R3-REVIEW S4: a retry only ever does the Midgard entry; no other identity change without a select pending)
+    if (wantedID == identity->IdentityID) // (R3: a swap to 0 is one too; the early return was "wantedID == 0 ||" before)
     {
         links->IsIdentitySelectPending = false;
         identity->ClassID = GetIdentityClassID(player, identity->IdentityID);
+        // (Swapped in elsewhere since the refusal; or R3-REVIEW S4, the retry: the core refused the form after the swap.  Not every tick: EnterROForm
+        // interrupts the casts and the core logs each refusal, so every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS, and never during a cast, World Return's included.
+        // The core's own arrival repair and hold's end call EnterGameFormNow too: this is the module's own way, not the only one)
+        if (isMidgardEntry == true && links->IsFormEntryPending == true && (isFormEntryRetry == false || (GetTick() - links->FormEntryRetryTick >=
+            ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS && player->IsNonMeleeSpellCast(false) == false)))
+        {
+            links->FormEntryRetryTick = GetTick();
+            EnterROForm(player);
+        }
         return;
     }
-    // Out of the form and its world, with nothing under way (as the page's slot change, an NPC run holding the identity included): else at a later update
-    if (GetIdentitySlotBlockedText(player, *identity) != nullptr)
+    // Out of the form and its world, with nothing under way (as the page's slot change was, an NPC run holding the identity included): else at a later
+    // update.  The Midgard entry asks its own guards (GetMidgardEntryBlockedText: from the empty identity only an NPC run)
+    if ((isMidgardEntry == true ? GetMidgardEntryBlockedText(player, *identity) : GetIdentityChangeBlockedText(player, *identity)) != nullptr)
         return;
-    if (UseClassIdentity(player, wantedID) == true)
+    if (UseClassIdentity(player, wantedID, isMidgardEntry) == true)
+    {
         links->IsIdentitySelectPending = false;
+        if (isMidgardEntry == true)
+        {
+            links->FormEntryRetryTick = GetTick(); // (R3-REVIEW S4: a refusal now is tried again after ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS)
+            EnterROForm(player); // In the world: CompleteROFormChange finishes the arrival's part at once; IsFormEntryPending is cleared when the form is on
+        }
+    }
 }
 
-bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID)
+ROWOWClassLinks* ROWOWMod::GetClassLinksInMemory(Player* player) const
 {
-    // The identity in use becomes another (the active class's, or back to the save slot picked's), by the save slot change's steps (SwapIdentityInUse), on
-    // the world thread while the maps are idle (UpdateClassIdentity, from the player's session update).  A save slot's identity makes its slot the one
-    // picked, one in no save slot leaves the slot picked as it is.  Nothing is written to the slot table
+    // MW-DEV chunk R3's fix batch (R3-REVIEW N1): CustomData.Get only; null when missing or not read yet (GetClassLinks reads them at the first call)
+    ROWOWClassLinks* links = player != nullptr ? player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey) : nullptr;
+    return links != nullptr && links->IsLoaded == true ? links : nullptr;
+}
+
+ObjectGuid::LowType ROWOWMod::GetClassLinkInMemory(Player const* player, uint16 classID) const
+{
+    // MW-DEV chunk R3: CustomData.Get only (GetClassLinks may read the database): 0 for no link, or the links not read yet
+    ROWOWClassLinks const* links = player != nullptr ? player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey) : nullptr;
+    if (links == nullptr || links->IsLoaded == false)
+        return 0;
+    auto linkIter = links->LinksByClassID.find(classID);
+    return linkIter != links->LinksByClassID.end() ? linkIter->second.IdentityID : 0;
+}
+
+ROWOWIdentity* ROWOWMod::UseMidgardPrimaryIdentityAtArrival(Player* player)
+{
+    // MW-DEV chunk R3 (R3-PLAN C5 a, N4; research 15e 2.2, D541): an arrival on a Ragnarok map out of the form (the login, or MSG_MOVE_WORLDPORT_ACK: the
+    // world thread, the maps idle, the character in no map yet), before EnterROForm.  The border seated the Primary on the old map; its identity comes into
+    // use here, so the form plays it from its first tick.  Only from the empty identity (R3-DESIGN-CHECK S8: a made identity in use, a stale one whose exit
+    // swap was still waiting or an astral Secondary's, is left to the session update, which saves it), and only with no NPC run holding it (S3: the
+    // swap erases the identity object a run's context points to).  Then nothing is saved and no item moves (SwapIdentityInUse from the empty identity),
+    // so the swap is safe before the character is added to its map.  Otherwise EnterROForm refuses and the session update swaps (C5 b)
     ROWOWIdentity* identity = GetIdentity(player);
-    if (IsEnabled == false || identityID == 0)
+    MWActiveClass const& primary = player->GetPrimaryClass();
+    if (IsEnabled == false || identity->IsInForm == true || IsROMap(player->GetMapId()) == false || primary.IsSet() == false || primary.cls.world != MW_WORLD_MIDGARD)
+        return identity;
+    ObjectGuid::LowType const linkID = GetClassLinkInMemory(player, primary.cls.id);
+    if (linkID == 0 || linkID == identity->IdentityID)
+        return identity; // (No link: EnterROForm logs it)
+    if (identity->IdentityID != 0)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}) arrives on map {}: its Primary {} {}'s identity {} comes into use at the session update (identity {} is in use)", player->GetName(),
+            player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, GetROClassName(primary.cls.id), linkID, identity->IdentityID);
+        return identity;
+    }
+    if (GetMidgardEntryBlockedText(player, *identity) != nullptr)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}) arrives on map {}: an NPC run holds the empty identity, so its Primary {} {}'s identity {} comes into use at the session update",
+            player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, GetROClassName(primary.cls.id), linkID);
+        return identity;
+    }
+    bool const wasPageShown = identity->IsPageShown;
+    identity = SwapIdentityInUse(player, linkID);
+    identity->IsPageShown = wasPageShown;
+    LOG_INFO("module.ROWOW", "{} ({}) arrives on map {}: the identity in use is {} ({}) for its Primary {} {}, in place of the empty identity (nothing saved)",
+        player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), linkID, identity->Exists == true ? "made" : "not made yet: the form makes it",
+        primary.cls.id, GetROClassName(primary.cls.id));
+    return identity;
+}
+
+void ROWOWMod::ClearFormEntryPending(Player* player, char const* why) const
+{
+    // MW-DEV chunk R3 (R3-DESIGN-CHECK S5): memory only (CustomData.Get: never a load at logout)
+    ROWOWClassLinks* links = player != nullptr ? player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey) : nullptr;
+    if (links == nullptr || links->IsFormEntryPending == false)
+        return;
+    links->IsFormEntryPending = false;
+    LOG_INFO("module.ROWOW", "{} ({}): the form's entry no longer waits for the Primary's identity ({})", player->GetName(), player->GetGUID().GetCounter(), why);
+}
+
+bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID, bool isMidgardEntry)
+{
+    // The identity in use becomes another (the active class's, or none: the empty identity, D531), by SwapIdentityInUse, on the world thread while the
+    // maps are idle (UpdateClassIdentity, from the player's session update).  MW-DEV chunk R3 (R3-PLAN P23): no save slot; 0 is accepted (the empty
+    // identity: nothing of it is made, the checks downstream read Exists).  Nothing is written to the slot tables
+    ROWOWIdentity* identity = GetIdentity(player);
+    if (IsEnabled == false)
         return false;
     if (identity->IdentityID == identityID)
         return true;
-    if (GetIdentitySlotBlockedText(player, *identity) != nullptr)
+    if ((isMidgardEntry == true ? GetMidgardEntryBlockedText(player, *identity) : GetIdentityChangeBlockedText(player, *identity)) != nullptr)
         return false;
     bool wasPageShown = identity->IsPageShown;
     ObjectGuid::LowType oldIdentityID = identity->IdentityID;
-    uint8 slot = identity->Slot;
-    for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-        if (identity->Slots[slotIndex].IdentityID == identityID)
-            slot = slotIndex + 1;
-    identity = SwapIdentityInUse(player, identityID, slot, [](CharacterDatabaseTransaction /*trans*/, ROWOWIdentity& /*oldIdentity*/) { });
-    LOG_INFO("module.ROWOW", "{} ({}): the identity in use is {} ({}, {}) in place of {}, for {}", player->GetName(), player->GetGUID().GetCounter(), identityID,
-        IsIdentitySlotInUse(*identity, slot - 1) == true ? Acore::StringFormat("save slot {}", uint32(slot)) : std::string("in no save slot"),
-        identity->Exists == true ? "made" : "not made yet", oldIdentityID, GetActiveROClassID(player) != 0 ? Acore::StringFormat("its Ragnarok class {} {}",
-        identity->ClassID, GetROClassName(identity->ClassID)) : std::string("the save slot picked (no Ragnarok class is active)"));
+    identity = SwapIdentityInUse(player, identityID);
+    LOG_INFO("module.ROWOW", "{} ({}): the identity in use is {} ({}) in place of {}, for {}", player->GetName(), player->GetGUID().GetCounter(), identityID,
+        identityID == 0 ? "the empty identity" : (identity->Exists == true ? "made" : "not made yet"), oldIdentityID, GetActiveROClassID(player) != 0 ?
+        Acore::StringFormat("its Ragnarok class {} {}", identity->ClassID, GetROClassName(identity->ClassID)) : std::string("no Ragnarok class is active"));
 
     // The page (no area name here: that lookup is the world thread's page commands')
     identity->IsPageShown = wasPageShown;
@@ -1621,18 +1836,20 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     // pending.  True when this class is done with (mailed, nothing to mail, or refused with a line: the next login or change of roles or alignment offers it again);
     // false to look again at a later update.  The rules (a wait costs no query: every test before the first query is in memory):
     // 1. Only a class still closed by the roles or the alignment and in no slot (a later change may have opened it again), with a linked identity.
-    // 2. Only while nothing the identity's things can be part of is under way (GetIdentitySlotBlockedText's: the RO world or form, combat, death, a trade,
-    //    a loot, a cast, a world travel, an NPC run holding it), and not while the Ragnarok page shows the form's bags.
-    // 3. The carried set is the identity's put away set only while the character's own set is on the character (carried_set 1, in memory and in the
-    //    identity's row).  With 2 the put away set is the CHARACTER's own: never mailed (it waits).  With 0 nothing was ever set apart (the identity's
-    //    things are mixed into the character's bags): only the worn set is mailed, and a line says so.
-    // 4. Memory and the database agree: nothing of the identity's things has a change not saved yet (else a save is asked for and a later update looks
-    //    again, at most twice); after a flush the rows are read back and must hold exactly what memory holds; no item of them has any other row (a bag,
-    //    a bank, an auction, a mail, another set) and every one is the character's.  Any disagreement: nothing is mailed.
+    // 2. Only while nothing the identity's things can be part of is under way (GetIdentityChangeBlockedText's: the RO world or form, combat, death, a trade,
+    //    a loot, a cast, a world travel, an NPC run holding it).
+    // 3. MW-DEV chunk W3b (research 19 X12, plan G11): the WORN set only.  The carried half is gone with the carried sets: a Ragnarok class's bags are its
+    //    class inventory, which the core mails itself (_MailClosedClassEquipment's candidates, before it hands the class here: W2a's W2.5, D589),
+    //    a cut identity's set waits in the pending table for its adoption, and an identity the cut has not marked keeps its old put away rows (record,
+    //    never read: the next start's cut moves them).
+    // 4. Memory and the database agree: nothing of the worn set has a change not saved yet (else a save is asked for and a later update looks again, at
+    //    most twice); after a flush the rows are read back and must hold exactly what memory holds; no item of them has any other row (a bag, a bank, an
+    //    auction, a mail, a class inventory, an unmarked identity's put away row, a pending row) and every one is the character's.  Any disagreement:
+    //    nothing is mailed.
     // 5. ONE transaction, waited for: the character's row locked, the mails (the core's dormant mail, Player::PrepareClassModuleMail), per item its
     //    mail_items row taken FROM its own row (INSERT ... SELECT) and that row deleted by its item guid.  Memory changes only once it committed: the
-    //    worn items leave the world equipment set, the put away items the identity's list, and the core hands them to the mails.  A failed commit
-    //    changes nothing: every item stays where it was, with an error line.
+    //    worn items leave the world equipment set, and the core hands them to the mails.  A failed commit changes nothing: every item stays where it was,
+    //    with an error line.
     // Not mailed (they stay the identity's): its cart, its storage (the account's Ragnarok bank), its zeny, its pets.  The identity, its link, its
     // record and every other row of it stay as they are
     ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
@@ -1662,12 +1879,12 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     bool const isInUse = identity.IdentityID == identityID;
 
     // 2. Waits that cost nothing: every test here is in memory, so a wait runs no query at any update
-    if (GetIdentitySlotBlockedText(player, identity) != nullptr || identity.IsViewingROSet == true || player->IsWorldEquipmentLoaded() == false ||
-        (isInUse == true && (identity.IsWorldEquipmentActivationPending == true || identity.CarriedSet == ROWOW_CARRIED_SET_RO)))
+    if (GetIdentityChangeBlockedText(player, identity) != nullptr || player->IsWorldEquipmentLoaded() == false ||
+        (isInUse == true && identity.IsWorldEquipmentActivationPending == true))
         return false;
 
-    // 3. Memory: the worn set (in use or put away, it is in memory from the login) and, for the identity in use, its carried set state and put away list.
-    //    Anything not saved yet asks for a save (at most twice) before any query is made
+    // 3. Memory: the worn set (in use or put away, it is in memory from the login).  Anything not saved yet asks for a save (at most twice) before any
+    //    query is made
     std::map<uint8, Item*> wornItems;
     for (uint8 slot = 0; slot < ROWOW_WORN_SLOT_COUNT; slot++)
         if (Item* item = player->GetWorldEquipmentSetItem(ROWOW_MAP_WORLD, identityID, slot))
@@ -1676,17 +1893,6 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     for (auto const& wornPair : wornItems)
         if (wornPair.second->GetState() != ITEM_UNCHANGED)
             isUnsaved = true;
-    if (isInUse == true)
-    {
-        // CarriedSet against SavedCarriedSet: the page's bags put away again (StopViewingROSet) is not saved until the next save with the inventory.
-        // (MW-DEV W3a: not for a cut identity, whose column is a record and whose memory holds NONE for both)
-        if (identity.AreStowedItemsChanged == true || (identity.IsCarriedSetCut == false && identity.CarriedSet != identity.SavedCarriedSet))
-            isUnsaved = true;
-        if (identity.CarriedSet == ROWOW_CARRIED_SET_WOW)
-            for (ROWOWStowedItem const& stowedItem : identity.StowedItems)
-                if (stowedItem.StowedItem == nullptr || stowedItem.StowedItem->GetState() != ITEM_UNCHANGED)
-                    isUnsaved = true;
-    }
     auto askSave = [&](char const* why) -> bool
     {
         if (links.ClosedMailSaveRequests >= 2)
@@ -1706,9 +1912,7 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
         return askSave("its things have changes not saved yet");
 
     // 4. A flush (everything queued for the character before this is written: a save, the commit of an identity select that put this identity away),
-    //    then the rows.  The carried set's state first: the put away set is the identity's own only while the character's own set is on the
-    //    character (carried_set 1, in memory and in the row).  With 2 the put away set is the CHARACTER's own: never mailed.  With 0 nothing was ever
-    //    set apart (the identity's things are mixed into the character's bags): only the worn set is mailed, and a line says so
+    //    then the rows
     {
         CharacterDatabaseTransaction flushTrans = CharacterDatabase.BeginTransaction();
         CharacterDatabasePreparedStatement* lockStmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
@@ -1716,37 +1920,6 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
         flushTrans->Append(lockStmt);
         CharacterDatabase.AsyncCommitTransaction(flushTrans).m_future.wait();
     }
-    // MW-DEV chunk W3a (research 19 section 3.5, review M2): the CLOSED identity's marker, from the database (identityID is often not the identity in
-    // use, whose memory cannot answer for it).  A cut identity's carried_set and put away rows are a record: neither is read, its carried set is not
-    // mailed (it waits in the pending table for its class's inventory, chunk W3b) and only its worn set is
-    bool const isCut = IsIdentityCarriedSetCut(identityID);
-    if (isInUse == true && isCut != identity.IsCarriedSetCut)
-    {
-        LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {}'s identity {} is in use and {} cut from the old carried sets in memory but {} in the database, so nothing of "
-            "it is mailed and nothing changed", player->GetName(), guid, classID, className, identityID, identity.IsCarriedSetCut == true ? "is" : "is not",
-            isCut == true ? "is" : "is not");
-        return true;
-    }
-    uint8 storedCarriedSet = ROWOW_CARRIED_SET_NONE;
-    bool hasIdentityRow = false;
-    if (QueryResult result = CharacterDatabase.Query("SELECT `carried_set` FROM `mod_rowow_identity` WHERE `guid` = {}", identityID))
-    {
-        storedCarriedSet = result->Fetch()[0].Get<uint8>();
-        hasIdentityRow = true;
-    }
-    if (isCut == false)
-    {
-        if (isInUse == true && storedCarriedSet != identity.SavedCarriedSet)
-            return askSave("its carried set state in memory and in its row differ");
-        if (storedCarriedSet == ROWOW_CARRIED_SET_RO)
-        {
-            LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {}'s identity {} is not in use but its row says the form's carried set is on the character (carried_set 2): its "
-                "put away set is the character's own, so nothing of it is mailed and nothing changed", player->GetName(), guid, classID, className, identityID);
-            return true;
-        }
-    }
-    bool const isCarriedMailed = isCut == false && hasIdentityRow == true && storedCarriedSet == ROWOW_CARRIED_SET_WOW;
-
     std::map<uint8, ObjectGuid::LowType> wornRows;
     if (QueryResult result = CharacterDatabase.Query("SELECT `slot`, `item` FROM `character_world_item` WHERE `guid` = {} AND `kind` = 0 AND `world` = {} AND `set_key` = {}", guid,
         uint32(ROWOW_MAP_WORLD), identityID))
@@ -1767,112 +1940,18 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     if (isEqual == false)
         return askSave("its worn set in memory and its rows differ");
 
-    // The carried set: the identity in use's list against its rows; a put away identity's rows, its items loaded for the mail (deleted again unless mailed)
-    struct CarriedEntry
-    {
-        Item* StowedItem = nullptr;
-        uint8 Bag = 0;
-        uint8 Slot = 0;
-    };
-    std::vector<CarriedEntry> carriedItems;
-    std::vector<Item*> loadedItems;
-    auto dropLoaded = [&loadedItems]()
-    {
-        for (Item* item : loadedItems)
-            delete item;
-        loadedItems.clear();
-    };
-    if (isCarriedMailed == true && isInUse == true)
-    {
-        std::map<ObjectGuid::LowType, std::pair<uint8, uint8>> stowedRows;
-        if (QueryResult result = CharacterDatabase.Query("SELECT `item_guid`, `bag`, `slot` FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", identityID))
-        {
-            do
-            {
-                Field* fields = result->Fetch();
-                stowedRows[fields[0].Get<uint32>()] = { fields[1].Get<uint8>(), fields[2].Get<uint8>() };
-            } while (result->NextRow());
-        }
-        isEqual = stowedRows.size() == identity.StowedItems.size();
-        for (ROWOWStowedItem const& stowedItem : identity.StowedItems)
-        {
-            auto rowIter = stowedRows.find(stowedItem.StowedItem->GetGUID().GetCounter());
-            if (rowIter == stowedRows.end() || rowIter->second.first != stowedItem.Bag || rowIter->second.second != stowedItem.Slot)
-                isEqual = false;
-            CarriedEntry entry;
-            entry.StowedItem = stowedItem.StowedItem;
-            entry.Bag = stowedItem.Bag;
-            entry.Slot = stowedItem.Slot;
-            carriedItems.push_back(entry);
-        }
-        if (isEqual == false)
-            return askSave("its put away set in memory and its rows differ");
-    }
-    else if (isCarriedMailed == true)
-    {
-        // As LoadIdentityStowedItems loads them (Item::LoadFromDB's columns), never one that is in memory anywhere already
-        if (QueryResult result = CharacterDatabase.Query("SELECT `instance`.`creatorGuid`, `instance`.`giftCreatorGuid`, `instance`.`count`, `instance`.`duration`, "
-            "`instance`.`charges`, `instance`.`flags`, `instance`.`enchantments`, `instance`.`randomPropertyId`, `instance`.`durability`, `instance`.`playedTime`, `instance`.`text`, "
-            "`stowed`.`bag`, `stowed`.`slot`, `stowed`.`item_guid`, `instance`.`itemEntry`, `instance`.`owner_guid` FROM `mod_rowow_identity_stowed_item` `stowed` LEFT JOIN "
-            "`item_instance` `instance` ON `instance`.`guid` = `stowed`.`item_guid` WHERE `stowed`.`guid` = {}", identityID))
-        {
-            do
-            {
-                Field* fields = result->Fetch();
-                ObjectGuid::LowType itemGUID = fields[13].Get<uint32>();
-                uint32 itemTemplateID = fields[14].Get<uint32>();
-                ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(itemTemplateID);
-                std::string problem;
-                if (itemTemplate == nullptr)
-                    problem = "has no item row or no item template";
-                else if (fields[15].Get<uint32>() != guid)
-                    problem = "is another character's";
-                else if (player->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGUID)) != nullptr || player->GetMItem(itemGUID) != nullptr)
-                    problem = "is in memory already";
-                Item* item = nullptr;
-                if (problem.empty() == true)
-                {
-                    item = NewItemOrBag(itemTemplate);
-                    if (item->LoadFromDB(itemGUID, player->GetGUID(), fields, itemTemplateID) == false)
-                    {
-                        delete item;
-                        item = nullptr;
-                        problem = "could not be loaded";
-                    }
-                }
-                if (problem.empty() == false)
-                {
-                    LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {}'s identity {}: its put away item {} (entry {}) {}, so nothing of it is mailed and nothing changed", player->GetName(),
-                        guid, classID, className, identityID, itemGUID, itemTemplateID, problem);
-                    dropLoaded();
-                    return true;
-                }
-                loadedItems.push_back(item);
-                CarriedEntry entry;
-                entry.StowedItem = item;
-                entry.Bag = fields[11].Get<uint8>();
-                entry.Slot = fields[12].Get<uint8>();
-                carriedItems.push_back(entry);
-            } while (result->NextRow());
-        }
-    }
-
-    // Every item's other rows: none may hold it (a bag, a bank, an auction, a mail, another set or put away list), and every one is the character's
+    // Every item's other rows: none may hold it (a bag, a bank, an auction, a mail, a class inventory, a put away list, a pending row), and every one is
+    // the character's
     std::string wornIDs;
-    std::string carriedIDs;
     for (auto const& wornPair : wornItems)
         wornIDs += Acore::StringFormat("{}{}", wornIDs.empty() == true ? "" : ",", wornPair.second->GetGUID().GetCounter());
-    for (CarriedEntry const& entry : carriedItems)
-        carriedIDs += Acore::StringFormat("{}{}", carriedIDs.empty() == true ? "" : ",", entry.StowedItem->GetGUID().GetCounter());
-    if (wornIDs.empty() == true && carriedIDs.empty() == true)
+    if (wornIDs.empty() == true)
     {
-        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed: its identity {} wears nothing{}, so nothing is mailed", player->GetName(), guid, classID, className,
-            identityID, isCarriedMailed == true ? " and has no put away set" : (isCut == true ? " and is cut from the old carried sets (its Ragnarok bags wait in the pending "
-            "table, not mailed)" : (hasIdentityRow == false ? " (the identity is not made yet)" :
-            " and its things were never set apart from the character's bags (carried_set 0): they stay where they are")));
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed: its identity {} wears nothing, so nothing is mailed by the module (its bags are its class "
+            "inventory's, or wait to be adopted)", player->GetName(), guid, classID, className, identityID);
         return true;
     }
-    std::string allIDs = wornIDs + (wornIDs.empty() == false && carriedIDs.empty() == false ? "," : "") + carriedIDs;
+    std::string const& allIDs = wornIDs;
     std::string otherRowsText;
     // MW-DEV chunk W3a: a cut identity's record rows are not put away rows (they may name a worn item without holding it), and a pending row holds its item
     char const* const stowedCountSql = AreCarriedSetCutTablesReady() == true ? "(SELECT COUNT(*) FROM `mod_rowow_identity_stowed_item` WHERE `item_guid` IN ({0}) AND `guid` NOT "
@@ -1887,16 +1966,15 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     {
         Field* fields = result->Fetch();
         uint64 const wornCount = wornItems.size();
-        uint64 const carriedCount = carriedItems.size();
         if (fields[0].Get<uint64>() != 0 || fields[1].Get<uint64>() != 0 || fields[2].Get<uint64>() != 0 || fields[3].Get<uint64>() != 0 || fields[4].Get<uint64>() != 0 ||
-            fields[8].Get<uint64>() != 0 || fields[9].Get<uint64>() != 0 || fields[10].Get<uint64>() != 0)
-            otherRowsText = Acore::StringFormat("{} bag, {} bank, {} auction, {} mail, {} guild bank, {} class inventory, {} engine inbox and {} pending rows hold some of them",
-                fields[0].Get<uint64>(), fields[1].Get<uint64>(), fields[2].Get<uint64>(), fields[3].Get<uint64>(), fields[4].Get<uint64>(), fields[8].Get<uint64>(),
-                fields[9].Get<uint64>(), fields[10].Get<uint64>());
-        else if (fields[5].Get<uint64>() != wornCount || fields[6].Get<uint64>() != carriedCount)
-            otherRowsText = Acore::StringFormat("{} world item rows for {} worn and {} put away rows for {} carried", fields[5].Get<uint64>(), wornCount, fields[6].Get<uint64>(), carriedCount);
-        else if (fields[7].Get<uint64>() != wornCount + carriedCount)
-            otherRowsText = Acore::StringFormat("{} of their {} item rows are the character's", fields[7].Get<uint64>(), wornCount + carriedCount);
+            fields[6].Get<uint64>() != 0 || fields[8].Get<uint64>() != 0 || fields[9].Get<uint64>() != 0 || fields[10].Get<uint64>() != 0)
+            otherRowsText = Acore::StringFormat("{} bag, {} bank, {} auction, {} mail, {} guild bank, {} put away, {} class inventory, {} engine inbox and {} pending rows "
+                "hold some of them", fields[0].Get<uint64>(), fields[1].Get<uint64>(), fields[2].Get<uint64>(), fields[3].Get<uint64>(), fields[4].Get<uint64>(),
+                fields[6].Get<uint64>(), fields[8].Get<uint64>(), fields[9].Get<uint64>(), fields[10].Get<uint64>());
+        else if (fields[5].Get<uint64>() != wornCount)
+            otherRowsText = Acore::StringFormat("{} world item rows for {} worn", fields[5].Get<uint64>(), wornCount);
+        else if (fields[7].Get<uint64>() != wornCount)
+            otherRowsText = Acore::StringFormat("{} of their {} item rows are the character's", fields[7].Get<uint64>(), wornCount);
     }
     else
         otherRowsText = "the check of their rows could not be read";
@@ -1904,12 +1982,10 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     {
         LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {}'s identity {}: {}, so nothing of it is mailed and nothing changed", player->GetName(), guid, classID, className,
             identityID, otherRowsText);
-        dropLoaded();
         return true;
     }
 
-    // The mail's order (the dormant mail's): the worn set by slot, then the backpack, then each bag place's contents followed by its bag; a place the
-    // put away set should not have goes last
+    // The mail's order (the dormant mail's): the worn set by slot
     std::vector<MWClassModuleMailItem> mailItems;
     for (auto const& wornPair : wornItems)
     {
@@ -1920,50 +1996,17 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
         mailItem.slot = wornPair.first;
         mailItems.push_back(mailItem);
     }
-    std::vector<bool> isOrdered(carriedItems.size(), false);
-    auto addCarried = [&](size_t index)
-    {
-        MWClassModuleMailItem mailItem;
-        mailItem.item = carriedItems[index].StowedItem;
-        mailItem.carried = true;
-        mailItem.bag = carriedItems[index].Bag;
-        mailItem.slot = carriedItems[index].Slot;
-        mailItems.push_back(mailItem);
-        isOrdered[index] = true;
-    };
-    for (size_t index = 0; index < carriedItems.size(); index++)
-        if (carriedItems[index].Bag == INVENTORY_SLOT_BAG_0 && carriedItems[index].Slot >= INVENTORY_SLOT_ITEM_START && carriedItems[index].Slot < INVENTORY_SLOT_ITEM_END)
-            addCarried(index);
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; bagSlot++)
-    {
-        for (size_t index = 0; index < carriedItems.size(); index++)
-            if (carriedItems[index].Bag == bagSlot)
-                addCarried(index);
-        for (size_t index = 0; index < carriedItems.size(); index++)
-            if (carriedItems[index].Bag == INVENTORY_SLOT_BAG_0 && carriedItems[index].Slot == bagSlot)
-                addCarried(index);
-    }
-    for (size_t index = 0; index < carriedItems.size(); index++)
-        if (isOrdered[index] == false)
-            addCarried(index);
-
     // 5. The core's own test for a worn item leaving its set (Player::RemoveWorldEquipmentSetItem: not looted, not in a trade), asked before the commit, so
     //    the worn items can always leave memory after it (step 2 excludes both already; this keeps the kick below unreachable by construction)
     for (auto const& wornPair : wornItems)
     {
         if (player->GetLootGUID() == wornPair.second->GetGUID() || wornPair.second->IsInTrade() == true)
-        {
-            dropLoaded();
             return false; // In memory: a later update
-        }
     }
     MWClassEquipmentMailPlan plan;
     std::string refusal;
     if (player->PrepareClassModuleMail(cls, mailItems, plan, &refusal) == false)
-    {
-        dropLoaded();
         return true;
-    }
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     CharacterDatabasePreparedStatement* lockStmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
     lockStmt->SetData(0, guid);
@@ -1973,31 +2016,21 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     {
         uint32 const mailID = Player::GetClassModuleMailId(plan, index);
         ObjectGuid::LowType const itemGUID = mailItems[index].item->GetGUID().GetCounter();
-        if (mailItems[index].carried == false)
-        {
-            trans->Append("INSERT INTO `mail_items` (`mail_id`, `item_guid`, `receiver`) SELECT {}, `item`, {} FROM `character_world_item` WHERE `guid` = {} AND `kind` = 0 AND `world` = {} "
-                "AND `set_key` = {} AND `item` = {}", mailID, guid, guid, uint32(ROWOW_MAP_WORLD), identityID, itemGUID);
-            trans->Append("DELETE FROM `character_world_item` WHERE `guid` = {} AND `kind` = 0 AND `world` = {} AND `set_key` = {} AND `item` = {}", guid, uint32(ROWOW_MAP_WORLD),
-                identityID, itemGUID);
-        }
-        else
-        {
-            trans->Append("INSERT INTO `mail_items` (`mail_id`, `item_guid`, `receiver`) SELECT {}, `item_guid`, {} FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {} AND "
-                "`item_guid` = {}", mailID, guid, identityID, itemGUID);
-            trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {} AND `item_guid` = {}", identityID, itemGUID);
-        }
+        trans->Append("INSERT INTO `mail_items` (`mail_id`, `item_guid`, `receiver`) SELECT {}, `item`, {} FROM `character_world_item` WHERE `guid` = {} AND `kind` = 0 AND `world` = {} "
+            "AND `set_key` = {} AND `item` = {}", mailID, guid, guid, uint32(ROWOW_MAP_WORLD), identityID, itemGUID);
+        trans->Append("DELETE FROM `character_world_item` WHERE `guid` = {} AND `kind` = 0 AND `world` = {} AND `set_key` = {} AND `item` = {}", guid, uint32(ROWOW_MAP_WORLD),
+            identityID, itemGUID);
     }
     if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
     {
         LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {}'s identity {}: the mail's transaction did not commit, so nothing of it is mailed and nothing changed: its {} worn "
-            "and {} carried items stay where they were (the next login or change of roles or alignment offers it again)", player->GetName(), guid, classID, className, identityID,
-            wornItems.size(), carriedItems.size());
-        dropLoaded();
+            "items stay where they were (the next login or change of roles or alignment offers it again)", player->GetName(), guid, classID, className, identityID,
+            wornItems.size());
         return true;
     }
 
     // Memory follows the committed rows: the worn items out of the world equipment set (their rows went with the mail, so the transaction the core's
-    // call appends its own deletes to is never committed), the put away items out of the identity's list; then the core hands them all to the mails
+    // call appends its own deletes to is never committed); then the core hands them all to the mails
     bool isDetached = true;
     for (auto const& wornPair : wornItems)
     {
@@ -2006,9 +2039,6 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
         if (removedItem != wornPair.second)
             isDetached = false;
     }
-    if (isInUse == true && isCarriedMailed == true)
-        identity.StowedItems.clear(); // Every one of them is in the mails now (the list and its rows were equal)
-    loadedItems.clear(); // The mails' from now
     if (isDetached == false)
     {
         // Cannot happen after the checks above (the core refuses an item that is looted or traded, both excluded by step 2).  The mails are in the
@@ -2026,12 +2056,316 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
         RefreshWorldIdentityLook(player);
     }
     player->FinishClassEquipmentMail(plan);
-    LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed: its identity {} ({}) had its {} worn and {} carried items mailed{}; the identity, its link and its record stay",
-        player->GetName(), guid, classID, className, identityID, isInUse == true ? "in use" : "put away", wornItems.size(), carriedItems.size(), isCarriedMailed == true ? "" :
-        (isCut == true ? " (it is cut from the old carried sets: its Ragnarok bags wait in the pending table, not mailed)" :
-        " (its things were never set apart from the character's bags, carried_set 0: none of them was mailed)"));
+    LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed: its identity {} ({}) had its {} worn items mailed (its bags are its class inventory's, mailed by "
+        "the core, or wait to be adopted); the identity, its link and its record stay", player->GetName(), guid, classID, className, identityID, isInUse == true ? "in use" :
+        "put away", wornItems.size());
     links.ClosedMailSaveRequests = 0;
     return true;
+}
+
+bool ROWOWMod::IsLinkedIdentityMade(Player* player, ROWOWIdentity const& identity, ObjectGuid::LowType identityID)
+{
+    // MW-DEV chunk W3b phase B (PHASEB-PLAN 5.3 step 0, 6): memory only.  The identity in use answers itself; another by its summary (R2: an entry exists
+    // only when its row does)
+    if (identityID == 0)
+        return false;
+    if (identityID == identity.IdentityID)
+        return identity.Exists;
+    ROWOWIdentitySummaries const* summaries = GetIdentitySummaries(player);
+    return summaries->IsLoaded == true && summaries->ByID.count(identityID) != 0;
+}
+
+void ROWOWMod::RunAdoptionPass(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links)
+{
+    // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588; PHASEB-PLAN 5.2; W2a notes 2, 12, 15).  The session update (the world thread, the maps idle,
+    // the player settled: UpdateClassIdentity's tests).  The free tests first (memory, and the queue's size): a class waits with no read when its back-off
+    // has not run out, it stopped this session, its identity is not made (its making is a trigger), it is seated but its inventory is not loaded (the
+    // next switch's end or login is a trigger), its inventory is loaded while the slots are borrowed (another world's form), or the characters
+    // database's queue is above the core's limit (asked before our own flush, so the flush never defeats the core's guard).  Then at most ONE attempt
+    // per world tick for the whole server (AdoptionTick: set before the attempt's first read, and an attempt counts whatever it ends with)
+    if (links.AdoptionClassIDs.empty() == true)
+        return;
+    uint32 const nowMS = getMSTime();
+    std::vector<uint16> classIDs(links.AdoptionClassIDs.begin(), links.AdoptionClassIDs.end());
+    for (uint16 classID : classIDs)
+    {
+        auto linkIter = links.LinksByClassID.find(classID);
+        if (linkIter == links.LinksByClassID.end() || links.AdoptionStoppedClassIDs.count(classID) != 0)
+        {
+            links.AdoptionClassIDs.erase(classID); // Unlinked since, or stopped: nothing to do (a link or the next login asks again)
+            continue;
+        }
+        if (auto retryIter = links.AdoptionRetryAtMS.find(classID); retryIter != links.AdoptionRetryAtMS.end() && int32(retryIter->second - nowMS) > 0)
+            continue;
+        if (IsLinkedIdentityMade(player, identity, linkIter->second.IdentityID) == false)
+            continue;
+        MWClassId const cls(MW_WORLD_MIDGARD, classID);
+        uint8 const inventory = player->GetCarriedInventoryOfClass(cls);
+        if (inventory == MW_CARRIED_INVENTORY_COUNT && IsROClassInSlot(player, classID) == true)
+            continue;
+        if (inventory != MW_CARRIED_INVENTORY_COUNT && player->AreCarriedSlotsBorrowed() == true)
+            continue;
+        if (CharacterDatabase.QueueSize() > ROWOW_ADOPT_QUEUE_LIMIT)
+            return;
+        if (AdoptionTick == WorldTick)
+            return; // This tick's attempt is spent (this player or another): the next tick
+        AdoptionTick = WorldTick;
+        ROWOWAdoptionResult const result = RunAdoption(player, identity, links, classID);
+        if (result == ROWOW_ADOPTION_DONE)
+        {
+            links.AdoptionClassIDs.erase(classID);
+            links.AdoptionRetryAtMS.erase(classID);
+            links.AdoptionBackOffMS.erase(classID);
+        }
+        else if (result == ROWOW_ADOPTION_STOPPED)
+        {
+            links.AdoptionClassIDs.erase(classID);
+            links.AdoptionStoppedClassIDs.insert(classID);
+        }
+        else
+        {
+            // 5 s, doubling to 60 s; a trigger for the class clears it (RequestAdoption)
+            uint32& backOffMS = links.AdoptionBackOffMS[classID];
+            backOffMS = backOffMS == 0 ? ROWOW_ADOPT_BACK_OFF_FIRST_MS : std::min<uint32>(backOffMS * 2, ROWOW_ADOPT_BACK_OFF_MAX_MS);
+            links.AdoptionRetryAtMS[classID] = getMSTime() + backOffMS;
+            LOG_INFO("module.ROWOW", "{} ({}): the adoption of Ragnarok class {} {} waits {} s (tick {})", player->GetName(), player->GetGUID().GetCounter(), classID,
+                GetROClassName(classID), backOffMS / 1000, WorldTick);
+        }
+        return;
+    }
+}
+
+ROWOWMod::ROWOWAdoptionResult ROWOWMod::RunAdoption(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links, uint16 classID)
+{
+    // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588; W3b-PLAN 4.2; PHASEB-PLAN 5.3; W2a's handoff section 10).  One attempt for one class: the
+    // three core steps (Prepare, Append, Finish) in ONE call stack with no update, packet or item change between them; Prepare's objects are the plan's
+    // (a local: dropping it deletes them; the module never loads or deletes one).  Branches on plan.refusal, never on its text.  Every transaction of ours
+    // locks the character's row first (AppendCarriedRowLock) and is waited for.  Idempotent: the marker is set WHERE adopted_at = 0 and the pending rows
+    // go by item, so a second run finds nothing.  Crash safe: before the commit every item is in the pending table only; after it, in the class
+    // inventory's rows or a mail
+    uint32 const startMS = getMSTime();
+    ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
+    ObjectGuid::LowType const identityID = links.LinksByClassID[classID].IdentityID;
+    MWClassId const cls(MW_WORLD_MIDGARD, classID);
+    std::string const className = GetROClassName(classID);
+    uint32 const tick = WorldTick;
+
+    // 1. Everything queued for the character written (one waited row lock), then 2. the marker and the pending rows with the validity test
+    FlushCharacterWrites(guid);
+    ROWOWAdoptableSet set;
+    if (ReadAdoptableSet(guid, identityID, set) == false)
+    {
+        LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {}: identity {}'s set can't be adopted: the carried-set cut's tables are missing", player->GetName(), guid,
+            classID, className, identityID);
+        return ROWOW_ADOPTION_STOPPED;
+    }
+    // 3. No marker (S1): wait (its making writes it with its first save).  Adopted already: the refill's gate
+    if (set.HasMarker == false)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {}: identity {} has no carried-set marker yet: its adoption waits (tick {})", player->GetName(), guid, classID,
+            className, identityID, tick);
+        return ROWOW_ADOPTION_WAIT;
+    }
+    if (set.AdoptedAt != 0)
+    {
+        if (set.ClassID != classID)
+            LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {}: identity {}'s set was adopted by class {} at {}: taken as adopted", player->GetName(), guid, classID,
+                className, identityID, set.ClassID, set.AdoptedAt);
+        links.AdoptedClassIDs.insert(classID);
+        links.IsRefillPending = true;
+        return ROWOW_ADOPTION_DONE;
+    }
+
+    // 4. The list, in the order the core's "first wins" (D2) wants: the bags at their bag places, then the backpack, then what is in the bags, then
+    //    the rest (no home).  The home shape is filtered here, since the core ERRORs on a bad one and one ERROR stops the class: a bag place's item
+    //    that is no INVTYPE_BAG, a bag's content whose bag is not listed as a bag or whose slot is past the bag's size, a place out of the ranges: no
+    //    home (0, 0), listed all the same
+    std::vector<MWClassInventoryAdoptItem> bagItems;
+    std::vector<MWClassInventoryAdoptItem> backpackItems;
+    std::vector<MWClassInventoryAdoptItem> contentItems;
+    std::vector<MWClassInventoryAdoptItem> otherItems;
+    std::map<uint8, std::pair<ObjectGuid::LowType, uint32>> bagByPlace; // Bag place 19-22: its bag's item guid and ContainerSlots
+    uint32 leftOutCount = 0;
+    uint32 noHomeCount = 0;
+    for (ROWOWAdoptableRow const& row : set.Rows)
+    {
+        if (row.Problem.empty() == false)
+        {
+            LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {}: identity {}'s pending item {} (entry {}) at {}/{} {}: left out (it stays in the pending table; .ro "
+                "carried list)", player->GetName(), guid, classID, className, identityID, row.Item, row.Entry, uint32(row.Bag), uint32(row.Slot), row.Problem);
+            leftOutCount++;
+            continue;
+        }
+        if (row.IsInEverQuestProfile == true)
+            LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {}: identity {}'s pending item {} (entry {}) is also named by a pre-rewrite EverQuest profile row (not a "
+                "place): adopted all the same", player->GetName(), guid, classID, className, identityID, row.Item, row.Entry);
+        if (row.Bag == 255 && row.Slot >= INVENTORY_SLOT_BAG_START && row.Slot < INVENTORY_SLOT_BAG_END)
+        {
+            ItemTemplate const* proto = sObjectMgr->GetItemTemplate(row.Entry);
+            MWClassInventoryAdoptItem item;
+            item.itemGuid = row.Item;
+            if (proto != nullptr && proto->InventoryType == INVTYPE_BAG)
+            {
+                item.slot = row.Slot;
+                bagByPlace.emplace(row.Slot, std::make_pair(row.Item, proto->ContainerSlots)); // First wins, as the core's rule (D2; fix batch N1)
+            }
+            else
+                noHomeCount++;
+            bagItems.push_back(item);
+            continue;
+        }
+        if (row.Bag == 255 && row.Slot >= INVENTORY_SLOT_ITEM_START && row.Slot < INVENTORY_SLOT_ITEM_END)
+        {
+            MWClassInventoryAdoptItem item;
+            item.itemGuid = row.Item;
+            item.slot = row.Slot;
+            backpackItems.push_back(item);
+            continue;
+        }
+        if (row.Bag >= INVENTORY_SLOT_BAG_START && row.Bag < INVENTORY_SLOT_BAG_END)
+        {
+            contentItems.push_back({ row.Item, ObjectGuid::LowType(row.Bag), row.Slot }); // The bag place for now: its bag's guid below
+            continue;
+        }
+        otherItems.push_back({ row.Item, 0, 0 });
+        noHomeCount++;
+    }
+    for (MWClassInventoryAdoptItem& item : contentItems)
+    {
+        auto bagIter = bagByPlace.find(uint8(item.bagGuid));
+        if (bagIter == bagByPlace.end() || item.slot >= bagIter->second.second)
+        {
+            item.bagGuid = 0;
+            item.slot = 0;
+            noHomeCount++;
+            continue;
+        }
+        item.bagGuid = bagIter->second.first;
+    }
+    std::vector<MWClassInventoryAdoptItem> items;
+    for (std::vector<MWClassInventoryAdoptItem> const* part : { &bagItems, &backpackItems, &contentItems, &otherItems })
+        items.insert(items.end(), part->begin(), part->end());
+    uint32 const now = uint32(GameTime::GetGameTime().count());
+    std::string const markerSql = Acore::StringFormat("UPDATE `mod_rowow_identity_carried_migration` SET `class_id` = {}, `adopted_at` = {} WHERE `identity` = {} AND "
+        "`adopted_at` = 0", classID, now, identityID);
+
+    // 5. Nothing valid to adopt (a new identity, a state 0 one with no set, or every row left out): the marker only.  No Prepare (an empty list is ERROR)
+    if (items.empty() == true)
+    {
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        player->AppendCarriedRowLock(trans);
+        trans->Append(markerSql);
+        if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
+        {
+            LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {}: identity {}'s marker-only adoption did not commit: nothing changed (tried again)", player->GetName(),
+                guid, classID, className, identityID);
+            return ROWOW_ADOPTION_WAIT;
+        }
+        links.AdoptedClassIDs.insert(classID);
+        links.IsRefillPending = true;
+        LOG_INFO("module.ROWOW", "Adoption: {} ({}) identity {} class {} {}: mode marker-only, items 0, left out {}, {} ms (tick {})", player->GetName(), guid,
+            identityID, classID, className, leftOutCount, getMSTimeDiff(startMS, getMSTime()), tick);
+        return ROWOW_ADOPTION_DONE;
+    }
+
+    // 6. Prepare.  UNSAVED: the character is saved and Prepare asked again in this same call stack (its flush waits for that save), at most twice
+    MWClassInventoryAdoptPlan plan;
+    std::string refusal;
+    bool isPrepared = player->PrepareAdoptClassInventoryItems(cls, items, plan, &refusal);
+    for (uint8 saveCount = 0; isPrepared == false && plan.refusal == MW_ADOPT_UNSAVED && saveCount < 2; saveCount++)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {}: the adoption found rows not saved yet ({}): the character is saved and it is asked again", player->GetName(),
+            guid, classID, className, refusal);
+        player->SaveToDB(false, false);
+        plan = MWClassInventoryAdoptPlan();
+        refusal.clear();
+        isPrepared = player->PrepareAdoptClassInventoryItems(cls, items, plan, &refusal);
+    }
+    if (isPrepared == false)
+    {
+        char const* const kindText = plan.refusal == MW_ADOPT_WAIT ? "WAIT" : (plan.refusal == MW_ADOPT_UNSAVED ? "UNSAVED" : "ERROR");
+        LOG_INFO("module.ROWOW", "Adoption: {} ({}) identity {} class {} {}: not adopted ({}: {}), items {}, left out {}, {} ms (tick {})", player->GetName(), guid,
+            identityID, classID, className, kindText, refusal, items.size(), leftOutCount, getMSTimeDiff(startMS, getMSTime()), tick);
+        if (plan.refusal == MW_ADOPT_ERROR)
+        {
+            LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {}: identity {}'s adoption was refused as an error ({}): nothing changed; not tried again this session",
+                player->GetName(), guid, classID, className, identityID, refusal);
+            return ROWOW_ADOPTION_STOPPED;
+        }
+        return ROWOW_ADOPTION_WAIT; // WAIT, or UNSAVED after two saves
+    }
+
+    // 7. One transaction: the row lock, the core's rows (and mails), the pending rows of the listed items, the marker.  Waited for
+    std::string listedIDs;
+    for (MWClassInventoryAdoptItem const& item : items)
+        listedIDs += Acore::StringFormat("{}{}", listedIDs.empty() == true ? "" : ",", item.itemGuid);
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    player->AppendCarriedRowLock(trans);
+    player->AppendAdoptClassInventoryItems(plan, trans);
+    trans->Append("DELETE FROM `mod_rowow_identity_carried_pending` WHERE `identity` = {} AND `item` IN ({})", identityID, listedIDs);
+    trans->Append(markerSql);
+    if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
+    {
+        // 9. The plan goes with this call (its objects are deleted); nothing in memory changed
+        LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {}: identity {}'s adoption of {} items did not commit: nothing changed (tried again)", player->GetName(), guid,
+            classID, className, identityID, items.size());
+        return ROWOW_ADOPTION_WAIT;
+    }
+
+    // 8. Committed: memory follows
+    MWClassInventoryAdoptMode const mode = plan.mode;
+    uint32 const preparedAtMS = plan.preparedAtMS;
+    uint32 homeCount = 0;
+    uint32 movedCount = 0;
+    uint32 mailedCount = 0;
+    for (MWClassInventoryAdoptPlaced const& placed : plan.placed)
+    {
+        if (placed.outcome == MW_ADOPT_HOME)
+            homeCount++;
+        else if (placed.outcome == MW_ADOPT_MOVED)
+            movedCount++;
+        else
+            mailedCount++;
+    }
+    player->FinishAdoptClassInventoryItems(plan);
+    links.AdoptedClassIDs.insert(classID);
+    links.IsRefillPending = true;
+    // S13 (G24): the identity in use's legacy worn rows whose items just came into the selected inventory are put on
+    if (identity.IdentityID == identityID && identity.Exists == true && identity.IsWorldEquipmentActivationPending == false &&
+        identity.LegacyEquipmentRows.empty() == false && MigrateLegacyEquipmentRows(player, identity) == true)
+    {
+        RebuildWornEquipment(player, identity);
+        identity.IsEquipmentChanged = true;
+        if (identity.IsInForm == true)
+            RefreshROForm(player);
+        else
+            SendEquipmentToClient(player, identity, true);
+    }
+    // S8: a class closed by the roles or the alignment and in no slot (adopted by its rows): its inventory leaves now, as a closed class's does
+    if (mode == MW_ADOPT_MODE_ROWS && IsROClassInSlot(player, classID) == false && player->HasClassMatrixAttributes() == true)
+    {
+        uint32 const closedReasons = player->GetClassClosedReasons(cls);
+        if (closedReasons != 0 && (closedReasons & MW_CLASS_CLOSED_UNKNOWN) == 0 && (closedReasons & (MW_CLASS_CLOSED_ALIGNMENT | MW_CLASS_CLOSED_ROLE)) != 0)
+        {
+            uint32 key = 0;
+            std::string mailRefusal;
+            if (player->GetClassInventoryKey(cls, key) == false)
+                LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed and its set was just adopted, but its key can't be told (two records of the class): "
+                    "not mailed now (the core mails it at the next change)", player->GetName(), guid, classID, className);
+            else if (player->MailClassEquipment(cls, key, nullptr, nullptr, &mailRefusal) == false)
+                LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed and its set was just adopted, but the core did not mail it ({}): it mails it at the "
+                    "next change", player->GetName(), guid, classID, className, mailRefusal);
+            else
+                LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed: its just adopted inventory was mailed by the core", player->GetName(), guid, classID,
+                    className);
+        }
+    }
+    // S10: the timing line
+    LOG_INFO("module.ROWOW", "Adoption: {} ({}) identity {} class {} {}: mode {}, items {} (home {}, moved {}, mailed {}; no home asked {}), left out {}, {} ms (prepare at "
+        "+{} ms; tick {})", player->GetName(), guid, identityID, classID, className, mode == MW_ADOPT_MODE_LOADED ? "LOADED" : (mode == MW_ADOPT_MODE_ROWS ? "ROWS" : "NONE"), items.size(),
+        homeCount, movedCount, mailedCount, noHomeCount, leftOutCount, getMSTimeDiff(startMS, getMSTime()), preparedAtMS != 0 ? getMSTimeDiff(startMS, preparedAtMS) : 0,
+        tick);
+    return ROWOW_ADOPTION_DONE;
 }
 
 bool ROWOWMod::CanChangeJobOnClassLine(Player* player, ROWOWIdentity const& identity, uint16 jobID, bool fromAdoption) const
@@ -2224,9 +2558,10 @@ void ROWOWMod::ListIdentityPlacement(Player* player, std::vector<std::string>& l
     };
     // MW-DEV chunk R2 (R2-PLAN A12, R2-DESIGN-CHECK M1): the in-memory set (GetCharacterIdentitySet's parts: the save slots' IDs, the links, the identity in
     // use, the summaries) with the rows just read, in the order of before (slots, links, rows, in use), the summaries last.  The rows stay in: an identity
-    // a GM unlinked before it was ever made is named by its row only
-    for (ROWOWIdentitySlot const& identitySlot : identity->Slots)
-        addID(identitySlot.IdentityID);
+    // a GM unlinked before it was ever made is named by its row only.  MW-DEV chunk R3 (R3-PLAN P25): the save slots' IDs are the record's (read only)
+    ROWOWIdentitySummaries const* summaries = GetIdentitySummaries(player);
+    for (ObjectGuid::LowType recordedID : summaries->RecordedSlotIdentityIDs)
+        addID(recordedID);
     for (auto const& linkPair : links->LinksByClassID)
         addID(linkPair.second.IdentityID);
     for (auto const& rowPair : rows)
@@ -2251,7 +2586,7 @@ void ROWOWMod::ListIdentityPlacement(Player* player, std::vector<std::string>& l
         GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
         std::string slotText = "in no save";
         for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-            if (identity->Slots[slotIndex].IdentityID == identityID)
+            if (summaries->RecordedSlotIdentityIDs[slotIndex] == identityID)
                 slotText = Acore::StringFormat("save {}", slotIndex + 1);
         uint16 const linkClassID = GetIdentityClassID(player, identityID);
         auto rowIter = rows.find(identityID);
@@ -2267,11 +2602,11 @@ void ROWOWMod::ListIdentityPlacement(Player* player, std::vector<std::string>& l
 
 namespace
 {
-    // GM .ro placement link, unlink and swap: what every one of them refuses (research 15e 4.4: the same guards as a save slot change, and the class in
+    // GM .ro placement link, unlink and swap: what every one of them refuses (research 15e 4.4: the same guards as a change of the identity in use, and the class in
     // no slot).  Null when none
     char const* GetPlacementCommandBlockedText(Player* player, ROWOWIdentity const& identity, uint16 classID)
     {
-        if (char const* blockedText = ROWOW->GetIdentitySlotBlockedText(player, identity))
+        if (char const* blockedText = ROWOW->GetIdentityChangeBlockedText(player, identity))
             return blockedText;
         // R1's fix batch (R1-REVIEW S3): the core refuses a class record between the switch's two commits (SetClassProgress)
         if (player->IsClassSwitchPending() == true)
@@ -2282,12 +2617,77 @@ namespace
             return "That class is in one of the character's slots (Primary, Secondary or Bonus).";
         return nullptr;
     }
+
+    // MW-DEV chunk W3b phase B (W2.7a, G19, PHASEB-PLAN 7.2 and 7.3; S6 a/c, S7): the class side of a GM unlink or swap.  The class inventory is not
+    // loaded; its rows are read strictly by the core (W2.7a ReadUnloadedClassInventoryRows: one bad row, two rows on one place included (S7), refuses the
+    // class whole); the old identity's marker read again in this call stack (S6 c); refused while its own set still waits for adoption (S6 a: its
+    // pending rows and these rows would mix).  Rows with no marker have nowhere to wait: refused.  Each row is turned into a pending row of the old
+    // identity: (bag 0, slot s) -> (255, s); (bag B, slot s) -> (B's bag place 19-22, s); a row inside a bag that is not at a bag place refuses the whole
+    // (never a row skipped: the INSERT set is the delete set).  The GM path on the world thread (W2a note 13).  Null when it may go on
+    struct ROWOWClassRowsToPending
+    {
+        std::vector<MWClassInventoryRow> Rows;
+        std::vector<ObjectGuid::LowType> ItemGUIDs;
+        std::vector<std::array<uint32, 3>> PendingRows; // item, bag, slot
+        bool HasMarker = false;
+    };
+    std::string ReadClassRowsToPending(Player* player, MWClassId cls, ObjectGuid::LowType identityID, ROWOWClassRowsToPending& out)
+    {
+        if (player->GetCarriedInventoryOfClass(cls) != MW_CARRIED_INVENTORY_COUNT)
+            return "Its class inventory is loaded (the class left its slot only now): try again after the character's next login.";
+        std::string refusal;
+        if (player->ReadUnloadedClassInventoryRows(cls, out.Rows, &refusal) == false)
+            return Acore::StringFormat("The core refused its class inventory's rows ({}): nothing changed.", refusal);
+        ROWOWAdoptableSet set;
+        if (ROWOW->ReadAdoptableSet(player->GetGUID().GetCounter(), identityID, set) == false)
+            return "The carried-set cut's tables are missing: nothing changed.";
+        out.HasMarker = set.HasMarker;
+        if (set.HasMarker == true && set.AdoptedAt == 0 && set.Rows.empty() == false)
+            return Acore::StringFormat("Identity {}'s Ragnarok bags are not adopted yet ({} pending rows): wait for the adoption (a moment after a login or the class's "
+                "next switch), then try again.", identityID, set.Rows.size());
+        if (out.Rows.empty() == false && set.HasMarker == false)
+            return Acore::StringFormat("Identity {} has no carried-set marker, so its class's {} rows would have nowhere to wait: nothing changed.", identityID,
+                out.Rows.size());
+        std::map<ObjectGuid::LowType, uint8> bagPlaceByGUID;
+        for (MWClassInventoryRow const& row : out.Rows)
+            if (row.bagGuid == 0 && row.slot >= INVENTORY_SLOT_BAG_START && row.slot < INVENTORY_SLOT_BAG_END)
+                bagPlaceByGUID[row.itemGuid] = row.slot;
+        for (MWClassInventoryRow const& row : out.Rows)
+        {
+            uint32 bag = 255;
+            if (row.bagGuid != 0)
+            {
+                auto placeIter = bagPlaceByGUID.find(row.bagGuid);
+                if (placeIter == bagPlaceByGUID.end())
+                    return Acore::StringFormat("Item {} is inside bag {}, which is not at a bag place: nothing changed.", row.itemGuid, row.bagGuid);
+                bag = placeIter->second;
+            }
+            out.ItemGUIDs.push_back(row.itemGuid);
+            out.PendingRows.push_back({ uint32(row.itemGuid), bag, uint32(row.slot) });
+        }
+        return std::string();
+    }
+
+    // Into the GM path's transaction, after the row lock: the rows above into the old identity's pending rows (a plain INSERT: a key clash fails the
+    // commit), the class rows deleted by the core (W2.7a), and the marker back to "not adopted" (class_id 0, adopted_at 0)
+    void AppendClassRowsToPending(Player* player, MWClassId cls, ObjectGuid::LowType identityID, ROWOWClassRowsToPending const& rowsToPending,
+        CharacterDatabaseTransaction trans)
+    {
+        for (std::array<uint32, 3> const& pendingRow : rowsToPending.PendingRows)
+            trans->Append("INSERT INTO `mod_rowow_identity_carried_pending` (`identity`, `item`, `bag`, `slot`) VALUES ({}, {}, {}, {})", identityID, pendingRow[0],
+                pendingRow[1], pendingRow[2]);
+        if (rowsToPending.ItemGUIDs.empty() == false)
+            player->AppendDeleteUnloadedClassInventoryRows(cls, rowsToPending.ItemGUIDs, trans);
+        if (rowsToPending.HasMarker == true)
+            trans->Append("UPDATE `mod_rowow_identity_carried_migration` SET `class_id` = 0, `adopted_at` = 0 WHERE `identity` = {}", identityID);
+    }
 }
 
 bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType identityID, uint16 classID, uint32 accountID, std::string& reply)
 {
     // GM .ro placement link <identity> <class> (research 15e 4.4): a waiting identity of this character to a class with no link that it may hold
-    // (IsIdentityEligibleForClass).  The link (source 4), the record and the row (outcome 8, changed_by the GM's account) in one transaction, waited for
+    // (IsIdentityEligibleForClass).  The link (source 4), the record and the row (outcome 8, changed_by the GM's account) in one transaction, waited for.
+    // MW-DEV chunk W3b phase B (G17, G19): the committed link is an adoption trigger
     ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
     ROWOWIdentity* identity = GetIdentity(player);
     ROWOWClassLinks* links = GetClassLinks(player);
@@ -2375,6 +2775,7 @@ bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType ide
     link.IdentityID = identityID;
     link.LinkedAt = row.UpdatedAt;
     link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
+    links->RequestAdoption(classID); // MW-DEV chunk W3b phase B: an adoption trigger
     LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement link: identity {} ({} {}, base {} exp {}) is Ragnarok class {} {}'s (record level {}; outcome 8)",
         player->GetName(), guid, accountID, identityID, facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.BaseExp, classID, GetROClassName(classID),
         std::clamp<uint32>(facts.BaseLevel, 1, 255));
@@ -2387,7 +2788,10 @@ bool ROWOWMod::UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint3
 {
     // GM .ro placement unlink <class> (research 15e 4.4): the link row deleted (the new table only), the identity back to waiting (outcome 9: placed again at a
     // later login unless another identity is linked to the class first, R1-DESIGN-CHECK M4), the class's record left as it is (the identity's last values).
-    // Its row is kept (the identity -> character index).  A mail of the class's closed sets still queued is dropped (R1-DESIGN-CHECK S6)
+    // Its row is kept (the identity -> character index).  A mail of the class's closed sets still queued is dropped (R1-DESIGN-CHECK S6).
+    // MW-DEV chunk W3b phase B (G19, PHASEB-PLAN 7.2; W2.2, W2.7a): the class's bags go back to the identity: its class inventory's rows become the
+    // identity's pending rows, and its marker reads "not adopted", in the link's own transaction (the row lock first, waited for), so the next class it is
+    // linked to adopts them (ReadClassRowsToPending's refusals first: nothing changes)
     ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
     ROWOWIdentity* identity = GetIdentity(player);
     ROWOWClassLinks* links = GetClassLinks(player);
@@ -2430,9 +2834,20 @@ bool ROWOWMod::UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint3
     row.Reason = Acore::StringFormat("unlinked from {} by a GM", GetROClassName(classID));
     row.UpdatedAt = uint32(GameTime::GetGameTime().count());
     row.ChangedBy = accountID;
+    MWClassId const cls(MW_WORLD_MIDGARD, classID);
+    ROWOWClassRowsToPending rowsToPending;
+    if (std::string refusalText = ReadClassRowsToPending(player, cls, identityID, rowsToPending); refusalText.empty() == false)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement unlink of Ragnarok class {} {} (identity {}) refused: {}", player->GetName(), guid, accountID,
+            classID, GetROClassName(classID), identityID, refusalText);
+        reply = refusalText;
+        return false;
+    }
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    player->AppendCarriedRowLock(trans);
     trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {} AND `class_id` = {} AND `identity` = {}", guid, classID, identityID);
     AppendPlacementRow(trans, guid, row);
+    AppendClassRowsToPending(player, cls, identityID, rowsToPending, trans);
     if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
     {
         LOG_ERROR("module.ROWOW", "{} ({}): GM account {}'s .ro placement unlink of Ragnarok class {} {} (identity {}) did not commit: nothing changed", player->GetName(), guid,
@@ -2442,8 +2857,13 @@ bool ROWOWMod::UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint3
     }
     links->LinksByClassID.erase(classID);
     links->ClosedClassIDsToMail.erase(classID);
-    LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement unlink: Ragnarok class {} {} has no identity now; identity {} ({}) waits (outcome 9); the record is left as it is",
-        player->GetName(), guid, accountID, classID, GetROClassName(classID), identityID, GetROJobNameText(facts.JobID));
+    links->AdoptedClassIDs.erase(classID);
+    links->AdoptionClassIDs.erase(classID);
+    links->AdoptionRetryAtMS.erase(classID);
+    links->AdoptionBackOffMS.erase(classID);
+    LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement unlink: Ragnarok class {} {} has no identity now; identity {} ({}) waits (outcome 9); the record is left as it is; "
+        "its class inventory's {} rows are its pending rows now (marker {})", player->GetName(), guid, accountID, classID, GetROClassName(classID), identityID,
+        GetROJobNameText(facts.JobID), rowsToPending.PendingRows.size(), rowsToPending.HasMarker == true ? "not adopted" : "none");
     reply = Acore::StringFormat("{} is unlinked; identity {} ({}) waits (outcome 9). The next login places it again unless another identity is linked to a class it fits "
         "first: use .ro placement swap {} <identity> to choose who holds the class.", GetROClassName(classID), identityID, GetROJobNameText(facts.JobID), classID);
     return true;
@@ -2452,7 +2872,11 @@ bool ROWOWMod::UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint3
 bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectGuid::LowType identityID, uint32 accountID, std::string& reply)
 {
     // GM .ro placement swap <class> <identity> (research 15e 4.4): the class's identity unlinked (outcome 9) and the given waiting identity linked (outcome
-    // 8, source 4, the record from it) in ONE transaction, waited for; the guards of both
+    // 8, source 4, the record from it) in ONE transaction, waited for; the guards of both.
+    // MW-DEV chunk W3b phase B (G19, PHASEB-PLAN 7.3, Integrator I-4; W2.7a): the old identity's side exactly as unlink (its class rows become its pending
+    // rows, its marker "not adopted") in the same transaction, the row lock first.  The new identity needs a marker not adopted yet (S1, S6 b); its set is
+    // adopted after the commit by the normal adoption (a trigger: validity test and translation included), never written here (the core's Prepare in
+    // ROWS reads the class rows, which the old side still holds inside this transaction)
     ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
     ROWOWIdentity* identity = GetIdentity(player);
     ROWOWClassLinks* links = GetClassLinks(player);
@@ -2524,6 +2948,24 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     oldRow.Reason = Acore::StringFormat("unlinked from {} by a GM's swap", GetROClassName(classID));
     oldRow.UpdatedAt = now;
     oldRow.ChangedBy = accountID;
+    ROWOWAdoptableSet newSet;
+    bool const newSetRead = ReadAdoptableSet(guid, identityID, newSet);
+    if (newSetRead == false || newSet.HasMarker == false || newSet.AdoptedAt != 0)
+    {
+        // MW-DEV chunk W3b phase B fix batch (review N2): a false read means the cut's tables are missing
+        reply = newSetRead == false ? Acore::StringFormat("The carried-set cut's tables are missing: identity {}'s set can't be read, so nothing changed.", identityID) :
+            newSet.HasMarker == false ? Acore::StringFormat("Identity {} has no carried-set marker (it waits for the next start's cut): nothing changed.", identityID) :
+            Acore::StringFormat("Identity {}'s set reads as adopted by class {} already: nothing changed.", identityID, newSet.ClassID);
+        return false;
+    }
+    ROWOWClassRowsToPending rowsToPending;
+    if (std::string refusalText = ReadClassRowsToPending(player, cls, oldIdentityID, rowsToPending); refusalText.empty() == false)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement swap of Ragnarok class {} {} (identity {} for {}) refused: {}", player->GetName(), guid, accountID,
+            classID, GetROClassName(classID), identityID, oldIdentityID, refusalText);
+        reply = refusalText;
+        return false;
+    }
     ROWOWPlacementRow row;
     GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
     row.IdentityID = identityID;
@@ -2538,6 +2980,7 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     row.UpdatedAt = now;
     row.ChangedBy = accountID;
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    player->AppendCarriedRowLock(trans);
     trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {} AND `class_id` = {} AND `identity` = {}", guid, classID, oldIdentityID);
     trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})", guid, classID, identityID, now,
         uint32(ROWOW_CLASS_LINK_SOURCE_PLACEMENT));
@@ -2550,6 +2993,7 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     }
     AppendPlacementRow(trans, guid, oldRow);
     AppendPlacementRow(trans, guid, row);
+    AppendClassRowsToPending(player, cls, oldIdentityID, rowsToPending, trans);
     if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
     {
         player->UndoClassProgress(cls); // MW-DEV chunk 10.10b
@@ -2563,9 +3007,11 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     link.LinkedAt = now;
     link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
     links->ClosedClassIDsToMail.erase(classID);
-    LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement swap: Ragnarok class {} {} is identity {}'s ({} {}, base {} exp {}; outcome 8) in place of identity {} (outcome 9)",
-        player->GetName(), guid, accountID, classID, GetROClassName(classID), identityID, facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.BaseExp,
-        oldIdentityID);
+    links->AdoptedClassIDs.erase(classID);
+    links->RequestAdoption(classID); // The new identity's set is adopted by the session update (ROWS: the class is in no slot)
+    LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement swap: Ragnarok class {} {} is identity {}'s ({} {}, base {} exp {}; outcome 8) in place of identity {} (outcome 9; "
+        "its class inventory's {} rows are its pending rows now); the new identity's set is adopted next", player->GetName(), guid, accountID, classID,
+        GetROClassName(classID), identityID, facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.BaseExp, oldIdentityID, rowsToPending.PendingRows.size());
     reply = Acore::StringFormat("{}'s {} is now identity {} ({}, base {}; outcome 8); identity {} waits (outcome 9).", player->GetName(), GetROClassName(classID), identityID,
         GetROJobNameText(facts.JobID), facts.BaseLevel, oldIdentityID);
     return true;

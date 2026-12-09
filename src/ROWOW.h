@@ -370,6 +370,8 @@ struct ROWOWDataTable
 #define ROWOW_SPELL_ARROW_ATTACK                    200014  // The arrow flying to the target of a bow attack (a visual-only missile)
 #define ROWOW_SPELL_WORLD_RETURN                    200015  // The world travel spell as the RO world's spell book shows it, World Return
 #define ROWOW_WORLD_TRAVEL_REQUEST_TIME_IN_MS       15000   // How long the Ragnarok page's Enter button lets the world travel spell start and finish
+#define ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS           10000   // MW-DEV chunk R3 (R3-REVIEW S4): how often the session update tries a pending form entry again
+#define ROWOW_FORM_REFUSAL_LOG_TIME_IN_MS           60000   // MW-DEV chunk R3 (R3-REVIEW N2): EnterROForm's refusal for the empty or an unlinked identity, at most once per this
 #define ROWOW_IDENTITY_NEW_HP_SP                    0x7FFFFFFF // A new identity's HP and SP, past any maximum: full on its first arrival
 #define ROWOW_SPELL_ID_FIXED_END                    200099  // The fixed RO spells end here (generated ones follow)
 #define ROWOW_SPELL_ID_RO_START                     200000  // RO spells are 200000-248999
@@ -385,10 +387,15 @@ struct ROWOWDataTable
 // The general bags a new identity is given (Nathan 2026-11-02): four of the converter's 24 slot bag, close to RO's 100 inventory entries
 #define ROWOW_START_BAG_COUNT                       4
 
-// Which carried set (the backpack, bag slots and bags) a character with an identity has on it (mod_rowow_identity.carried_set; see UpdateCarriedSet)
+// Which carried set (the backpack, bag slots and bags) a character with an identity had on it (mod_rowow_identity.carried_set).  MW-DEV chunk W3b
+// (research 19 option B, D580): no carried set is swapped any more; the column is a record, written back as it was read (RecordedCarriedSet), and only
+// the carried-set cut (ROWOW_CarriedSetCut.cpp) and the login's refusal of an identity it could not cut read it
 #define ROWOW_CARRIED_SET_NONE                      0       // None set apart yet: an identity from before the sets were, its RO items mixed in
 #define ROWOW_CARRIED_SET_WOW                       1       // The character's own, the form's put away
 #define ROWOW_CARRIED_SET_RO                        2       // The RO form's, the character's own put away
+// mod_rowow_identity_carried_migration.outcome: 1 cut whole, 2 cut with rows left out, 3 state 0 with put away rows copied (the cut, W3a), and
+// MW-DEV chunk W3b (plan 5.2): 4 made after the cut (a new identity's marker, written with its first save; a reset's, W3b phase B)
+#define ROWOW_CARRIED_CUT_OUTCOME_MADE_AFTER_CUT    4
 
 // The items the skills make or use by ID (rAthena's ITEMID_*)
 #define ROWOW_ITEMID_HOLY_WATER                     523
@@ -2047,30 +2054,16 @@ struct ROWOWStartItem
     uint32 EquipPosition = 0; // ROWOW_EQUIP_POSITION_*, 0 for none
 };
 
-// An item of the carried set that's put away (mod_rowow_identity_stowed_item), out of the player's slots until the set comes back
-struct ROWOWStowedItem
-{
-    Item* StowedItem = nullptr; // The identity's to delete while it's put away (it isn't in the player's slots or in the world)
-    uint8 Bag = 255; // Where it goes back: INVENTORY_SLOT_BAG_0 (255) for the backpack and bag slots, or the bag slot of its bag
-    uint8 Slot = 0;
-};
-
 // A character's RO identity save slots (Nathan 2026-11-09): three RO characters per WoW character, one of them in use (mod_rowow_identity_slot,
 // and mod_rowow_identity_character for the one picked and the zeny they share).  Each identity's rows in the identity tables are keyed by its own ID
 // (rAthena's char_id): the character's GUID for the first slot, so the identities from before the slots are its first, and from
 // ROWOW_IDENTITY_ID_SLOT_START up for the others, past any character GUID.  The identities share only the zeny and the account's Ragnarok bank
+// MW-DEV chunk R3 (research 15e V.6, 2.2-2.4, D531): the save-slot picker is gone (no .ro slot, .ro slotname, ROWOWSLOTS, no slot in memory).  The slot
+// tables (mod_rowow_identity_slot, mod_rowow_identity_character.slot) are a read-only record: read at login into the summaries' record
+// (ROWOWIdentitySummaries::RecordedSlotIdentityIDs, RecordedPick), never written; only the character delete removes a deleted character's rows.
+// ROWOW_IDENTITY_SLOT_COUNT stays for the record (and the carried-set cut's reading of what an old binary had in use)
 #define ROWOW_IDENTITY_SLOT_COUNT                   3
 #define ROWOW_IDENTITY_ID_SLOT_START                0x80000000u
-#define ROWOW_IDENTITY_SLOT_NAME_MAX_LENGTH         24
-// MW-DEV chunk R2 (research 15e 5.1, 6.1): a save slot is only the page's picker now (R3 removes it): which identity each slot names, its name and
-// whether its row is written.  What an identity is (made, job, levels, Riding, the memo) is its summary's (ROWOWIdentitySummaries), for every identity
-// of the character, in a save slot or not
-struct ROWOWIdentitySlot
-{
-    ObjectGuid::LowType IdentityID = 0; // 0 for a slot never picked (no row yet)
-    std::string Name; // The slot's own name, never the character's ("Slot <n>" until renamed)
-    bool IsStored = false; // Its mod_rowow_identity_slot row is written
-};
 
 // The Midgard achievements (Nathan 2026-11-09): earned on the WoW character by what any of its identities reached (the converter's Ragnarok
 // AchievementData.csv has the rows, in Other Worlds > Ragnarok; they have no criteria, so only GrantMidgardAchievements gives them).  They have no
@@ -2117,11 +2110,25 @@ enum ROWOWWorldIdentityType : uint8
 #define ROWOW_WORLD_IDENTITY_LOCK_NO_RO_CHARACTER   'C'     // No made Ragnarok Online character (MW-DEV R2: any identity, in a save slot or not)
 #define ROWOW_WORLD_IDENTITY_LOCK_NO_EVERQUEST      'E'     // The character has no EverQuest look
 #define ROWOW_WORLD_IDENTITY_LOCK_BATTLEGROUND      'B'     // In a battleground or arena: the Warcraft identity is shown there, and can't be changed
-#define ROWOW_WORLD_IDENTITY_LOCK_COMBAT            'F'     // In combat: no identity can be changed
+#define ROWOW_WORLD_IDENTITY_LOCK_COMBAT            'F'     // In combat (since 18.32 an RO fight too: IsInWorldIdentityCombat): no identity can be changed
 #define ROWOW_WORLD_IDENTITY_LOCK_NO_COH_HERO       'H'     // The character has made no City of Heroes hero yet
-#define ROWOW_WORLD_IDENTITY_LOCK_PRIMAL_EARTH      'O'     // In Primal Earth only the City of Heroes identity is shown (the CoH form's own look)
-#define ROWOW_WORLD_IDENTITY_LOCK_COH_IN_MIDGARD    'M'     // The City of Heroes identity isn't shown in Midgard
+// MW-DEV chunk 18.32 (D747): any identity may show in any world.  'O' is kept only for the Warcraft identity in Primal Earth, while mod-cityofheroes
+// has no form body call (COH_IDENTITY_FORM_BODY_API: HasCityOfHeroesFormBodyCall); it is retired once that call is there, and never reused
+#define ROWOW_WORLD_IDENTITY_LOCK_PRIMAL_EARTH      'O'     // Warcraft in Primal Earth, only while mod-cityofheroes has no form body call
+// 'M' (the City of Heroes identity in Midgard) is retired since 18.32 (D747) and never reused: an older client still holds its text
 #define ROWOW_WORLD_IDENTITY_CHECK_TIME_IN_MS       1000    // How often a character's look is checked against its identity (UpdateWorldIdentity)
+// MW-DEV chunk 18.32 (research 18 R4.6, D748): the identity override's mode, one per character (mod_rowow_world_identity_mode; no row is Always).  Only
+// out of combat: in combat the world's own identity is shown in place of the pick, which is kept (the pick itself never changes)
+enum ROWOWWorldIdentityMode : uint8
+{
+    ROWOW_WORLD_IDENTITY_MODE_ALWAYS        = 0,    // The pick shows in combat too (no row)
+    ROWOW_WORLD_IDENTITY_MODE_OUT_OF_COMBAT = 1,    // The pick shows only out of combat (a row with mode 1)
+    ROWOW_WORLD_IDENTITY_MODE_COUNT         = 2
+};
+// MW-DEV chunk 18.32 (1832-PLAN Q1, 1832-DESIGN-CHECK S1): the one window of the override's combat, so it can be changed in one place.  An RO fight
+// doesn't put the character in Warcraft's combat, so an RO hit taken or dealt in the RO form counts as combat this long (lock F, every character);
+// and the look of combat (mode 1) is held this long after the last moment of combat, so a slow fighter's look doesn't flap between hits
+#define ROWOW_WORLD_IDENTITY_FIGHT_WINDOW_IN_MS     5000
 // The mount display of a character shown riding its Peco in place of its WoW mount (RefreshWorldIdentityMount): a display no client or server has, so
 // it stays mounted for both (the field isn't 0) with no mount model made
 #define ROWOW_MOUNT_DISPLAY_ID_NONE                 0x7FFFFFF0
@@ -2142,6 +2149,32 @@ struct ROWOWWorldIdentityState : public DataMap::Base
     bool HasByHandLook = false; // A look put on by hand was over the identity's at the last refresh: the identity's is made right as soon as it ends
     bool IsArrivalCheckPending = false; // The character arrived on a map wearing its look (RefreshWorldIdentityLook's isArriving): checked again in its first update there
     uint32 LookSpellIDBeingAdded = 0; // The look AddWorldIdentityAura is putting on right now: its aura isn't client hidden yet while the core applies it
+    uint8 Mode = ROWOW_WORLD_IDENTITY_MODE_ALWAYS; // MW-DEV chunk 18.32 (D748): ROWOW_WORLD_IDENTITY_MODE_*, the character's (read with the picks, at its first use)
+    // MW-DEV chunk 18.32: the combat flip (mode 1).  Times are GameTime ms, 0 for never (1832-DESIGN-CHECK S4)
+    uint64 LastROHitMS = 0; // The last RO hit taken or dealt in the RO form, by the character or its homunculus or mercenary (OnDamage; every character: lock F)
+    uint64 LastFightMS = 0; // Mode 1 only: the last update in Warcraft's combat or attacking a living victim in the RO form (the look's hold)
+    bool WasCombatLookShown = false; // Mode 1 only: the look of combat was due at the last update (UpdateWorldIdentity: a change makes the check due)
+    // 1832-DESIGN-CHECK S0: what RefreshWorldIdentityLook last showed, for readers on any thread of the map (GetShownWorldIdentity: no create, no query)
+    uint8 ShownWorld = ROWOW_WORLD_NONE;
+    uint8 ShownIdentity = ROWOW_WORLD_IDENTITY_WARCRAFT;
+    // The last "world identity:" DEBUG line's facts (mode 1 only; INFO before the 18.32 fix batch): a new line only when one of them changes (1832-DESIGN-CHECK N2, S9)
+    struct LoggedLookFacts
+    {
+        uint8 World = ROWOW_WORLD_NONE;
+        uint8 Shown = ROWOW_WORLD_IDENTITY_WARCRAFT;
+        uint8 Pick = ROWOW_WORLD_IDENTITY_WARCRAFT;
+        bool IsCombatLook = false;
+        uint32 DisplayID = 0;
+        uint32 NativeDisplayID = 0;
+        uint32 TransformSpellID = 0;
+        bool operator==(LoggedLookFacts const& other) const
+        {
+            return World == other.World && Shown == other.Shown && Pick == other.Pick && IsCombatLook == other.IsCombatLook && DisplayID == other.DisplayID
+                && NativeDisplayID == other.NativeDisplayID && TransformSpellID == other.TransformSpellID;
+        }
+    };
+    bool HasLoggedLook = false;
+    LoggedLookFacts LoggedLook;
 };
 
 // Optional content (ROWOW_Content.cpp): a player may leave Ragnarok Online's content off its client (the launcher's checklist).  The client tells
@@ -2170,15 +2203,14 @@ struct ROWOWContentState : public DataMap::Base
 // thread (its session's and map's updates) touches it
 struct ROWOWIdentity : public DataMap::Base
 {
-    ~ROWOWIdentity() override; // Deletes the put away carried set's items
-
     ObjectGuid::LowType CharacterGUID = 0; // The WoW character's GUID (fame's lists and forged items name the character)
-    ObjectGuid::LowType IdentityID = 0; // status.char_id: the key of the identity's rows, the slot's (see ROWOWIdentitySlot)
-    uint8 Slot = 1; // The save slot in use, 1 to ROWOW_IDENTITY_SLOT_COUNT
-    std::array<ROWOWIdentitySlot, ROWOW_IDENTITY_SLOT_COUNT> Slots;
+    // status.char_id: the key of the identity's rows.  MW-DEV chunk R3 (research 15e D531): 0 is the empty identity, in use while no Ragnarok class is
+    // active (the Primary's, else the Secondary's link is in use otherwise): nothing of it is made, it holds only what the identities share (the zeny,
+    // the head, the options, the job history, the account's variables), and no row is ever keyed by 0 (SaveIdentity, EnterROForm, CreateIdentity, the
+    // reset and every identity-keyed writer refuse it: K1)
+    ObjectGuid::LowType IdentityID = 0;
     // MW-DEV stage 10 chunk 10.3 (ROWOW_ClassHandler.cpp): the Ragnarok class (mw_class.class_id of world 1) this identity belongs to
-    // (mod_rowow_class_identity), 0 for an unaligned identity, which plays as before.  A linked identity may be in no save slot (a class taken new): then
-    // IdentityID is its own and Slot stays the slot last picked (IsIdentitySlotInUse tells which slot's identity is the one in use)
+    // (mod_rowow_class_identity), 0 for an unaligned identity, which plays as before
     uint16 ClassID = 0;
     bool IsZenyShared = false; // Zeny holds the slots' shared zeny (one of them has had an identity), which a new identity keeps rather than start with its own
     bool IsLoaded = false; // Set by GetIdentity BEFORE the slots and rows load (a re-entrant GetIdentity returns this object): not "its values are read"
@@ -2211,9 +2243,9 @@ struct ROWOWIdentity : public DataMap::Base
     bool IsSavePlaceSent = false;
     uint8 HairStyle = 1;
     uint8 HairColor = 0;
-    // The character's look, shared by its save slots (Nathan 2026-11-09; mod_rowow_identity_character and mod_rowow_identity_job_history, kept through
-    // a slot change and an identity reset).  One head: HairStyle and HairColor above are the character's once one of its slots has an identity
-    // (IsHairShared; before that they're what a new identity starts with), and the job sprite shown is the job of the slot in use, or one picked from
+    // The character's look, shared by its identities (Nathan 2026-11-09; mod_rowow_identity_character and mod_rowow_identity_job_history, kept through
+    // a change of the identity in use and an identity reset).  One head: HairStyle and HairColor above are the character's once one of its identities is made
+    // (IsHairShared; before that they're what a new identity starts with), and the job sprite shown is the job of the identity in use, or one picked from
     // the jobs the character's identities are or have been (see GetIdentityLookJob)
     bool IsHairShared = false;
     std::set<uint16> JobHistoryJobIDs; // Every job reached in any slot, with the jobs leading to it (RecordJobHistory)
@@ -2325,19 +2357,16 @@ struct ROWOWIdentity : public DataMap::Base
 
     bool WasInFormAtLoad = false; // Saved in the form: logged out in the RO world, or the server stopped with the character in it
 
-    uint8 CarriedSet = ROWOW_CARRIED_SET_NONE; // The carried set on the character (ROWOW_CARRIED_SET_*); the other is StowedItems
-    uint8 SavedCarriedSet = ROWOW_CARRIED_SET_NONE; // ... as last saved, which is with the inventory's rows (a save of the money alone keeps it)
-    std::vector<ROWOWStowedItem> StowedItems; // The other carried set, put away
-    bool AreStowedItemsChanged = false; // The sets changed since the last save with the inventory: the next update saves (see OnPlayerUpdate)
     // MW-DEV chunk W3a (research 19 section 3.4; ROWOW_CarriedSetCut.cpp): the identity has a row in mod_rowow_identity_carried_migration, so its
-    // carried_set column and put away rows are a record, never read again: CarriedSet and SavedCarriedSet are NONE in memory, StowedItems stays empty,
-    // and RecordedCarriedSet (the column as found) is what its saves write back.  IsCharacterCarriedSetCut: the character has any identity cut, so no
-    // identity of it swaps a carried set (UpdateCarriedSet): a cut identity's record rows still name items by guid, the put away table's key
+    // carried_set column and put away rows are a record, never read again; its Ragnarok set waits in mod_rowow_identity_carried_pending for its class
+    // inventory.  MW-DEV chunk W3b (research 19 option B): no identity swaps a carried set any more, marked or not.  RecordedCarriedSet is the column as
+    // the load read it, for EVERY identity (W3b review M4: a save writes it back unchanged, so an identity the cut skipped keeps its state for the next
+    // start's cut); a new identity's is NONE, and a reset's new identity keeps the old one's
     bool IsCarriedSetCut = false;
-    bool IsCharacterCarriedSetCut = false;
     uint8 RecordedCarriedSet = ROWOW_CARRIED_SET_NONE;
-    bool IsCarriedFreezeMessagePending = false; // MW-DEV chunk W1: the form's set went into or out of the stock slots (or was found in them at the load)
-                                                // where the client couldn't be told: told at the player's next update (SendCarriedFreezeChange)
+    // MW-DEV chunk W3b (plan 5.2, review S1): a new identity (InitNewIdentity) is made after the cut: its marker (outcome 4) goes into the transaction of
+    // its saves (SaveIdentity: INSERT IGNORE, so a reused ID's marker stays as it is) for the rest of the session, beside its row's REPLACE
+    bool IsCarriedSetCutMarkerPending = false;
 
     ROWOWStatus BaseStatus; // base_status: from the job, stats, gear and skills (status_calc_pc_sub)
     ROWOWStatus Status; // battle_status: the base status with the statuses' changes (status_calc_bl_main); what the RO rules read
@@ -2363,20 +2392,39 @@ struct ROWOWIdentity : public DataMap::Base
     bool IsFormArrivalPending = false;
     bool IsFormDeparturePending = false;
     bool IsNewIdentityPending = false; // The first entry, whose start items are given once in the world
+    // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.1 and 15.2): made again after .ro identity reset (its marker kept, its row gone: IsCarriedSetCut
+    // with Exists false, read before InitNewIdentity marks every new identity cut).  Such an identity keeps its bags, items, worn set, cart and family,
+    // gets no start items and no start bags (MakeNewIdentity, GiveNewIdentityStartItems).  IsCartKeptByReset: the reset copied the cart into this
+    // object in the same session (the cart in memory IS the cart: nothing is read, its rows are not rewritten); after a relog it is false and the
+    // creation reads the kept cart rows (LoadIdentityCart)
+    bool IsRemadeByReset = false;
+    bool IsCartKeptByReset = false;
+    // MW-DEV chunk W3b phase B fix batch (review S2, B-2): made again after a reset, and not saved since (MakeNewIdentity).  Its first save deletes the
+    // old script variables, homunculus and mercenary rows in its own transaction (SaveIdentity): the reset's commit is not waited, and those three are
+    // written only when something is there, so a failed reset commit would bring them back
+    bool IsResetCleanupPending = false;
+    // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): the start store of a new identity (its Adventurer's Bags and the start items not worn), done by the
+    // session update once its class's set is adopted and its inventory loaded (RunStartStore); else mailed (no class, 30 s, a logout, the identity in use
+    // changing first).  StartStoreItems: (entry, amount) still owed; StartStoreWaitStartMS: when the 30 s wait for the inventory began (0: not yet)
+    bool IsStartStorePending = false;
+    uint32 StartStoreWaitStartMS = 0;
+    std::vector<std::pair<uint32, uint32>> StartStoreItems;
     // MW-DEV stage 10 chunk 10.11's fix batch (N4): the pet and the followers were put away for a far teleport (OnPlayerBeforeTeleport) on this map and
     // instance.  A teleport refused after that hook (its delayed re-entry refused by the core or another hook, a map's refusal) brings them back at the
     // next update on the same map (ROWOW_IdentityPlayerScript::OnPlayerUpdate); an arrival on a map forgets it (CompleteROFormChange)
     bool AreCompanionsAwayForTeleport = false;
     uint32 CompanionsAwayMapID = 0;
     uint32 CompanionsAwayInstanceID = 0;
-    // Out of the form, the character window's Ragnarok page has the form's carried set on the character while it's shown, so its equipment and bags
-    // can be changed there (StartViewingROSet; Nathan 2026-11-04).  Never saved: anything that isn't the page's ends it first (StopViewingROSet)
-    bool IsViewingROSet = false;
-    // The page is open on the client (.ro view 1 until .ro view 0), whether or not the set is on the character: a slot with no identity has no set to put on,
-    // and combat puts the set away with the page still open.  A save slot picked on an open page shows that slot's bags (SelectIdentitySlot)
+    // The character window's Ragnarok page is open on the client (.ro view 1 until .ro view 0).  MW-DEV chunk W3b: the page no longer puts any carried
+    // set on the character (the swap is gone: a Ragnarok class's bags are its class inventory, picked in the bag selector); an identity coming
+    // into use on an open page is shown (UseClassIdentity; MW-DEV chunk R3: the save-slot picker is gone)
     bool IsPageShown = false;
     std::string PageAreaName; // The page's MAP: the area the identity is in in the RO world, found when the page asks for its bags (world thread)
     uint64 WorldTravelRequestTick = 0; // When the Ragnarok page's Enter button asked for the world travel spell (.ro enter): a busy test (IsWorldTravelRequested)
+    // MW-DEV chunk R3 (R3-REVIEW N2): when EnterROForm last logged its refusal for the empty or an unlinked identity (0: never).  Once per
+    // ROWOW_FORM_REFUSAL_LOG_TIME_IN_MS: a character with no seatable class is refused at every CompleteROFormChange.  A swap makes the object again,
+    // so a new identity in use logs again at once
+    uint64 FormRefusalLogTick = 0;
     bool IsLeavingForReset = false; // .ro identity reset takes the form off, on an RO map too, where CompleteROFormChange would put it back on
     bool IsArrivalFloorCheckPending = false; // Arrived on an RO map: the next update checks it isn't left in the air (CheckArrivalFloor)
     bool IsTeleportEntryLookPending = false; // An RO teleport (CLR_TELEPORT) is under way: its entry effect plays once it has landed (UpdateTeleportEntryLook)
@@ -2396,7 +2444,7 @@ struct ROWOWIdentity : public DataMap::Base
 };
 
 // MW-DEV stage 10 chunk 10.3 (MWDevNotes research 15 section 3.2; ROWOW_ClassHandler.cpp): a WoW character's Ragnarok classes and the identity each one
-// plays (mod_rowow_class_identity), kept on the player apart from ROWOWIdentity, which a save slot change or an identity reset makes again.  Loaded at
+// plays (mod_rowow_class_identity), kept on the player apart from ROWOWIdentity, which a swap of the identity in use or a reset makes again.  Loaded at
 // the identity's first load (the login's arrival, the world thread) with a blocking read; then only the player's own thread reads and writes it (its map
 // thread, or the world thread for a login or a command); GM .mwclass info reads it on the world thread while the maps are idle
 #define ROWOW_CLASS_LINK_SOURCE_FILL        1   // The fill at a login: an identity whose job is on one class's line only
@@ -2438,19 +2486,89 @@ struct ROWOWClassLinks : public DataMap::Base
     std::map<uint16, ROWOWClassLink> LinksByClassID;
     bool IsCheckPending = false; // A linked identity was loaded: its class record is compared with it by the session update (CheckClassProgressAtLoad)
     bool IsIdentitySelectPending = false; // A class switch ended: the identity in use follows the active Ragnarok class at the next update that may
+    // MW-DEV chunk R3 (R3-PLAN C5 b; R3-DESIGN-CHECK S5): EnterROForm was refused on a Ragnarok map because the Primary's identity is not the one in use
+    // yet (the core's arrival repair, a swap the arrival could not do): the session update swaps it in there (UpdateClassIdentity, the Midgard entry) and
+    // enters the form.  Here, not on ROWOWIdentity, which the swap makes again.  Set with IsIdentitySelectPending; cleared when the form is entered, at
+    // an arrival off the Ragnarok maps (CompleteROFormChange) and at logout, one log line when set and one when cleared (ClearFormEntryPending).  MW-DEV
+    // chunk R3's fix batch (R3-REVIEW S4): the session update looks at it on its own too (UpdateClassIdentity's early return), so an entry the core
+    // refused after the swap (BeginGameForm: the set does not fit the place yet, a hold) is tried again, every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS and
+    // never while a spell is being cast (EnterROForm interrupts the casts).  FormEntryRetryTick: the last try (GetTick)
+    bool IsFormEntryPending = false;
+    uint64 FormEntryRetryTick = 0;
     bool IsReportPending = false; // A report the core refused for now (a class switch pending): sent again at the next update
-    // MW-DEV stage 10 chunk 10.5: the classes a change of roles or alignment closed (OnClassClosed), whose identity's worn and carried sets the session
+    // MW-DEV stage 10 chunk 10.5: the classes a change of roles or alignment closed (OnClassClosed), whose identity's worn set (W3b) the session
     // update mails (MailClosedClassIdentity) once the player is settled; and the saves asked for while the identity had something unsaved.  Memory
     // only: a logout drops them, and the next login (IsClosedCheckPending) or change of roles or alignment offers such a class again
     std::set<uint16> ClosedClassIDsToMail;
     uint8 ClosedMailSaveRequests = 0;
     bool IsClosedCheckPending = false; // The links were read (a login): the session update marks every linked class closed and in no slot again
+    // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588; PHASEB-PLAN sections 5 and 6; ROWOW_ClassHandler.cpp RunAdoptionPass): the adoption of a
+    // linked identity's pending set into its class's inventory, and the refill of empty bag places.  Memory only, per session: the triggers (the login,
+    // a link committed, a class switch's end, an identity made) only set these; the session update (the world thread, the maps idle) does the work, at
+    // most one adoption attempt per world tick for the whole server (ROWOWMod::AdoptionTick)
+    std::set<uint16> AdoptionClassIDs; // Classes to look at
+    std::map<uint16, uint32> AdoptionRetryAtMS; // A class waiting (WAIT, a failed commit): not before this getMSTime()
+    std::map<uint16, uint32> AdoptionBackOffMS; // ... and its back-off now (5 s, doubling to 60 s)
+    std::set<uint16> AdoptionStoppedClassIDs; // An ERROR this session (LOG_ERROR once): tried again at the next login
+    std::set<uint16> AdoptedClassIDs; // Classes whose identity's marker reads adopted_at != 0 (the refill's and the start store's gate)
+    bool IsRefillPending = false; // The empty bag places of the adopted classes' loaded inventories get Adventurer's Bags (a login, a switch's end, an adoption)
+    bool IsStartStorePending = false; // The identity in use has a start store waiting (ROWOWIdentity::IsStartStorePending's mirror, for the early return)
+    // A trigger: the class is looked at again at once (its back-off cleared)
+    void RequestAdoption(uint16 classID)
+    {
+        AdoptionClassIDs.insert(classID);
+        AdoptionRetryAtMS.erase(classID);
+        AdoptionBackOffMS.erase(classID);
+    }
+};
+// MW-DEV chunk W3b phase B (PHASEB-PLAN 5.3 step 2; ROWOW_CarriedSetCut.cpp ReadAdoptableSet): an identity's marker and its pending rows, each with why
+// it cannot be adopted (empty: valid)
+struct ROWOWAdoptableRow
+{
+    uint32 Item = 0;
+    uint8 Bag = 0; // 255: the backpack and the bag places (Slot 19-22 a bag place, 23-38 the backpack); 19-22: inside the bag at that place
+    uint8 Slot = 0;
+    uint32 Entry = 0;
+    std::string Problem; // No item_instance row, another owner, in another place, no item template: left out (stays in the pending table)
+    bool IsInEverQuestProfile = false; // Also named by a pre-rewrite EverQuest profile row (not a place: adopted all the same, logged)
+};
+struct ROWOWAdoptableSet
+{
+    bool HasMarker = false;
+    uint32 MarkerGUID = 0;
+    uint16 ClassID = 0;
+    uint32 AdoptedAt = 0;
+    std::vector<ROWOWAdoptableRow> Rows; // Read only when the marker is not adopted yet
+};
+// MW-DEV chunk W3b phase B (PHASEB-PLAN 5.2, Lane Core C-2): the module's own CharacterDatabase.QueueSize() limit for an adoption attempt, the core's
+// W2b MW_CARRIED_ADOPT_QUEUE_LIMIT (PlayerCarriedAdopt.cpp, 200): asked before our own flush, so the flush never defeats the core's guard
+#define ROWOW_ADOPT_QUEUE_LIMIT                     200
+#define ROWOW_ADOPT_BACK_OFF_FIRST_MS               5000
+#define ROWOW_ADOPT_BACK_OFF_MAX_MS                 60000
+// MW-DEV chunk W3b (plan 5.3, review S4; fix batch S0): the login refusal of a character whose identity the carried-set cut could not mark in state 2,
+// or with an unknown state.  Decided once per Player object, at the first identity load (GetIdentity: before anything of the module runs for it), from
+// the database (ROWOWMod::IsLoginRefused).  A refused character is kicked at its arrival (KickRefusedLogin) and nothing of the module runs for it:
+// no form, identity save, start item, placement, link, adoption or login event
+struct ROWOWLoginRefusal : public DataMap::Base
+{
+    bool IsChecked = false;
+    bool IsRefused = false;
+    bool IsKicked = false;
+    ObjectGuid::LowType IdentityID = 0; // The identity that refuses it, and its carried_set
+    uint8 CarriedSet = 0;
+};
+// MW-DEV chunk W3b (fix batch N2): the D586 refusal's notification, sent once a second at most (the core asks a bank or an equip test more than once
+// per move)
+struct ROWOWBagRefusalNotice : public DataMap::Base
+{
+    uint32 SentAtMS = 0;
+    bool IsSent = false;
 };
 
 // MW-DEV chunk R2 (research 15e 5.1, 6.1; R2-PLAN C2): what each made identity of the character is, for the readers that used the save slots' lines (the
 // Midgard achievements, Riding, the look's job history and fallback, the shared hair, the options and the lock letter, the page's slot list, and
-// PickAdoptedClassIdentity on the map thread).  Kept on the player apart from ROWOWIdentity (which a save slot change, a class's identity coming into
-// use and an identity reset make again), as ROWOWClassLinks is.  Shape (R2-DESIGN-CHECK S6; 15e 5.1 had a class id, an outcome and unmade entries):
+// PickAdoptedClassIdentity on the map thread).  Kept on the player apart from ROWOWIdentity (which a class's identity coming into use, the empty
+// identity's too since R3, and an identity reset make again), as ROWOWClassLinks is.  Shape (R2-DESIGN-CHECK S6; 15e 5.1 had a class id, an outcome and unmade entries):
 //   - made identities only: an entry exists iff the identity's mod_rowow_identity row exists, so the summaries are NOT an id set (an identity a GM
 //     unlinked that was never made has none: its placement row names it; GetCharacterIdentityIDs is the set);
 //   - no class id and no outcome: the links (ROWOWClassLinks) and the placement rows answer those, so a link, an unlink, a GM swap or an adoption never
@@ -2468,11 +2586,26 @@ struct ROWOWIdentitySummary
     ObjectGuid::LowType IdentityID = 0;
     ROWOWIdentityFacts Facts; // IsMade is always true: job, base level, base exp, job level, the memo (ADVJOB)
     bool HasRiding = false; // It has learned Riding (KN_RIDING, a job with Riding on its tree), as of its row (its last save)
+    // MW-DEV chunk R3 (R3-PLAN C6, R3-DESIGN-CHECK S10): its positions, as of its row (loaded with the summaries) or its put away (UpdateIdentitySummary),
+    // so the world travel spell's destination (the map thread's CheckCast) and the empty identity's way out (GetContentWayOut, the map thread) read no row
+    ROWOWPosition SavePoint;
+    ROWOWPosition LastPosition;
+    ROWOWPosition ReturnPosition;
 };
 struct ROWOWIdentitySummaries : public DataMap::Base
 {
     bool IsLoaded = false; // Set only by the load (LoadIdentitySummaries, inside GetIdentity)
     std::map<ObjectGuid::LowType, ROWOWIdentitySummary> ByID;
+    // MW-DEV chunk R3 (R3-PLAN C1): the old save-slot picker, frozen.  Read once at the identity's load (GetIdentity: LoadIdentityCharacter's slot column
+    // and LoadIdentitySlotRecord's slot rows), into this object, which survives SwapIdentityInUse and .ro identity reset; LoadIdentitySummaries clears
+    // only ByID, and nothing writes these after the load (no writer exists, and none may be added: the slot tables are a read-only record).  Slot 1's
+    // identity is the character's GUID; 0 for a slot never picked.  RecordedPick is normalised as the old picker did (R3-DESIGN-CHECK S7: a pick whose
+    // slot row is missing is slot 1): GetRecordedPickIdentityID is the identity the old rule had in use with no Ragnarok class active.  Readers: the
+    // placement's member set and stored reasons (byte-equal, R3-PLAN C2), GetFirstClassFor's step (1) (D533), the shared zeny and head of a character
+    // with no character row (R3-PLAN N12), the empty identity's way out (GetContentWayOut, S10), and the GM texts
+    std::array<ObjectGuid::LowType, ROWOW_IDENTITY_SLOT_COUNT> RecordedSlotIdentityIDs = { };
+    uint8 RecordedPick = 1;
+    ObjectGuid::LowType GetRecordedPickIdentityID() const { return RecordedSlotIdentityIDs[std::clamp<uint32>(RecordedPick, 1, ROWOW_IDENTITY_SLOT_COUNT) - 1]; }
 };
 
 // Marriage and adoption (ROWOW_Family.cpp, Nathan 2026-11-11): an RO identity's family, by the other identities' IDs (0 for none)
@@ -2754,16 +2887,19 @@ public:
     void UpdateLoginDeath(Player* player, uint32 diff); // An identity that logged out dead is dead again after its login (pc_authok's 0 HP)
     void CheckNoSaveArrival(Player* player); // After a login on a nosave map: to the save point
 
-    // The player's identity, loaded on first use (a row of defaults until the identity exists): the one in the save slot picked
+    // The player's identity, loaded on first use (a row of defaults until the identity exists): the active Ragnarok class's (MW-DEV chunk R3: else the empty one)
     ROWOWIdentity* GetIdentity(Player* player);
     void SaveIdentity(Player* player, CharacterDatabaseTransaction trans, bool isInventorySaved);
-    // One identity's (its ID: a slot's).  characterGUID: its character's, for the owner test of a cut identity's pending items (W3a); isCharacterDeleted:
-    // the character goes too, so a cut identity's record rows and its marker go with it
-    void DeleteIdentityRows(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCharacterDeleted, CharacterDatabaseTransaction trans);
+    // One identity's (its ID: a slot's), for a character delete: its progress, its set's purge, its record rows and marker, worn legacy rows, cart and
+    // family.  characterGUID: its character's, for the owner test of a cut identity's pending items (W3a)
+    void DeleteIdentityRows(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, CharacterDatabaseTransaction trans);
+    // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.2): the identity's progress rows only (.ro identity reset; the character delete calls it too).
+    // No item, bag, cart, worn set, pet, family or marker row
+    void DeleteIdentityProgressRows(ObjectGuid::LowType identityID, CharacterDatabaseTransaction trans);
     void DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans); // A deleted character's: every identity's (GetCharacterIdentityIDs with the cut markers), and the slots
 
     // MW-DEV chunk R2 (research 15e 6.4, D526; R2-PLAN C3): a character's Ragnarok identities.  GetCharacterIdentityIDs: the database's set, one blocking
-    // read: the character's GUID (slot 1's identity), its save slot rows (a read-only record until R3), its links and its placement rows; withCutMarkers
+    // read: the character's GUID (slot 1's identity), its save slot rows (a read-only record since R3), its links and its placement rows; withCutMarkers
     // adds the identities W3a's carried-set cut marked as the character's (a marker may name another character's identity: only the character delete
     // takes them).  GetCharacterIdentitySet: memory only, the save slots' IDs, the links, the summaries and the identity in use, in that order (no
     // placement row: a GM path adds the rows it read; an identity a GM unlinked and never made is in none of these)
@@ -2776,20 +2912,38 @@ public:
     // MW-DEV chunk R2's fix batch (R2-REVIEW S1, 15e 5.1): the option writers' and SaveSharedHair's upsert of mod_rowow_identity_character (never the slot):
     // updateClause on an existing row, a whole row (what the character shares now) when it has none
     void SaveIdentityCharacterColumns(ROWOWIdentity& identity, char const* updateClause);
+    // Everything queued for the character before this is written (a save, the commit of an identity put away), so its identities' rows read after it
+    // are current: ONE waited commit behind what was queued before it (MW-DEV chunk R3, R3-DESIGN-CHECK M2: a ROWOWMod member, was ROWOW_ClassHandler.cpp's
+    // own; SwapIdentityInUse flushes before every load of a made identity, S1).  It assumes CharacterDatabase.WorkerThreads = 1 (this env's and the dist
+    // default): one connection runs the queue in order.  MW-DEV chunk R3's fix batch (R3-REVIEW S3): CheckCharacterWorkerThreads reads the setting at
+    // startup; with another value it logs one error and this waits for the whole queue instead (WaitForQueuedCharacterWrites, a mitigation only).  The
+    // core already refuses to start with more than one (World.cpp, the account bank's gate), so that branch is a backstop.  The caller's thread blocks
+    void FlushCharacterWrites(ObjectGuid::LowType guid) const;
+    void CheckCharacterWorkerThreads(); // OnStartup: CharacterDatabase.WorkerThreads read once (IsCharacterWriteOrderUnsure)
+    bool IsCharacterWriteOrderUnsure = false; // CharacterDatabase.WorkerThreads is not 1: FlushCharacterWrites waits for the whole queue
+    // MW-DEV chunk R3's fix batch (R3-REVIEW S3): the carried-set cut's wait (ROWOW_CarriedSetCut.cpp, its review S5), shared: waited commits until the
+    // characters database's async queue is empty, at most 10.  False when it is still not empty then.  With one worker every queued write is done when it
+    // returns true; with more, a write another connection took off the queue may still be running (QueueSize counts what waits, not what runs)
+    static bool WaitForQueuedCharacterWrites();
+    // MW-DEV chunk R3's fix batch (R3-REVIEW S1 b): in the character's save (OnPlayerSaveCharacterValues, a logout's too), the trip's return point of an
+    // identity in use that is not the one the form waits for (the empty one, or a stale made one), written to the waited-for identity's row as well:
+    // the Primary's link, on a Ragnarok map out of the form with IsFormEntryPending.  So a logout before the session update's swap does not lose it.  An
+    // UPDATE of that row's return_* columns only (nothing when the link is not made yet; never keyed by 0); memory only
+    void AppendPendingTripReturnPosition(Player* player, CharacterDatabaseTransaction trans);
 
-    // The save slots (see ROWOWIdentitySlot).  Picked and renamed from the Ragnarok page's drop-down (.ro slot, .ro slotname), the slot list sent with
-    // the page under the ROWOWSLOTS prefix (see SendIdentitySlotsToClient).  MW-DEV chunk R2 split the slots' load in three (GetIdentity, in this order):
-    void LoadIdentityCharacter(Player* player, ROWOWIdentity& identity); // The character's row: the slot picked (the picker's, until R3), the zeny, head and options they share
-    void LoadIdentitySlotPicks(Player* player, ROWOWIdentity& identity); // The slot rows (the picker's IDs and names; R3 deletes it) and the identity picked
+    // The identity's load (GetIdentity, in this order).  MW-DEV chunk R3: the save-slot picker is gone; its tables are a read-only record (see
+    // ROWOWIdentitySummaries::RecordedSlotIdentityIDs), read here and never written
+    void LoadIdentityCharacter(Player* player, ROWOWIdentity& identity); // The character's row: the zeny, head and options its identities share; the old pick (record)
+    void LoadIdentitySlotRecord(Player* player); // The slot rows into the record (read only), the old pick normalised (a missing row: slot 1)
     void LoadIdentitySummaries(Player* player, ROWOWIdentity& identity); // Every made identity's summary (GetCharacterIdentityIDs), and the old zeny of the one picked
-    void LoadIdentityRows(Player* player, ROWOWIdentity& identity); // The identity of the slot picked (IdentityID), from its rows
+    void LoadIdentityRows(Player* player, ROWOWIdentity& identity); // The identity in use (IdentityID), from its rows
     void LoadLastIdentityID();
-    char const* GetIdentitySlotBlockedText(Player* player, ROWOWIdentity const& identity) const; // Why the slot can't change now, null when it can
-    bool SelectIdentitySlot(Player* player, uint8 slot); // The current identity saved and put away, the slot's loaded (or made, empty)
-    bool RenameIdentitySlot(Player* player, std::string const& name, std::string& errorOut); // The current slot's name
-    static bool MakeIdentitySlotName(std::string const& name, std::string& nameOut, std::string& errorOut); // Trimmed and checked
-    void SendIdentitySlotsToClient(Player* player);
-    std::string GetIdentitySlotDefaultName(uint8 slot) const { return fmt::format("Slot {}", slot); }
+    char const* GetIdentityChangeBlockedText(Player* player, ROWOWIdentity const& identity) const; // Why the identity in use can't change now, null when it can
+    // MW-DEV chunk R3: its tests after the place (combat, death, busy, then an NPC run), the NPC run's alone, and the Midgard entry's (R3-PLAN C5: on a
+    // Ragnarok map out of the form; from the empty identity only an NPC run refuses)
+    char const* GetIdentityBusyBlockedText(Player* player, ROWOWIdentity const& identity) const;
+    char const* GetIdentityNpcRunBlockedText(Player* player, ROWOWIdentity const& identity) const;
+    char const* GetMidgardEntryBlockedText(Player* player, ROWOWIdentity const& identity) const;
 
     // The Midgard achievements (see ROWOW_ACHIEVEMENT_MIDGARD_*).  The three Has functions tell whether the character has earned the achievement,
     // nothing else (false too while the achievement isn't in the server's Achievement.dbc).  No effect since 18.24c (D622); repurposed later
@@ -2804,34 +2958,59 @@ public:
     void CheckMidgardAchievements(Player* player) { GrantMidgardAchievements(player); }
     void UpdateMidgardAchievementCheck(Player* player); // Every update: a check held back by GM mode or the login's loading, made once it can earn them
 
-    // The carried sets (the backpack, the bag slots and the bags' items): the character's own and the form's.  The side the character is on has its set
-    // on it and the other is put away, each item kept as it is (its row and GUID) with its place to go back to (see UpdateCarriedSet)
-    void UpdateCarriedSet(Player* player, ROWOWIdentity& identity); // The set of the side the character is on now onto it, the other put away
-    void LoadIdentityStowedItems(Player* player, ROWOWIdentity& identity) const;
-    void SaveIdentityStowedItems(Player* player, ROWOWIdentity& identity, CharacterDatabaseTransaction trans) const; // Only with the inventory's rows
-    bool IsROSetCarried(Player* player) const; // The form's carried set is on the character: in the form, or out of it on the Ragnarok page
-    bool IsStartBagMoveRefused(Player* player, uint8 sourceBag, uint8 sourceSlot, uint8 destinationBag, uint8 destinationSlot) const; // The Adventurer's Bags stay in the bag slots
-    // MW-DEV chunk W1 (MWDevNotes research 19, D581, TODO T127): the core freezes the four carried inventories while a module's set is in the stock
-    // slots, which it asks the module; its stand-in test (any Midgard item in them) is gone.  The answer is CarriedSet == ROWOW_CARRIED_SET_RO, what is
-    // in the slots (in the form, on the Ragnarok page, and a character saved in the form before its arrival enters it).  Until chunk W3b retires the swap
-    void RegisterCarriedSlotsUser(); // At startup (OnAfterConfigLoad), before any session exists
-    void SendCarriedFreezeChange(Player* player, ROWOWIdentity& identity); // The core's 0x547 again if the set went in or out (IsCarriedFreezeMessagePending)
+    // MW-DEV chunk W3b (research 19 option B, D580; RB1, RB2, RB5-RB7, RK7): the carried sets are gone.  The character's bags are its four carried
+    // inventories (the core's stage 9): Shared and each class's, a Ragnarok class's too (UsesClassInventory, phase B).  Nothing is put away or swapped at a
+    // form's start or end (D665), at a change of the identity in use, or on the Ragnarok page; W1's registration with the core's freeze is gone too (T228 d)
+    // RE2's predicate (D587): Ragnarok gear can be worn and taken off (in the form or out of it) only by the identity in use, made and linked to a
+    // Ragnarok class that is in a class slot (Primary, Secondary or Bonus).  A plain read of memory (never GetIdentity, which loads): the player's thread
+    bool IsROGearWearable(Player const* player) const;
+    // RB3 re-expressed (D586): with a Midgard class inventory selected (in the stock slots), an Adventurer's Bag at a bag place only changes places
+    // with another bag place.  A legacy one in Shared's bag places (before the cut) may come off.  The stock item opcodes (CanPacketReceive)
+    bool IsStartBagMoveRefused(Player* player, uint8 sourceBag, uint8 sourceSlot, uint8 destinationBag, uint8 destinationSlot) const;
+    bool IsMidgardClassInventorySelected(Player const* player) const; // The selected carried inventory is a loaded Ragnarok (Midgard) class inventory
 
-    // MW-DEV chunk W3a (MWDevNotes research 19 sections 3.4 and 3.5, ROWOW_CarriedSetCut.cpp): the carried-set cut, dark.  At a start with
-    // ROWOW.CarriedSetCut on, each identity with no marker has its put away set moved into mod_rowow_identity_carried_pending (a character saved in the
-    // form gets its own set back into character_inventory) and a marker row (mod_rowow_identity_carried_migration), in one transaction.  The MARKER, never
-    // the switch, gates every reader and writer of the old column and rows, so a switch turned off again never brings them back
-    bool ConfigIsCarriedSetCutEnabled = false; // ROWOW.CarriedSetCut (default off): the cut runs at a start
+    // MW-DEV chunk W3a (MWDevNotes research 19 sections 3.4 and 3.5, ROWOW_CarriedSetCut.cpp): the carried-set cut.  At a start, each identity with no
+    // marker has its put away set moved into mod_rowow_identity_carried_pending (a character saved in the form gets its own set back into
+    // character_inventory) and a marker row (mod_rowow_identity_carried_migration), in one transaction.  The MARKER gates every reader and writer of the
+    // old column and rows.  MW-DEV chunk W3b (5.1): always on; the switch ROWOW.CarriedSetCut is retired (a conf still holding it is not read)
     // The gates' state, read on first use (review M1: the purge of deleted characters, Player::DeleteOldCharacters, runs inside SetInitialWorldSettings,
     // before OnStartup), whatever ROWOW.Enabled says (review S1), and read again by RunCarriedSetCut after it writes markers.  Any thread
     bool AreCarriedSetCutTablesReady() const; // The new tables exist: every query naming them asks this first (a missing table aborts the server)
-    bool HasCarriedSetCutMarkers() const; // Any marker row (markers are written only by RunCarriedSetCut): false, and every gate is a no-op with no query
-    void RunCarriedSetCut(); // OnStartup, after LoadLastIdentityID, before any session: the cut when on, then the gates' state read again
+    // Any marker row: false, and every gate is a no-op with no query.  Markers are written by RunCarriedSetCut and, since W3b, by a new identity's first
+    // save (SaveIdentity, plan 5.2), which tells the cached state at once (NoteCarriedSetCutMarkerWritten, W3b review M3)
+    bool HasCarriedSetCutMarkers() const;
+    void NoteCarriedSetCutMarkerWritten() const; // A marker was appended (a new identity's): the cached state says markers exist from now
+    void RunCarriedSetCut(); // OnStartup, after LoadLastIdentityID, before any session: the cut, then the gates' state read again
     bool IsIdentityCarriedSetCut(ObjectGuid::LowType identityID) const; // Its marker, read from the database (an identity not in use, offline paths)
-    bool IsCharacterCarriedSetCut(ObjectGuid::LowType guid) const; // Any marker of the character, from the database
-    void ReadCarriedSetCutMarkers(Player* player, ROWOWIdentity& identity) const; // IsCarriedSetCut, IsCharacterCarriedSetCut, RecordedCarriedSet (a load)
-    uint32 GetCarriedItemInCutRecord(Player* player) const; // An item in the carried slots named by a cut identity's record row (a swap would clash), or 0
+    void ReadCarriedSetCutMarkers(Player* player, ROWOWIdentity& identity) const; // IsCarriedSetCut and RecordedCarriedSet (a load)
+    // MW-DEV chunk W3b (plan 5.3, review S4): an identity of the character the cut has not marked whose carried_set is 2 (its own bags would be only in
+    // its put away rows, which nothing reads any more), or one with an unknown carried_set, from the database (one query): its ID (and carried_set), else
+    // 0.  The login refuses such a character (IsLoginRefused).  Any thread (a lazy identity load)
+    uint32 GetLoginRefusingCarriedIdentity(ObjectGuid::LowType guid, uint8& carriedSet) const;
+    // MW-DEV chunk W3b (fix batch S0): the refusal, decided at the first call for this Player object (GetIdentity's first load calls it before reading
+    // any identity row), then cached in ROWOWLoginRefusal.  False with the module off.  Every hook that does the module's work for a character asks it
+    bool IsLoginRefused(Player* player) const;
+    void KickRefusedLogin(Player* player) const; // Its text and the kick, once (the arrival hook, the first the client can be told in)
+    // MW-DEV chunk W3b (fix batch S1): why this start did not cut (a rollover window: another process of the realm still has players), empty when it
+    // ran.  Written by RunCarriedSetCut before any session; read by the refusal's log line
+    std::string CarriedSetCutSkipReason;
+    // MW-DEV chunk W3b (review M1): DeleteIdentityRows' purge of the identity's set (a character delete only: since W3b phase B, O-162, the reset
+    // purges nothing): a cut identity's pending rows, an unmarked one's put away rows (W3a's two branches), each item deleted only when it is the
+    // character's and in no other place, the rest logged and kept; then the rows.  Into the caller's transaction (the reads that log run now, the
+    // deletes test again at the commit).  Fix batch S3: an item only an EverQuest profile row names besides the set keeps its item (its row goes, ERROR)
+    void AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCut, CharacterDatabaseTransaction trans) const;
     bool HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText); // .ro carried list <character name or guid> (read only)
+    // MW-DEV chunk W3b phase B (PHASEB-PLAN 5.3 step 2): the identity's marker, and (not adopted yet) its pending rows with the validity test: an
+    // item_instance row, the character's, in no other place (GetPlaceCountSql but the pending and the EverQuest profile tables), an item template.  After
+    // the caller's flush; blocking reads.  False: no cut tables
+    bool ReadAdoptableSet(ObjectGuid::LowType guid, ObjectGuid::LowType identityID, ROWOWAdoptableSet& set) const;
+    // MW-DEV chunk W3b phase B (W2.7, PHASEB-PLAN 9): the module holds the item (a pending row, or an uncut identity's put away row); where says which.
+    // One blocking read, no module memory: any thread
+    bool IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const;
+    // MW-DEV chunk W3b phase B (S12): true when .pdump write or copy is refused (ROWOW_PlayerDumpCommandScript, ROWOW_CarriedSetCut.cpp): refusedGuid is
+    // the first of these characters whose Ragnarok set waits for adoption (pending rows, marker adopted_at 0), or 0 when the read failed (fix batch N3:
+    // fails closed).  One blocking read
+    bool GetPlayerDumpRefusingCharacter(std::vector<ObjectGuid::LowType> const& characterGuids, ObjectGuid::LowType& refusedGuid) const;
     bool HandleCarriedCheckCommand(ChatHandler* handler); // .ro carried check: research 19 3.4's counts and the cut's invariants (read only)
 private:
     void ReadCarriedSetCutStateLocked() const; // Under CarriedSetCutStateMutex
@@ -2843,9 +3022,11 @@ public:
 
     // The character window's Ragnarok page (the RO_Identity addon), out of the form: the identity's look, equipment and bags, making a new identity, and
     // the way into the RO world.  The page tells the client under the ROWOWPAGE prefix (see SendRagnarokPageToClient)
-    void StartViewingROSet(Player* player); // The page is shown: the form's carried set on the character
-    void StopViewingROSet(Player* player); // The page is closed, or something else needs the character's own set: it's back
-    void SendRagnarokPageToClient(Player* player, char const* blockedText = nullptr);
+    // The page is shown (.ro view 1): its values, equipment, cards and head (MW-DEV chunk R3: no save slot is picked any more).  MW-DEV chunk W3b: nothing is put on
+    // the character (the carried sets are gone), so the page is never refused for a set; it says "B" only for the empty identity (MW-DEV chunk R3:
+    // nothing is in use; R3-REBASE-CHECK N3), else "C"
+    void ShowRagnarokPage(Player* player);
+    void SendRagnarokPageToClient(Player* player);
     void UpdatePageAreaName(ROWOWIdentity& identity) const; // The page's MAP line (world thread only)
     // The page's character creation (.ro create): a new Novice, with its start items.  The hair is picked for the character's first identity only: with
     // one in another save slot the new one has their head, whatever is passed
@@ -2874,17 +3055,41 @@ public:
     bool HasCityOfHeroes() const; // mod-cityofheroes is built in and on: Primal Earth and the City of Heroes identity exist
     bool HasCityOfHeroesHero(Player* player) const; // The character has made its City of Heroes hero (the creator finished)
     void SetCityOfHeroesIdentityLook(Player* player, bool isWanted) const; // The hero's costume shown out of the CoH form (or taken off)
+    bool HasCityOfHeroesFormBodyCall() const; // MW-DEV chunk 18.32: mod-cityofheroes is on and exports COH_IDENTITY_FORM_BODY_API (the CoH half of 18.32, G1)
+    void SetCityOfHeroesFormBody(Player* player, bool isHeroShown) const; // ... the CoH form's body: the hero, or (false, Warcraft shown) the race body.  Nothing without the call
     ROWOWWorldIdentityState* GetWorldIdentityState(Player* player);
     char GetWorldIdentityLock(Player* player, uint8 world, uint8 worldIdentity); // ROWOW_WORLD_IDENTITY_LOCK_*: why it can't be shown there now
     char GetWorldIdentityChangeLock(Player* player, uint8 world, uint8 worldIdentity); // ... and why it can't be picked now: in combat, in a battleground, or that
+    char GetWorldIdentityChangeLock(Player* player, uint8 world, uint8 worldIdentity, bool isInCombat); // ... with IsInWorldIdentityCombat asked once (a message's sixteen letters)
+    // MW-DEV chunk 18.32 (research 18 R4.6, D747, D748): the override
+    uint8 GetWorldOwnIdentity(uint8 world) const; // The world's own identity (Warcraft in Azeroth and off the worlds, EverQuest in Norrath, Ragnarok in Midgard, City of Heroes in Primal Earth)
+    uint8 GetShownWorldIdentity(Player const* player) const; // The identity shown now (the combat flip and lock B included), as the last look refresh made it: any thread of the player's map, no create, no query; Warcraft with no state.  18.32b, 66g and 29-L4 read this, never the tables
+    uint8 GetShownWorldIdentityWorld(Player const* player) const; // ... and the world it was shown for (ROWOW_WORLD_NONE with no state)
+    // The identity to show now, worked out (the player's own thread: RefreshWorldIdentityLook).  MW-DEV chunk 18.32 fix batch (1832-REVIEW S2):
+    // isCombatLookApplied, when given, says whether mode 1's flip was applied (false when held back: lock B, or off the worlds)
+    uint8 ComputeShownWorldIdentity(Player* player, bool* isCombatLookApplied = nullptr);
+    bool IsWorldIdentityFighting(Player* player); // In Warcraft's combat, or in the RO form attacking a living victim (the RO fight test of UpdateDruidForm)
+    bool IsInWorldIdentityCombat(Player* player); // Lock F's combat: fighting, or an RO hit taken or dealt in the last ROWOW_WORLD_IDENTITY_FIGHT_WINDOW_IN_MS
+    bool IsWorldIdentityCombatLookShown(Player* player); // Mode 1's flip: in that combat, or out of it for less than the window (the hold)
+    void NoteWorldIdentityROFight(Unit* unit); // OnDamage: an RO hit by or on the unit; its player (itself, or a homunculus's or mercenary's master) noted as in an RO fight
+    void ForgetWorldIdentityFight(Player* player); // MW-DEV chunk 18.32 fix batch (1832-REVIEW N1): LeaveROForm: the fight stamps cleared (memory only, no create)
+    void LogWorldIdentityLook(Player* player, uint8 world, uint8 worldIdentity, bool isCombatLook); // Mode 1 only: the "world identity:" DEBUG line, on change (fix batch S2: was INFO)
+    // MW-DEV chunk 18.32 fix batch (1832-REVIEW M1): mod_rowow_world_identity_mode exists.  A query naming a missing table aborts the server
+    // (ER_NO_SUCH_TABLE), so the mode's read, write and delete ask this first.  Read once (information_schema), cached, any thread, as
+    // AreCarriedSetCutTablesReady; a missing table is one error line at that read
+    bool IsWorldIdentityModeTableReady() const;
+    void CheckWorldIdentityAtStartup() const; // OnStartup: the mode table's state read (its error line, if missing), and one line for the CoH form body call (1832-REVIEW N5)
     char const* GetWorldIdentityLockText(char lock) const;
     bool IsWorldIdentityHeldBack(Player const* player) const; // In a battleground or arena: the Warcraft identity is shown whatever was picked
     bool HasByHandLook(Player const* player) const; // A transform no identity put on (a guise spell, a polymorph): it shows over the identity's look
     void OnEverQuestIdentityLookHidden(Player* player); // The identity's EverQuest look was put on: mod-everquest's faction reactions made right again
     void RefreshEverQuestIdentityLookDisplay(Player* player); // The EverQuest look's display taken back from whatever set another under it (the core, at every arrival)
     void EndEverQuestMentorshipForROWorld(Player* player); // mod-everquest's mentorship ended before a trip into the RO world
-    uint8 GetWorldIdentity(Player* player, uint8 world); // The identity shown in the world: the one picked while it may be shown, else the world's own
+    uint8 GetWorldIdentity(Player* player, uint8 world); // The pick as the client is told it: the one picked while it may be shown, else the world's own (never the combat flip: GetShownWorldIdentity)
     bool SetWorldIdentity(Player* player, uint8 world, uint8 worldIdentity, std::string& errorOut); // .identity
+    uint8 GetWorldIdentityMode(Player* player); // MW-DEV chunk 18.32 (D748): ROWOW_WORLD_IDENTITY_MODE_*, the character's override mode
+    bool SetWorldIdentityMode(Player* player, uint8 mode, std::string& errorOut); // .identity mode: refused out of range and in combat; written at once
+    char const* GetWorldIdentityModeText(uint8 mode) const; // The mode as .identity mode tells it
     uint32 GetWorldIdentityRagnarokLookSpellID(Player* player); // The Ragnarok identity's body: the RO illusion spell of the job sprite shown (or of the outfit on)
     uint32 GetOutfitOption(Player* player); // The outfit options (ROWOW_OPTION_COSTUME's) of the statuses of the save slot in use: on now in the form, kept while out of it
     std::string GetOutfitIllusionJobKey(Player* player); // The mod_rowow_illusion JobKey of the outfit shown (wedding, xmas, summer), "" with none or no body for it
@@ -2904,6 +3109,12 @@ public:
     void UpdateJobField(Player* player); // Every update: PLAYER_FIELD_MW_RO_JOB, the job every client's unit tooltip names (job + 1 in the form, else 0)
     void SendJobNamesToClient(Player* player); // ROWOWJOBNAMES, at ".ro sync": the jobs' names by ID, which UnitRagnarokJob gives
     void DeleteWorldIdentityRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans);
+private:
+    void ReadWorldIdentityModeTableStateLocked() const; // Under WorldIdentityModeTableStateMutex (MW-DEV chunk 18.32 fix batch, 1832-REVIEW M1)
+    mutable std::mutex WorldIdentityModeTableStateMutex;
+    mutable bool IsWorldIdentityModeTableStateRead = false;
+    mutable bool WorldIdentityModeTableState = false;
+public:
     void DressSpriteCorpse(Corpse* corpse); // A new corpse lying as an RO job sprite: its head and headgear named in its item fields, for the client
 
     // Optional content (ROWOW_Content.cpp): a player whose client hasn't Ragnarok Online's content is never shown an RO model, look or map
@@ -2932,9 +3143,20 @@ public:
     // dead: death empties the power) would write 0 over the saved SP.  The player's map thread
     void SyncIdentitySP(Player* player, ROWOWIdentity& identity) const;
     void InitNewIdentity(ROWOWIdentity& identity) const; // A level 1 Novice (rAthena's new character), saving at the start point
+    // MW-DEV chunk W3b phase B (O-162): every identity made (the first arrival in Midgard, .ro create): InitNewIdentity, the start items' flag, and for one
+    // made again after a reset (IsRemadeByReset) its kept cart (read after a relog), and a Baby Novice when its family names a parent
+    void MakeNewIdentity(Player* player, ROWOWIdentity& identity);
     void GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity); // Its general bags, then its start items, worn where they go
-    void GiveStartBags(Player* player); // A new identity's general bags: in the empty bag slots, then the bags, then by mail
-    void GiveStartItemOrMail(Player* player, uint32 itemTemplateID, uint32 amount, Item** itemOut); // Into the bags, or by mail when there's no room
+    // MW-DEV chunk W3b (D666): a new identity's general bags, only into the empty bag places of its class inventory, never mailed.  Phase B: from the
+    // start store (the session update) only
+    void GiveStartBags(Player* player, ROWOWIdentity& identity);
+    // MW-DEV chunk W3b phase B (delta 1, D666, PHASEB-PLAN 6; W2.3): the session update's start store, the given up store's mail (its unworn items, never
+    // a bag), one start item by mail, the Adventurer's Bags into a loaded class inventory's empty bag places (the bags given), and the refill
+    void RunStartStore(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links);
+    void MailStartStoreItems(Player* player, ROWOWIdentity& identity, char const* why);
+    void MailStartItem(Player* player, uint32 itemTemplateID, uint32 amount, char const* why);
+    uint32 FillEmptyBagPlaces(Player* player, uint8 inventory, char const* why);
+    void RunBagRefill(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links);
     void RestoreWoWShapeshift(Player* player, ROWOWIdentity& identity); // Leaving the form: the stance or form the character came in with
     bool IsInNpcClickRange(Player const* player, Creature const* creature) const; // npc_checknear: an RO NPC on an RO map answers from here
     bool IsSpellKeptInROForm(SpellInfo const* spellInfo) const; // The same for every character (18.24c, D623: no other companion pet's summon)
@@ -3062,7 +3284,6 @@ public:
     ROWOWClassLinks* GetClassLinks(Player* player); // The character's links, read at the first call (a blocking read)
     uint16 GetIdentityClassID(Player* player, ObjectGuid::LowType identityID); // The class an identity is linked to, 0 for none
     static uint16 GetActiveROClassID(Player const* player); // The Ragnarok class in the Primary or the Secondary slot, 0 for none
-    bool IsIdentitySlotInUse(ROWOWIdentity const& identity, uint8 slotIndex) const; // The save slot's identity is the one in use
     void SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& identity); // GetIdentity's: the active class's identity is the one loaded
     void ReportClassProgress(Player* player, ROWOWIdentity const& identity); // The linked identity's base level and exp to its class record
     void UpdateClassIdentity(Player* player); // The player's update: the checks and the identity select a load or a switch left pending
@@ -3096,7 +3317,7 @@ public:
     bool SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectGuid::LowType identityID, uint32 accountID, std::string& reply);
     static char const* const ClassLineRefusalText; // "That path is not compatible with your journey."
     // The handler's share (the player's own thread): the link of a class taken (an unaligned identity on its line adopted, else a new identity ID), in
-    // its own transaction with the record; the identity in use made the active class's (UseClassIdentity: the slot change's steps, out of the form);
+    // its own transaction with the record; the identity in use made the active class's (UseClassIdentity: SwapIdentityInUse, out of the form);
     // the drift guard; a GM's .mwclass level through the identity
     // MW-DEV chunk R1: isInUseRowsLoaded false from the login's repair (SelectActiveClassIdentityAtLoad), which runs before the identity in use's rows
     // are loaded: its job, levels and memo are read from its rows then
@@ -3113,28 +3334,62 @@ public:
         ROWOWIdentityFacts* factsOut = nullptr) const;
     // MW-DEV chunk 10.12: the core's CanSeatClassOnMap for a Ragnarok class (ROWOW_ClassHandler.cpp); reason is the player's text
     bool CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 slot, uint32 mapID, std::string& reason) const;
-    bool UseClassIdentity(Player* player, ObjectGuid::LowType identityID);
-    // The identity in use saved with its carried set put away, its summary written (by identity ID; MW-DEV R2), and the given identity loaded in its place with
-    // what the identities share carried over (the page's save slot change and UseClassIdentity: the one place the identity object is made again).  The
-    // caller has asked GetIdentitySlotBlockedText; slot is the save slot picked from now, appendRows adds the caller's rows to the save's transaction.
-    // The world thread, with the maps idle.  The new identity
-    ROWOWIdentity* SwapIdentityInUse(Player* player, ObjectGuid::LowType identityID, uint8 slot, std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)> const& appendRows);
+    // MW-DEV chunk R3: isMidgardEntry asks GetMidgardEntryBlockedText in place of GetIdentityChangeBlockedText (R3-PLAN C5 b)
+    bool UseClassIdentity(Player* player, ObjectGuid::LowType identityID, bool isMidgardEntry = false);
+    // MW-DEV chunk R3 (R3-PLAN C5, research 15e D541): the Midgard entry.  GetClassLinkInMemory: a class's link from memory only (0 for none, or the links
+    // not read yet), for the map thread and packet handlers.  UseMidgardPrimaryIdentityAtArrival: the arrival (OnPlayerSendInitialPacketsBeforeAddToMap,
+    // the world thread, before the character is added to its map), before EnterROForm: with the Primary a Midgard class whose link is not in use and the
+    // empty identity in use, the link is swapped in now (nothing saved, no item moved); otherwise the deferred path (EnterROForm refuses, the session
+    // update swaps).  The identity in use after it.  ClearFormEntryPending: ROWOWClassLinks::IsFormEntryPending off, logged when it was on (memory only)
+    ObjectGuid::LowType GetClassLinkInMemory(Player const* player, uint16 classID) const;
+    // MW-DEV chunk R3's fix batch (R3-REVIEW N1): the links object from memory only (CustomData.Get), null when it is missing or not read yet: never a
+    // database read (EnterROForm runs on the map thread too, through the core's EnterGameFormNow)
+    ROWOWClassLinks* GetClassLinksInMemory(Player* player) const;
+    ROWOWIdentity* UseMidgardPrimaryIdentityAtArrival(Player* player);
+    void ClearFormEntryPending(Player* player, char const* why) const;
+    // The identity in use saved (W3b: no bags change), its summary written (by identity ID; MW-DEV R2), and the given identity loaded in its place with
+    // what the identities share carried over (UseClassIdentity: the one place the identity object is made again).  The caller has asked
+    // GetIdentityChangeBlockedText; appendRows (none when empty) adds the caller's rows to the save's transaction.  MW-DEV chunk R3: no save slot.  The
+    // world thread, with the maps idle.  The new identity
+    ROWOWIdentity* SwapIdentityInUse(Player* player, ObjectGuid::LowType identityID,
+        std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)> const& appendRows = std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)>());
     void CheckClassProgressAtLoad(Player* player, ROWOWIdentity& identity);
     bool SetClassLevelFromCore(Player* player, uint16 classID, uint8 level, std::string* refusal);
     bool CanSwitchROClass(Player* player, uint8 slot, uint16 toClassID, std::string& reason, bool border = false);
     // MW-DEV stage 10 chunk 10.5 (MWDevNotes research 15 section 5.3, R8): a Ragnarok class closed by a change of roles or alignment (the handler's
-    // OnClassClosed marks it) has its linked identity's worn set (world equipment, set = the identity ID) and carried set (the put away set) mailed by
+    // OnClassClosed marks it) has its linked identity's worn set (world equipment, set = the identity ID; W3b: no carried half, G11) mailed by
     // the core's dormant mail (Player::PrepareClassModuleMail), from the session update once the player is settled (MailClosedClassIdentity: true when
     // it is done with the class, mailed or not; false to try again at a later update).  The identity itself, its link and its record stay
     bool MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links, uint16 classID);
+    // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588; PHASEB-PLAN 5.2 and 5.3; core W2a/W2b PrepareAdoptClassInventoryItems): from the session
+    // update only (the world thread, the maps idle, the player settled).  RunAdoptionPass: the classes in AdoptionClassIDs, free memory tests first, at
+    // most one attempt per world tick (AdoptionTick).  RunAdoption: one attempt (one class of one character)
+    enum ROWOWAdoptionResult : uint8 { ROWOW_ADOPTION_DONE = 0, ROWOW_ADOPTION_WAIT = 1, ROWOW_ADOPTION_STOPPED = 2 };
+    void RunAdoptionPass(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links);
+    ROWOWAdoptionResult RunAdoption(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links, uint16 classID);
+    // Whether the class's linked identity is made: the identity in use by itself, another by its summary (an entry exists only when made)
+    bool IsLinkedIdentityMade(Player* player, ROWOWIdentity const& identity, ObjectGuid::LowType identityID);
+    // The world tick counter (ROWOW_WorldScript::OnUpdate, after the sessions' updates) and the tick of the last adoption attempt.  World thread only
+    uint32 WorldTick = 0;
+    uint32 AdoptionTick = 0xFFFFFFFF; // (No attempt yet: never equal to the first tick)
     static uint8 GetWornSlot(uint32 equipPosition); // The lowest position bit's number (ROWOW_WORN_SLOT_COUNT for none)
     static uint32 GetWornEquipPosition(uint8 slot, ROWOWItem const* roItem); // The positions an item in a slot is worn in
     uint32 GetWornEquipPositionOfSlot(ROWOWIdentity const& identity, uint8 slot) const; // The index entry whose item is in a slot, 0 for none
     Item* GetWornItem(Player* player, ObjectGuid::LowType itemGUID) const; // An item worn now, or null
     Item* GetWornOrCarriedItem(Player* player, ObjectGuid::LowType itemGUID) const;
-    uint32 GetFreeCarriedPlaces(Player* player) const;
+    // MW-DEV chunk W3b (research 19 X6): the free places an item of this template taken off can go to: the core's own count (the selected inventory when
+    // it may hold it, then each inventory of the overflow order that may), so a check and the take-off's store agree
+    uint32 GetFreeCarriedPlaces(Player* player, ItemTemplate const* proto) const;
+    // MW-DEV chunk W3b (research 19 X6): every item of the four carried inventories, the selected one first (the stock slots), then the others in the
+    // overflow order (Shared, the Primary's, the Secondary's, the Bonus's): each inventory's backpack places, then each bag's contents.  A bag AT a bag
+    // place is not listed (it is the bag, not a thing in the bags), as the client's bag walks never named one.  For the finders whose take is by the
+    // object found (Player::DestroyItemCount(Item*, ...)), which reaches a held item; a count and the take that follows use this same walk
+    std::vector<Item*> GetCarriedItems(Player const* player) const;
     void RebuildWornEquipment(Player* player, ROWOWIdentity& identity) const; // The index, from the container
     void ActivateIdentityEquipment(Player* player, ROWOWIdentity& identity); // The identity's set in use, the old rows moved in
+    // MW-DEV chunk W3b phase B (G24, S13): the legacy worn rows (mod_rowow_identity_equipment) of the identity in use whose items are in the selected
+    // inventory put on; the rest kept in memory for the next try (an adoption of this identity's set).  True when one was put on
+    bool MigrateLegacyEquipmentRows(Player* player, ROWOWIdentity& identity);
     void MailWornItem(Player* player, uint8 slot);
     // Off to the RO bags (a place, a bag, or anywhere), or when forced and there's no room, by mail.  The index isn't changed
     InventoryResult MoveWornItemOff(Player* player, uint8 slot, bool isAsked, uint8 bag = 0 /*NULL_BAG*/, uint8 bagSlot = 255 /*NULL_SLOT*/);
@@ -4109,7 +4364,7 @@ public:
     std::unordered_map<uint64, uint32> PetLookEntriesByKey; // By mob << 32 | accessory: its creature (startup only)
     std::unordered_map<uint64, std::vector<std::string>> PetTalkLinesByKey; // By mob, hunger and act (startup only)
     std::atomic<uint32> LastPetID { 0 }; // The char server's pet id
-    std::atomic<uint32> LastIdentityID { ROWOW_IDENTITY_ID_SLOT_START - 1 }; // The last ID given a save slot's identity (from ROWOW_IDENTITY_ID_SLOT_START up)
+    std::atomic<uint32> LastIdentityID { ROWOW_IDENTITY_ID_SLOT_START - 1 }; // The last ID given a new identity (from ROWOW_IDENTITY_ID_SLOT_START up; MW-DEV R3: a class's)
     bool ReadPetRow(Field const* fields, ROWOWPet& petOut) const;
     void PetDataInit(ROWOWIdentity& identity, ROWOWPet const& pet); // pet_data_init, without the placing
     void SavePet(ROWOWPet const& pet, CharacterDatabaseTransaction trans) const;
@@ -4180,6 +4435,8 @@ public:
     // one (plan section 8 items 7 and 14), each with the player as its own banker as AzerothCore's bank command does
     void StorageStorageOpen(Player* player); // storage_storageopen: the bank window, on the Ragnarok tab
     InventoryResult StorageCanAddItem(Player* player, Item const* item, uint8 world); // storage_additem's checks, on a bank tab
+    bool IsAdventurersBagRefusedInBank(Item const* item, uint8 world) const; // MW-DEV W3b (D586): an Adventurer's Bag, at world 0 (Character, Account tab)
+    void SendAdventurersBagRefusal(Player* player) const; // MW-DEV W3b (D586, fix batch N1/N2): the refusal's text, once a second at most
     uint32 StorageGetZeny(Player* player);              // In the form or out of it
     std::string StorageCurrencyText(Player* player);    // The Ragnarok tab's corner
     int32 StorageGuildStorageOpen(Player* player); // storage_guild_storageopen: ROWOW_GSTORAGE_*; the guild bank window opens at the next world update

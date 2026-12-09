@@ -54,9 +54,6 @@ public:
             else
                 ROWOW->SendEquipmentToClient(player, *loadedIdentity, true);
         }
-        // MW-DEV chunk W1 (T127): the form's set went into or out of the stock slots where the client's frozen flag couldn't be told (an arrival, a login)
-        if (loadedIdentity != nullptr && loadedIdentity->IsCarriedFreezeMessagePending == true)
-            ROWOW->SendCarriedFreezeChange(player, *loadedIdentity);
         if (ROWOW->IsInROForm(player) == false)
             return;
         ROWOWIdentity* identity = ROWOW->GetIdentity(player);

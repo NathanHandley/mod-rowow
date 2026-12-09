@@ -624,7 +624,10 @@ void ROWOWMod::PetDataInit(ROWOWIdentity& identity, ROWOWPet const& pet)
 
 bool ROWOWMod::PetCreateEgg(Player* sd, ROWOWPetDB const& db)
 {
-    // intif_create_pet and pet_get_egg: a new row, and the egg naming it in the bags.  False when the bags have no room
+    // intif_create_pet and pet_get_egg: a new row, and the egg naming it in the bags.  False when the bags have no room.  MW-DEV chunk R3 (K1): never for
+    // the empty identity (the row's owner would be 0; GM .ro petmake can run out of the form)
+    if (GetIdentity(sd)->IdentityID == 0)
+        return false;
     auto eggTemplateIDIter = ItemTemplateIDsByItemID.find(db.EggID);
     ROWOWDataTable const* mobTable = GetDataTable(ROWOW_DATA_TABLE_MOB);
     int64 mobRowIndex = GetMobRowIndex(db.MobID);

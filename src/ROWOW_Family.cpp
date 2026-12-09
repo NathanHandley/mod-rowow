@@ -19,8 +19,8 @@
 //  Copyright (c) rAthena Dev Teams - Licensed under GNU GPL.  For more information, see LICENCE in rAthena's main folder
 
 // Marriage and adoption (Nathan 2026-11-11), the only way to a Baby job in pre-renewal RO.  The family is the RO identity's (its save slot's: rAthena's
-// char_id is the identity's ID), so a character's three slots each have their own, and a reset identity is a new RO character with none (the others'
-// links to it go too).  Partner and child are other characters' save slots.  It's kept for every identity in one table under FamilyMutex
+// char_id is the identity's ID), so a character's three slots each have their own.  A deleted identity has none (the others' links to it go too); a
+// reset one keeps its own (MW-DEV chunk W3b phase B, O-223: a reset child starts again as a Baby Novice).  Partner and child are other characters' save slots.  It's kept for every identity in one table under FamilyMutex
 // (mod_rowow_identity_family, written at each change), not on the player: a marriage, divorce or adoption changes two or three identities at once.
 // - Marriage: the Prontera church's official script (npc/other/marriage.txt: Marry Happy's application, then Bishop Vomars, groom first, in a party of
 //   two) and its script commands (marriage, wedding, getpartnerid...).  The rings 2634 and 2635 grant WE_MALE, WE_FEMALE and WE_CALLPARTNER while worn
@@ -210,7 +210,7 @@ std::string ROWOWMod::GetIdentityCharacterName(ObjectGuid::LowType identityID)
 
 Player* ROWOWMod::FindIdentityPlayer(ObjectGuid::LowType identityID, bool isInFormRequired)
 {
-    // map_charid2sd: the identity's character online with that save slot in use (and in the RO world, when asked: rAthena's map server only has those)
+    // map_charid2sd: the identity's character online with that identity in use (and in the RO world, when asked: rAthena's map server only has those)
     ObjectGuid::LowType characterGUID = GetIdentityCharacterGUID(identityID);
     if (characterGUID == 0)
         return nullptr;
@@ -336,7 +336,7 @@ bool ROWOWMod::PCDivorce(Player* sd)
     if (sd == nullptr)
         return false;
     ROWOWIdentity* identity = GetIdentity(sd);
-    if (identity->Exists == false)
+    if (identity->Exists == false || identity->IdentityID == 0) // (MW-DEV chunk R3, K1: never the empty identity)
         return false;
     ObjectGuid::LowType partnerID = 0;
     {
@@ -626,9 +626,9 @@ bool ROWOWMod::PCAdoption(Player* p1, Player* p2, Player* baby)
 
 void ROWOWMod::ClearIdentityFamily(ObjectGuid::LowType identityID, CharacterDatabaseTransaction trans)
 {
-    // A reset or deleted identity is a new RO character (or none): it has no family, and the others' links to it go.  Its partner is divorced and loses its
-    // ring as a divorce takes it (char_delete's char_divorce_char_sql); its parents no longer have a child; its child no longer has that parent (it stays a
-    // Baby: rAthena keeps an adopted child's job)
+    // A deleted identity is no RO character: it has no family, and the others' links to it go (MW-DEV chunk W3b phase B, O-162/O-223: a reset keeps the
+    // family, so only the character delete calls this).  Its partner is divorced and loses its ring as a divorce takes it (char_delete's
+    // char_divorce_char_sql); its parents no longer have a child; its child no longer has that parent (it stays a Baby: rAthena keeps an adopted child's job)
     std::vector<ObjectGuid::LowType> changedIDs;
     {
         std::lock_guard<std::mutex> lock(FamilyMutex);

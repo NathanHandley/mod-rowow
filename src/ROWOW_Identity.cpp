@@ -15,6 +15,7 @@
 //  along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "MWStandby.h"
+#include "MWClasses.h"
 #include "Bag.h"
 #include "Chat.h"
 #include "DBCStores.h"
@@ -25,6 +26,7 @@
 #include "Mail.h"
 #include "Map.h"
 #include "MapMgr.h"
+#include "MapWorlds.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "QueryResult.h"
@@ -32,6 +34,7 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "Timer.h"
 #include "Tokenize.h"
 #include "World.h"
 #include "WorldPacket.h"
@@ -200,143 +203,6 @@ namespace
     {
         return bag == INVENTORY_SLOT_BAG_0 && slot >= INVENTORY_SLOT_BAG_START && slot < INVENTORY_SLOT_BAG_END;
     }
-
-    // Takes the carried set off the character: the bags' items first (so each bag comes off empty), then the bags, then the backpack, each with
-    // the place it had.  The items stay as they are, their rows and GUIDs too (the RO equipment is kept by GUID); only their places change, which the
-    // next save with the inventory writes (SaveIdentityStowedItems)
-    std::vector<ROWOWStowedItem> TakeCarriedSet(Player* player)
-    {
-        std::vector<ROWOWStowedItem> takenItems;
-        auto takeItem = [player, &takenItems](uint8 bag, uint8 slot)
-        {
-            Item* item = player->GetItemByPos(bag, slot);
-            if (item == nullptr)
-                return;
-            player->MoveItemFromInventory(bag, slot, true);
-            if (item->GetState() == ITEM_UNCHANGED)
-                item->FSetState(ITEM_CHANGED); // Its item_instance row is written with the set, as it is now (the refund the move took off)
-            ROWOWStowedItem takenItem;
-            takenItem.StowedItem = item;
-            takenItem.Bag = bag;
-            takenItem.Slot = slot;
-            takenItems.push_back(takenItem);
-        };
-        for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; bagSlot++)
-            if (Bag* bag = player->GetBagByPos(bagSlot))
-                for (uint32 slot = 0; slot < bag->GetBagSize(); slot++)
-                    takeItem(bagSlot, uint8(slot));
-        for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END; slot++)
-            takeItem(INVENTORY_SLOT_BAG_0, slot);
-        for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; slot++)
-            takeItem(INVENTORY_SLOT_BAG_0, slot);
-        return takenItems;
-    }
-
-    // Puts an item of a carried set in a free place of the carried slots.  Only the place is checked (a bag slot takes a bag, a bag takes what its kind
-    // takes), not what a new item is: the item was there before, and a unique item's twin got while it was put away mustn't keep it out
-    bool PutCarriedItem(Player* player, Item* item, uint8 bag, uint8 slot)
-    {
-        if (player->GetItemByPos(bag, slot) != nullptr)
-            return false;
-        if (bag == INVENTORY_SLOT_BAG_0)
-        {
-            if (IsCarriedBagSlot(bag, slot) == true ? item->ToBag() == nullptr : (slot < INVENTORY_SLOT_ITEM_START || slot >= INVENTORY_SLOT_ITEM_END))
-                return false;
-        }
-        else
-        {
-            Bag* container = (bag >= INVENTORY_SLOT_BAG_START && bag < INVENTORY_SLOT_BAG_END) ? player->GetBagByPos(bag) : nullptr;
-            if (container == nullptr || slot >= container->GetBagSize() || item->IsNotEmptyBag() == true ||
-                ItemCanGoIntoBag(item->GetTemplate(), container->GetTemplate()) == false)
-                return false;
-        }
-        // Player::MoveItemToInventory's, without the epic item achievement: the item comes back to the bags, it isn't new
-        player->ItemAddedQuestCheck(item->GetEntry(), item->GetCount());
-        ItemPosCountVec destination;
-        destination.push_back(ItemPosCount((uint16(bag) << 8) | slot, item->GetCount()));
-        Item* storedItem = player->StoreItem(destination, item, true);
-        storedItem->SetState(ITEM_CHANGED, player);
-        if (storedItem->IsBOPTradable() == true)
-            player->AddTradeableItem(storedItem);
-        return true;
-    }
-
-    // Each in the first free carried slot that takes it, the bags first into the free bag slots when they're to be worn
-    void PutCarriedItemsAnywhere(Player* player, std::vector<Item*> const& items, bool areBagsWorn, std::vector<Item*>& unplacedItemsOut)
-    {
-        std::vector<Item*> remainingItems;
-        for (Item* item : items)
-        {
-            bool isPlaced = false;
-            if (areBagsWorn == true && item->ToBag() != nullptr)
-                for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_BAG_END && isPlaced == false; slot++)
-                    isPlaced = PutCarriedItem(player, item, INVENTORY_SLOT_BAG_0, slot);
-            if (isPlaced == false)
-                remainingItems.push_back(item);
-        }
-        for (Item* item : remainingItems)
-        {
-            bool isPlaced = false;
-            for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END && isPlaced == false; slot++)
-                isPlaced = PutCarriedItem(player, item, INVENTORY_SLOT_BAG_0, slot);
-            for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END && isPlaced == false; bagSlot++)
-                if (Bag* bag = player->GetBagByPos(bagSlot))
-                    for (uint32 slot = 0; slot < bag->GetBagSize() && isPlaced == false; slot++)
-                        isPlaced = PutCarriedItem(player, item, bagSlot, uint8(slot));
-            if (isPlaced == false)
-                unplacedItemsOut.push_back(item);
-        }
-    }
-
-    // Puts a carried set on the character, each item back in its place: the bags first (they hold the rest), then the backpack, then the bags' items.
-    // One whose place is gone goes in any free slot; what has no room at all is returned
-    std::vector<Item*> PutCarriedSet(Player* player, std::vector<ROWOWStowedItem> const& items, bool areBagsWorn)
-    {
-        std::vector<Item*> homelessItems;
-        for (uint8 pass = 0; pass < 3; pass++)
-        {
-            for (ROWOWStowedItem const& stowedItem : items)
-            {
-                uint8 itemPass = IsCarriedBagSlot(stowedItem.Bag, stowedItem.Slot) == true ? 0 : (stowedItem.Bag == INVENTORY_SLOT_BAG_0 ? 1 : 2);
-                if (itemPass != pass)
-                    continue;
-                if (PutCarriedItem(player, stowedItem.StowedItem, stowedItem.Bag, stowedItem.Slot) == false)
-                    homelessItems.push_back(stowedItem.StowedItem);
-            }
-        }
-        std::vector<Item*> unplacedItems;
-        PutCarriedItemsAnywhere(player, homelessItems, areBagsWorn, unplacedItems);
-        return unplacedItems;
-    }
-
-    // What no carried slot has room for goes by mail.  Each mail's transaction also takes its items out of the bags' rows and the put away set's, so
-    // whenever the server stops, each item is in one place: in the mail, or where it was before
-    void MailCarriedItems(Player* player, std::vector<Item*> const& items)
-    {
-        for (size_t firstIndex = 0; firstIndex < items.size(); firstIndex += MAX_MAIL_ITEMS)
-        {
-            CharacterDatabaseTransaction mailTrans = CharacterDatabase.BeginTransaction();
-            MailDraft draft("Ragnarok Online", "Your bags had no room for this when they changed for Ragnarok Online, so it was sent to you here.");
-            for (size_t itemIndex = firstIndex; itemIndex < items.size() && itemIndex < firstIndex + MAX_MAIL_ITEMS; itemIndex++)
-            {
-                Item* item = items[itemIndex];
-                LOG_INFO("module.ROWOW", "Carried set of {}: item {} (entry {}) had no room, sent by mail", player->GetName(), item->GetGUID().GetCounter(), item->GetEntry());
-                Item::DeleteFromInventoryDB(mailTrans, item->GetGUID().GetCounter());
-                mailTrans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `item_guid` = {}", item->GetGUID().GetCounter());
-                item->SaveToDB(mailTrans);
-                draft.AddItem(item);
-            }
-            draft.SendMailTo(mailTrans, MailReceiver(player), MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM));
-            CharacterDatabase.CommitTransaction(mailTrans);
-        }
-    }
-}
-
-ROWOWIdentity::~ROWOWIdentity()
-{
-    // The put away carried set's items go with the identity (a logout, a reset): the player's slots don't have them
-    for (ROWOWStowedItem const& stowedItem : StowedItems)
-        delete stowedItem.StowedItem;
 }
 
 void ROWOWMod::LoadIdentityData()
@@ -627,20 +493,23 @@ void ROWOWMod::LoadIdentityData()
         }
     }
 
-    // The general bag a new identity is given: the converter's one container in its RO item range (none from an older convert)
+    // The general bag a new identity is given: the converter's one container in its RO item range (none from an older convert).  MW-DEV chunk W3b
+    // phase B (W2a note 10, plan A3): a bag place takes INVTYPE_BAG only (W2.3 refuses "not a bag"), and the convert has a container with slots that
+    // is no bag (entry 98870, InventoryType 0), so the pick asks for it
     for (auto const& itemTemplateByEntry : *sObjectMgr->GetItemTemplateStore())
     {
         ItemTemplate const& itemTemplate = itemTemplateByEntry.second;
         if (itemTemplate.World != MW_WORLD_MIDGARD || itemTemplate.Class != ITEM_CLASS_CONTAINER ||
-            itemTemplate.ContainerSlots == 0)
+            itemTemplate.ContainerSlots == 0 || itemTemplate.InventoryType != INVTYPE_BAG)
             continue;
         if (StartBagItemTemplateID == 0 || itemTemplate.ItemId < StartBagItemTemplateID)
             StartBagItemTemplateID = itemTemplate.ItemId;
     }
     if (StartBagItemTemplateID == 0)
         LOG_ERROR("module.ROWOW", "ROWOWMod::LoadIdentityData found no start bag in the RO item range, so new RO identities get no bags");
-    LOG_INFO("module.ROWOW", "ROWOWMod::LoadIdentityData loaded {} jobs, {} map names, {} items and {} start items (start map {} cell {},{}), start bag {}", JobsByID.size(),
-        MapIDsByMapName.size(), ItemTemplateIDs.size(), StartItems.size(), StartMapID, StartCellX, StartCellY, StartBagItemTemplateID);
+    LOG_INFO("module.ROWOW", "ROWOWMod::LoadIdentityData loaded {} jobs, {} map names, {} items and {} start items (start map {} cell {},{}), start bag {} (InventoryType {})",
+        JobsByID.size(), MapIDsByMapName.size(), ItemTemplateIDs.size(), StartItems.size(), StartMapID, StartCellX, StartCellY, StartBagItemTemplateID,
+        StartBagItemTemplateID != 0 ? uint32(sObjectMgr->GetItemTemplate(StartBagItemTemplateID)->InventoryType) : 0);
     MoveSavedSpotsOffStitchedMaps();
     MoveSavedSpotsOnMovedParts();
 }
@@ -1412,10 +1281,15 @@ ROWOWIdentity* ROWOWMod::GetIdentity(Player* player)
         return identity; // One loaded before the core's world equipment has its set put in use by its own update (ROWOW_ItemScripts.cpp)
     identity->IsLoaded = true;
     identity->CharacterGUID = player->GetGUID().GetCounter();
-    // MW-DEV chunk R2 (R2-PLAN A1): the character's row, the save slots' picks (the picker's, until R3), then every made identity's summary, before the
-    // login's repair (which may link a class to one of them) and the identity's own rows; then the job history from the summaries
+    // MW-DEV chunk W3b (fix batch S0): the login refusal is decided before the first identity load, whatever hook asks first (a refused character's rows
+    // are still read, for the hooks that ask; nothing of them is put in use, moved or saved: ActivateIdentityEquipment and SaveIdentity ask it too)
+    IsLoginRefused(player);
+    // MW-DEV chunk R2 (R2-PLAN A1): the character's row, the old save slots (MW-DEV chunk R3: a read-only record, no picker), then every made identity's
+    // summary, before the login's repair (which may link a class to one of them) and the identity's own rows; then the job history from the summaries
+    // MW-DEV chunk R3 (R3-PLAN P5, research 15e D531): no identity is picked here.  IdentityID stays 0 (the empty identity) unless a Ragnarok class is
+    // active (SelectActiveClassIdentityAtLoad: its link, the Primary's first); LoadIdentityRows then reads that identity, or only what the empty one has
     LoadIdentityCharacter(player, *identity);
-    LoadIdentitySlotPicks(player, *identity);
+    LoadIdentitySlotRecord(player);
     LoadIdentitySummaries(player, *identity);
     LoadIdentityLook(player, *identity);
     SelectActiveClassIdentityAtLoad(player, *identity); // MW-DEV stage 10 chunk 10.3: with a Ragnarok class active, its identity (ROWOW_ClassHandler.cpp)
@@ -1555,11 +1429,13 @@ void ROWOWMod::LoadLastIdentityID()
 
 void ROWOWMod::LoadIdentityCharacter(Player* player, ROWOWIdentity& identity)
 {
-    // The slot picked and the slots' shared zeny (mod_rowow_identity_character), with the head and the options the identities share.  A character from
-    // before the slots has no row: its identity, if it has one, is slot 1's (its ID is the character's GUID), and its zeny the shared zeny.  MW-DEV
-    // chunk R2 (D527, K9): the slot is read for the page's picker only (R3 removes it), and only .ro slot writes it: after a relog it is the last pick
+    // The identities' shared zeny (mod_rowow_identity_character), with the head and the options they share.  A character from before the slots has no
+    // row: its identity, if it has one, is slot 1's (its ID is the character's GUID), and its zeny the shared zeny.  MW-DEV chunk R3 (R3-PLAN C1): the
+    // slot column is the old picker's last pick, a read-only record: read into the summaries' record (GetDefault: GetIdentitySummaries would enter
+    // GetIdentity again), never written (SaveIdentity's upsert leaves it as it is)
     ObjectGuid::LowType guid = player->GetGUID().GetCounter();
-    identity.Slot = 1;
+    ROWOWIdentitySummaries* summaries = player->CustomData.GetDefault<ROWOWIdentitySummaries>("ROWOWIdentitySummaries");
+    summaries->RecordedPick = 1;
     identity.IsZenyShared = false;
     identity.IsHairShared = false;
     identity.SpriteJobID = -1;
@@ -1571,7 +1447,7 @@ void ROWOWMod::LoadIdentityCharacter(Player* player, ROWOWIdentity& identity)
     if (QueryResult result = CharacterDatabase.Query("SELECT `slot`, `zeny`, `hair_style`, `hair_color`, `sprite_job`, `peco_mount_look`, `autoloot`, `hp_regen_type`, `sp_regen_rule`, `hidden_looks` FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid))
     {
         Field* fields = result->Fetch();
-        identity.Slot = uint8(std::clamp<uint32>(fields[0].Get<uint8>(), 1, ROWOW_IDENTITY_SLOT_COUNT));
+        summaries->RecordedPick = uint8(std::clamp<uint32>(fields[0].Get<uint8>(), 1, ROWOW_IDENTITY_SLOT_COUNT));
         identity.Zeny = fields[1].Get<uint32>();
         identity.IsZenyShared = true;
         // The head its slots share (style 0: none yet, the slot in use has its own row's then, as before the shared head)
@@ -1590,37 +1466,28 @@ void ROWOWMod::LoadIdentityCharacter(Player* player, ROWOWIdentity& identity)
     }
 }
 
-void ROWOWMod::LoadIdentitySlotPicks(Player* player, ROWOWIdentity& identity)
+void ROWOWMod::LoadIdentitySlotRecord(Player* player)
 {
-    // MW-DEV chunk R2: the save slots as the page's picker has them (R3 deletes this): each slot's name and identity (mod_rowow_identity_slot: a read-only
-    // record but for .ro slot and .ro slotname), and the identity of the slot picked (LoadIdentityCharacter's)
+    // MW-DEV chunk R3 (R3-PLAN C1, P7): the old save slots, a read-only record (mod_rowow_identity_slot: never written since R3; only the character delete
+    // removes a deleted character's rows).  Each slot's identity (slot 1's is always the character's GUID), and the old pick (LoadIdentityCharacter's)
+    // normalised as the old picker did: a pick whose slot row is missing is slot 1 (R3-DESIGN-CHECK S7; as CUT's FindIdentityInUse).  No names are kept
     ObjectGuid::LowType guid = player->GetGUID().GetCounter();
-    for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-    {
-        identity.Slots[slotIndex] = ROWOWIdentitySlot();
-        identity.Slots[slotIndex].Name = GetIdentitySlotDefaultName(slotIndex + 1);
-    }
-    identity.Slots[0].IdentityID = guid;
-    if (QueryResult result = CharacterDatabase.Query("SELECT `slot`, `identity`, `name` FROM `mod_rowow_identity_slot` WHERE `guid` = {}", guid))
+    ROWOWIdentitySummaries* summaries = player->CustomData.GetDefault<ROWOWIdentitySummaries>("ROWOWIdentitySummaries");
+    summaries->RecordedSlotIdentityIDs.fill(0);
+    summaries->RecordedSlotIdentityIDs[0] = guid;
+    if (QueryResult result = CharacterDatabase.Query("SELECT `slot`, `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {}", guid))
     {
         do
         {
             Field* fields = result->Fetch();
             uint8 slot = fields[0].Get<uint8>();
-            if (slot < 1 || slot > ROWOW_IDENTITY_SLOT_COUNT)
+            if (slot < 2 || slot > ROWOW_IDENTITY_SLOT_COUNT) // (Slot 1's is always the character's GUID)
                 continue;
-            ROWOWIdentitySlot& identitySlot = identity.Slots[slot - 1];
-            if (slot != 1) // Slot 1's is always the character's GUID
-                identitySlot.IdentityID = fields[1].Get<uint32>();
-            if (fields[2].Get<std::string>().empty() == false)
-                identitySlot.Name = fields[2].Get<std::string>();
-            identitySlot.IsStored = true;
+            summaries->RecordedSlotIdentityIDs[slot - 1] = fields[1].Get<uint32>();
         } while (result->NextRow());
     }
-    // A slot picked has its ID (a row lost would leave it none: slot 1 then)
-    if (identity.Slots[identity.Slot - 1].IdentityID == 0)
-        identity.Slot = 1;
-    identity.IdentityID = identity.Slots[identity.Slot - 1].IdentityID;
+    if (summaries->RecordedPick < 1 || summaries->RecordedPick > ROWOW_IDENTITY_SLOT_COUNT || summaries->RecordedSlotIdentityIDs[summaries->RecordedPick - 1] == 0)
+        summaries->RecordedPick = 1;
 }
 
 void ROWOWMod::LoadIdentitySummaries(Player* player, ROWOWIdentity& identity)
@@ -1641,8 +1508,12 @@ void ROWOWMod::LoadIdentitySummaries(Player* player, ROWOWIdentity& identity)
         idList += fmt::format("{}{}", idList.empty() == true ? "" : ",", identityID);
     if (idList.empty() == true)
         return;
-    if (QueryResult result = CharacterDatabase.Query("SELECT i.`guid`, i.`job`, i.`job_level`, i.`zeny`, i.`base_level`, i.`base_exp`, v.`value` FROM `mod_rowow_identity` i "
-        "LEFT JOIN `mod_rowow_identity_variable` v ON v.`guid` = i.`guid` AND LOWER(v.`name`) = 'advjob' AND v.`index` = 0 WHERE i.`guid` IN ({})", idList))
+    // MW-DEV chunk R3 (R3-PLAN C6, N12; R3-DESIGN-CHECK S10): the positions too (save, last, return), and the head of the old pick's identity
+    ObjectGuid::LowType const recordedPickID = summaries->GetRecordedPickIdentityID();
+    if (QueryResult result = CharacterDatabase.Query("SELECT i.`guid`, i.`job`, i.`job_level`, i.`zeny`, i.`base_level`, i.`base_exp`, v.`value`, i.`hair_style`, i.`hair_color`, "
+        "i.`save_map`, i.`save_x`, i.`save_y`, i.`save_z`, i.`save_o`, i.`last_map`, i.`last_x`, i.`last_y`, i.`last_z`, i.`last_o`, i.`return_map`, i.`return_x`, i.`return_y`, "
+        "i.`return_z`, i.`return_o` FROM `mod_rowow_identity` i LEFT JOIN `mod_rowow_identity_variable` v ON v.`guid` = i.`guid` AND LOWER(v.`name`) = 'advjob' AND "
+        "v.`index` = 0 WHERE i.`guid` IN ({})", idList))
     {
         do
         {
@@ -1656,11 +1527,28 @@ void ROWOWMod::LoadIdentitySummaries(Player* player, ROWOWIdentity& identity)
             summary.Facts.BaseLevel = fields[4].Get<uint8>();
             summary.Facts.BaseExp = fields[5].Get<uint32>();
             summary.Facts.AdvJobID = fields[6].IsNull() == true ? 0 : uint32(std::clamp<int64>(fields[6].Get<int64>(), 0, int64(0xFFFFFFFF)));
-            // From before the shared zeny: the identity's own is the shared zeny
-            if (identity.IsZenyShared == false && identityID == identity.IdentityID)
+            ReadPosition(fields, 9, summary.SavePoint);
+            ReadPosition(fields, 14, summary.LastPosition);
+            ReadPosition(fields, 19, summary.ReturnPosition);
+            // From before the shared zeny and head (a character with no mod_rowow_identity_character row, or one with no head in it): the identity's own
+            // are the shared ones.  MW-DEV chunk R3 (R3-PLAN N12; R3-DESIGN-CHECK S7): the old pick's identity (the record's, normalised), which is the
+            // identity the old rule had in use at this point (the zeny was read here before R3 too, before the active class's link was chosen).  The head
+            // was its row's only while no Ragnarok class is active (else LoadIdentityRows reads the link's own row, as before), so it is taken here only
+            // then.  Marked shared, so the first swap carries them (SwapIdentityInUse) and the first save writes them to the character's row.  (Head style
+            // 0 is no head: nothing is taken)
+            if (identityID == recordedPickID)
             {
-                identity.Zeny = fields[3].Get<uint32>();
-                identity.IsZenyShared = true;
+                if (identity.IsZenyShared == false)
+                {
+                    identity.Zeny = fields[3].Get<uint32>();
+                    identity.IsZenyShared = true;
+                }
+                if (identity.IsHairShared == false && fields[7].Get<uint8>() != 0 && GetActiveROClassID(player) == 0)
+                {
+                    identity.HairStyle = fields[7].Get<uint8>();
+                    identity.HairColor = fields[8].Get<uint8>();
+                    identity.IsHairShared = true;
+                }
             }
         } while (result->NextRow());
     }
@@ -1710,22 +1598,23 @@ std::vector<ObjectGuid::LowType> ROWOWMod::GetCharacterIdentityIDs(ObjectGuid::L
 
 std::vector<ObjectGuid::LowType> ROWOWMod::GetCharacterIdentitySet(Player* player)
 {
-    // MW-DEV chunk R2 (R2-PLAN C3 b): memory only, in this order: the save slots' IDs (the picker's, until R3), the links, the summaries (made
-    // identities) and the identity in use.  An identity named only by a placement row and never made is in none of them: the GM paths that need it add
-    // the rows they read (R2-DESIGN-CHECK M1)
+    // MW-DEV chunk R2 (R2-PLAN C3 b): memory only, in this order: the old save slots' IDs (MW-DEV chunk R3: the read-only record, the same set), the
+    // links, the summaries (made identities) and the identity in use.  An identity named only by a placement row and never made is in none of them: the
+    // GM paths that need it add the rows they read (R2-DESIGN-CHECK M1)
     ROWOWIdentity* identity = GetIdentity(player);
     ROWOWClassLinks* links = GetClassLinks(player);
+    ROWOWIdentitySummaries const* summaries = GetIdentitySummaries(player);
     std::vector<ObjectGuid::LowType> identityIDs;
     auto addID = [&identityIDs](ObjectGuid::LowType identityID)
     {
         if (identityID != 0 && std::find(identityIDs.begin(), identityIDs.end(), identityID) == identityIDs.end())
             identityIDs.push_back(identityID);
     };
-    for (ROWOWIdentitySlot const& identitySlot : identity->Slots)
-        addID(identitySlot.IdentityID);
+    for (ObjectGuid::LowType recordedID : summaries->RecordedSlotIdentityIDs)
+        addID(recordedID);
     for (auto const& linkPair : links->LinksByClassID)
         addID(linkPair.second.IdentityID);
-    for (auto const& summaryPair : GetIdentitySummaries(player)->ByID)
+    for (auto const& summaryPair : summaries->ByID)
         addID(summaryPair.first);
     addID(identity->IdentityID);
     return identityIDs;
@@ -1761,6 +1650,9 @@ void ROWOWMod::UpdateIdentitySummary(Player* player, ROWOWIdentity const& identi
     summary.Facts.JobLevel = identity.JobLevel;
     summary.Facts.AdvJobID = uint32(std::clamp<int64>(GetIdentityVariable(identity, "ADVJOB"), 0, int64(0xFFFFFFFF)));
     summary.HasRiding = PCCheckSkill(identity, ROWOW_SKILL_KN_RIDING) > 0;
+    summary.SavePoint = identity.SavePoint; // MW-DEV chunk R3 (R3-PLAN C6, R3-DESIGN-CHECK S10)
+    summary.LastPosition = identity.LastPosition;
+    summary.ReturnPosition = identity.ReturnPosition;
 }
 
 void ROWOWMod::SaveIdentityCharacterColumns(ROWOWIdentity& identity, char const* updateClause)
@@ -1769,7 +1661,7 @@ void ROWOWMod::SaveIdentityCharacterColumns(ROWOWIdentity& identity, char const*
     // SaveSharedHair's) write of the character's row.  An existing row gets only the columns of updateClause ("`col` = VALUES(`col`), ...").  A character
     // with no row yet (since R2 an option may be set with the only made identity in no save slot, never saved by this character: a converter import) gets
     // one with what it shares now, as SaveIdentity's upsert writes it, the slot left to its default (1): the zeny (none shared yet: the zeny a first
-    // identity starts with, SwapIdentityInUse's rule, so the row never shares 0), the head only once shared, the job sprite and the options.  Written at
+    // identity starts with, SwapIdentityInUse's rule: 0 only when StartZeny is 0, as in today's data), the head only once shared, the job sprite and the options.  Written at
     // once, on its own, as the UPDATEs before it were
     if (identity.IsZenyShared == false)
     {
@@ -1802,7 +1694,7 @@ void ROWOWMod::LoadIdentityLook(Player* player, ROWOWIdentity& identity)
 void ROWOWMod::RecordJobHistory(Player* /*player*/, ROWOWIdentity& identity, uint16 jobID)
 {
     // Kept for the character, whichever slot reached the job, and never taken back (a reset slot's jobs stay).  Written at once, on its own: the
-    // identity's save may be long after, and an identity reset has no save of the old one's
+    // identity's save may be long after, and an identity reset writes no row of the new one until it is made
     for (uint16 historyJobID : GetJobHistoryJobIDs(jobID))
         if (identity.JobHistoryJobIDs.insert(historyJobID).second == true)
             CharacterDatabase.Execute("INSERT IGNORE INTO `mod_rowow_identity_job_history` (`guid`, `job`) VALUES ({}, {})", identity.CharacterGUID, historyJobID);
@@ -2061,7 +1953,10 @@ void ROWOWMod::SendSpriteJobsToClient(Player* player)
 
 void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
 {
-    // The identity of the slot picked, keyed by its ID.  Its zeny is the slots' shared zeny (LoadIdentityCharacter, LoadIdentitySummaries), not its row's
+    // The identity in use, keyed by its ID.  Its zeny is the identities' shared zeny (LoadIdentityCharacter, LoadIdentitySummaries), not its row's.
+    // MW-DEV chunk R3 (R3-PLAN N8; R3-DESIGN-CHECK S2): the empty identity (ID 0, D531) reads no row (none is keyed by 0), but still gets the account's
+    // variables (LoadIdentityScriptVariables reads no identity's for 0), which the next identity takes over, and ActivateIdentityEquipment's "not made"
+    // answer: the world equipment set the core put in use at load is put away, so no set is worn under the empty identity
     ROWOWIdentity* identity = &slotIdentity;
     uint32 guid = identity->IdentityID;
     // MW-DEV stage 10 chunk 10.3: the Ragnarok class it is linked to, and its record compared with it by the player's own next update (the drift guard:
@@ -2069,17 +1964,18 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
     identity->ClassID = GetIdentityClassID(player, guid);
     if (identity->ClassID != 0)
         GetClassLinks(player)->IsCheckPending = true;
-    // MW-DEV chunk W3a (review M1): its marker and the character's, read before the row (a reset deletes the row but keeps the marker, and a new identity
-    // made on the reused ID must not swap either)
+    // MW-DEV chunk W3a (review M1): its marker, read before the row (a reset deletes the row but keeps the marker)
     ReadCarriedSetCutMarkers(player, *identity);
-    QueryResult result = CharacterDatabase.Query("SELECT `job`, `base_level`, `base_exp`, `job_level`, `job_exp`, `status_points`, `skill_points`, `str`, `agi`, `vit`, `int`, `dex`, `luk`, "
-        "`hp`, `sp`, `zeny`, `save_map`, `save_x`, `save_y`, `save_z`, `save_o`, `last_map`, `last_x`, `last_y`, `last_z`, `last_o`, `return_map`, `return_x`, `return_y`, "
-        "`return_z`, `return_o`, `hair_style`, `hair_color`, `in_form`, `option`, `fame`, `carried_set` FROM `mod_rowow_identity` WHERE `guid` = {}", guid);
+    QueryResult result;
+    if (guid != 0)
+        result = CharacterDatabase.Query("SELECT `job`, `base_level`, `base_exp`, `job_level`, `job_exp`, `status_points`, `skill_points`, `str`, `agi`, `vit`, `int`, `dex`, `luk`, "
+            "`hp`, `sp`, `zeny`, `save_map`, `save_x`, `save_y`, `save_z`, `save_o`, `last_map`, `last_x`, `last_y`, `last_z`, `last_o`, `return_map`, `return_x`, `return_y`, "
+            "`return_z`, `return_o`, `hair_style`, `hair_color`, `in_form`, `option`, `fame`, `carried_set` FROM `mod_rowow_identity` WHERE `guid` = {}", guid);
     if (!result)
     {
-        // A new identity shares its account's variables: a # variable set before its first save must not rewrite them from an empty set
+        // A new identity (or the empty one) shares its account's variables: a # variable set before its first save must not rewrite them from an empty set
         LoadIdentityScriptVariables(player, *identity);
-        ActivateIdentityEquipment(player, *identity); // None worn: a slot's before it is put away
+        ActivateIdentityEquipment(player, *identity); // None worn: the set in use before it is put away
         identity->AreRowsLoaded = true; // MW-DEV chunk R1 batch 2 (N4): read, none there (not made yet)
         return;
     }
@@ -2112,17 +2008,14 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
     identity->WasInFormAtLoad = fields[33].Get<uint8>() != 0;
     identity->Option = fields[34].Get<uint32>();
     identity->Fame = fields[35].Get<int32>();
-    identity->CarriedSet = fields[36].Get<uint8>();
-    if (identity->IsCarriedSetCut == true)
-    {
-        // MW-DEV chunk W3a: the column is a record, written back unchanged by its saves; in memory no set is apart and none is put away
-        identity->RecordedCarriedSet = identity->CarriedSet;
-        identity->CarriedSet = ROWOW_CARRIED_SET_NONE;
-    }
-    identity->SavedCarriedSet = identity->CarriedSet;
-    // MW-DEV chunk W1 (T127): saved with the form's set in the stock slots, the core's freeze starts with this load (IsROSetInCarriedSlots); the client's
-    // flag is told by the player's next update (SendCarriedFreezeChange)
-    identity->IsCarriedFreezeMessagePending = identity->CarriedSet == ROWOW_CARRIED_SET_RO;
+    // MW-DEV chunk W3b (review M4): the column is a record for EVERY identity, written back unchanged by its saves (no carried set is swapped any more).
+    // An identity the cut has not marked (it skipped it, W3a) keeps its put away rows where they are, unread, for the next start's cut, which reads this
+    // column to know their state.  A state 2 or unknown one is read here too, but its character is refused at login (IsLoginRefused, decided before
+    // this load: GetIdentity), so nothing of it is put in use, changed or saved (fix batch S0; its line is the refusal's, N7)
+    identity->RecordedCarriedSet = fields[36].Get<uint8>();
+    if (identity->IsCarriedSetCut == false && AreCarriedSetCutTablesReady() == true && IsLoginRefused(player) == false)
+        LOG_INFO("module.ROWOW", "ROWOWMod::LoadIdentityRows: {}'s identity {} has no carried-set cut marker (carried_set {}): its old carried rows are left where they "
+            "are, unread, for the next start's cut", player->GetName(), guid, uint32(identity->RecordedCarriedSet));
 
     if (QueryResult actionResult = CharacterDatabase.Query("SELECT `button`, `action` FROM `mod_rowow_identity_action` WHERE `guid` = {}", guid))
     {
@@ -2168,15 +2061,12 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
         } while (statusResult->NextRow());
     }
     LoadIdentityCart(player, *identity);
-    if (identity->IsCarriedSetCut == false) // MW-DEV chunk W3a: a cut identity's put away rows are a record
-        LoadIdentityStowedItems(player, *identity);
     LoadIdentityMemo(player, *identity);
     LoadIdentityReturnTether(*identity);
     LoadIdentityQuests(player, *identity);
     LoadIdentityPet(player, *identity);
     LoadIdentityFollowers(player, *identity);
-    // Its worn equipment: its world equipment set in use (the slot's before it put away), after the put away carried set, which the old rows' items
-    // may be in (ROWOW_WorldEquipment.cpp)
+    // Its worn equipment: its world equipment set in use (the slot's before it put away) (ROWOW_WorldEquipment.cpp)
     ActivateIdentityEquipment(player, *identity);
     PCCalcSkillTree(*identity);
     identity->AreRowsLoaded = true; // MW-DEV chunk R1 batch 2 (N4): its values are in memory now
@@ -2190,7 +2080,7 @@ void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDa
     // them go below (a character delete: not a slot "write")
     std::vector<ObjectGuid::LowType> identityIDs = GetCharacterIdentityIDs(guid, true);
     for (ObjectGuid::LowType identityID : identityIDs)
-        DeleteIdentityRows(identityID, guid, true, trans);
+        DeleteIdentityRows(identityID, guid, trans);
     trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_placement` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_slot` WHERE `guid` = {}", guid);
@@ -2199,51 +2089,59 @@ void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDa
     DeleteWorldIdentityRows(guid, trans);
 }
 
-void ROWOWMod::DeleteIdentityRows(ObjectGuid::LowType guid, ObjectGuid::LowType characterGUID, bool isCharacterDeleted, CharacterDatabaseTransaction trans)
+void ROWOWMod::DeleteIdentityRows(ObjectGuid::LowType guid, ObjectGuid::LowType characterGUID, CharacterDatabaseTransaction trans)
 {
-    // What makes the identity, in tables of the character (its pet's row is the egg's: see OnPlayerDeleteFromDB).  The put away carried set's items
-    // go with their rows: a deleted character's are gone already (owned by it), and a reset's are the identity's (the character's own are back on it)
+    // A character delete: what makes the identity, in tables of the character (its pet's row is the egg's: see OnPlayerDeleteFromDB).  The put away
+    // carried set's items go with their rows (a deleted character's are gone already: owned by it).
     // MW-DEV chunk W3a (research 19 section 3.5, X3): a cut identity's put away rows are a record that may name items traded, mailed or given back to
     // the character since, so they never delete an item.  Its set is its pending rows: their items go by the rows' own item guids, only those still
-    // the character's.  A reset (the ID is used again) keeps the record rows and the marker, so the new identity is cut too and never swaps; a deleted
-    // character's go with it, so a later identity given the ID never meets them.  Markers are written only at a start and deleted only here, so the
-    // query at this append cannot race one
-    if (IsIdentityCarriedSetCut(guid) == true)
+    // the character's.  A deleted character's record rows and marker go with it, so a later identity given the ID never meets them.  Markers are
+    // written at a start and (W3b, plan 5.2) with a new identity's saves, and deleted only here.  A new identity's marker may still be queued at this
+    // append (the query then says not cut): such an identity has no put away or pending rows yet, so either branch deletes nothing of a set.
+    // MW-DEV chunk W3b (review M1): either branch deletes an item only when it is the character's AND in no other place (an item the set's row names
+    // that lives somewhere else since, a mail, an EverQuest class inventory, a bag, keeps its item_instance row; its row here goes, logged):
+    // AppendCarriedSetItemsPurge.  MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.2): the reset no longer comes here (it deletes the progress rows
+    // only: DeleteIdentityProgressRows), so this is the character delete's alone
+    bool const isCut = IsIdentityCarriedSetCut(guid);
+    AppendCarriedSetItemsPurge(guid, characterGUID, isCut, trans);
+    if (isCut == true)
     {
-        trans->Append("DELETE `instance` FROM `item_instance` `instance` JOIN `mod_rowow_identity_carried_pending` `pending` ON `pending`.`item` = `instance`.`guid` "
-            "WHERE `pending`.`identity` = {} AND `instance`.`owner_guid` = {}", guid, characterGUID);
-        trans->Append("DELETE FROM `mod_rowow_identity_carried_pending` WHERE `identity` = {}", guid);
-        if (isCharacterDeleted == true)
-        {
-            trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", guid); // Rows only: never their items (above)
-            trans->Append("DELETE FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", guid);
-        }
+        trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", guid); // Rows only: never their items (above)
+        trans->Append("DELETE FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", guid);
     }
-    else
-    {
-        trans->Append("DELETE `instance` FROM `item_instance` `instance` JOIN `mod_rowow_identity_stowed_item` `stowed` ON `stowed`.`item_guid` = `instance`.`guid` WHERE `stowed`.`guid` = {}", guid);
-        trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", guid);
-    }
+    DeleteIdentityProgressRows(guid, trans);
+    trans->Append("DELETE FROM `mod_rowow_identity_equipment` WHERE `guid` = {}", guid);
+    trans->Append("DELETE FROM `mod_rowow_identity_cart` WHERE `guid` = {}", guid);
+    ClearIdentityFamily(guid, trans); // Its partner, child and parents (mod_rowow_identity_family), and their links to it (ROWOW_Family.cpp)
+}
+
+void ROWOWMod::DeleteIdentityProgressRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans)
+{
+    // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.1 and 15.2): the identity's progress, which .ro identity reset takes away: its row (job, levels, exp,
+    // stats, points, positions, fame, options), hotbar, skills, NPC and quest state, statuses, warp memos, return tether, homunculus and mercenary.
+    // Anything that is an item or holds one stays: the bags (class inventory rows), the pending set, the put away record, the marker, the worn set and
+    // its legacy rows (mod_rowow_identity_equipment), the cart (mod_rowow_identity_cart), the pet (its egg), and the family (Nathan O-162, O-223..O-227)
     trans->Append("DELETE FROM `mod_rowow_identity` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_action` WHERE `guid` = {}", guid);
-    trans->Append("DELETE FROM `mod_rowow_identity_equipment` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_skill` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_variable` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_status` WHERE `guid` = {}", guid);
-    trans->Append("DELETE FROM `mod_rowow_identity_cart` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_memo` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_tether` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_quest` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_homunculus` WHERE `CharacterGUID` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_mercenary` WHERE `CharacterGUID` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_mercenary_owner` WHERE `CharacterGUID` = {}", guid);
-    ClearIdentityFamily(guid, trans); // Its partner, child and parents (mod_rowow_identity_family), and their links to it (ROWOW_Family.cpp)
 }
 
 void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, bool isInventorySaved)
 {
     ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-    if (identity == nullptr || identity->Exists == false)
+    if (identity == nullptr || identity->Exists == false || identity->IdentityID == 0) // (MW-DEV chunk R3, K1: no row is ever keyed by the empty identity's 0)
+        return;
+    // MW-DEV chunk W3b (fix batch S0): a character refused at login writes no identity row (its rows stay exactly as they were: the next start's cut reads
+    // them)
+    if (IsLoginRefused(player) == true)
         return;
 
     // In the form, the player's fields are the form's
@@ -2260,15 +2158,11 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
         }
     }
 
-    // Which carried set is on the character goes with the bags' rows: a save of the money alone keeps the one last saved with them
-    if (isInventorySaved == true)
-        identity->SavedCarriedSet = identity->CarriedSet;
-
     // The identity's rows are its own (keyed by its ID); the zeny goes to the character's row, which the other identities share
     uint32 guid = identity->IdentityID;
     // ... with the head, the job sprite picked and the options, which they share too.  MW-DEV chunk R2 (D527, K9): never the slot picked: an upsert of
-    // every other column, so an old row keeps its slot byte for byte and a first row takes the column's default (1).  Only the page's picker (.ro slot:
-    // SelectIdentitySlot's rows; .ro slotname) writes the slot tables until R3 removes them
+    // every other column, so an old row keeps its slot byte for byte and a first row takes the column's default (1).  MW-DEV chunk R3 (R3-PLAN P9, Q2):
+    // nothing writes the slot tables; only the character delete removes a deleted character's rows (DeleteCharacterIdentityRows)
     trans->Append("INSERT INTO `mod_rowow_identity_character` (`guid`, `zeny`, `hair_style`, `hair_color`, `sprite_job`, `peco_mount_look`, `autoloot`, `hp_regen_type`, `sp_regen_rule`, "
         "`hidden_looks`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON DUPLICATE KEY UPDATE `zeny` = VALUES(`zeny`), `hair_style` = VALUES(`hair_style`), `hair_color` = "
         "VALUES(`hair_color`), `sprite_job` = VALUES(`sprite_job`), `peco_mount_look` = VALUES(`peco_mount_look`), `autoloot` = VALUES(`autoloot`), `hp_regen_type` = "
@@ -2289,8 +2183,35 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
         GetPositionMapValue(savePoint), savePoint.X, savePoint.Y, savePoint.Z, savePoint.O, GetPositionMapValue(lastPosition), lastPosition.X, lastPosition.Y,
         lastPosition.Z, lastPosition.O, GetPositionMapValue(returnPosition), returnPosition.X, returnPosition.Y, returnPosition.Z, returnPosition.O,
         identity->HairStyle, identity->HairColor, identity->IsInForm == true ? 1 : 0, identity->Option, identity->Fame,
-        identity->IsCarriedSetCut == true ? identity->RecordedCarriedSet : identity->SavedCarriedSet, // MW-DEV W3a: a cut identity's column is a record, kept
+        identity->RecordedCarriedSet, // MW-DEV chunk W3b (review M4): a record for every identity, written back as the load read it
         uint32(GameTime::GetGameTime().count()));
+    // MW-DEV chunk W3b (plan 5.2, review S1 and M3): a new identity's marker, outcome 4 (made after the cut), in the same transaction as its row (its first
+    // INSERT included), so the row never exists without it.  INSERT IGNORE: a reused ID keeps its own marker as it was; written again with each save of
+    // the session (a failed transaction is no loss), and the cached marker state is told at once (else a database with no marker before this one would
+    // keep every gate off until the next start).  state_found 0 (plan 5.2; fix batch N6: the identity's old carried_set stays in its own row).
+    // MW-DEV chunk W3b phase B (O-162): a reset keeps the marker as it is (class_id and adopted_at too: its class rows stay adopted), which this INSERT
+    // IGNORE keeps
+    if (identity->IsCarriedSetCutMarkerPending == true && AreCarriedSetCutTablesReady() == true)
+    {
+        trans->Append("INSERT IGNORE INTO `mod_rowow_identity_carried_migration` (`identity`, `guid`, `state_found`, `outcome`, `migrated_at`) VALUES ({}, {}, {}, {}, {})",
+            guid, player->GetGUID().GetCounter(), uint32(ROWOW_CARRIED_SET_NONE), uint32(ROWOW_CARRIED_CUT_OUTCOME_MADE_AFTER_CUT),
+            uint32(GameTime::GetGameTime().count()));
+        NoteCarriedSetCutMarkerWritten();
+    }
+    // MW-DEV chunk W3b phase B fix batch (review S2, B-2): the first save of an identity made again after a reset deletes the rows that are written only
+    // when something is there (the script variables, the homunculus, the mercenary), before this save writes any of them: if the reset's unwaited commit
+    // failed, the old ones would come back at the next login.  Progress rows only, keyed by the identity's ID (never 0); nothing item-side.  The other
+    // progress rows are written whole by this save (InitNewIdentity marks them changed)
+    if (identity->IsResetCleanupPending == true)
+    {
+        if (guid != 0)
+        {
+            trans->Append("DELETE FROM `mod_rowow_identity_variable` WHERE `guid` = {}", guid);
+            trans->Append("DELETE FROM `mod_rowow_homunculus` WHERE `CharacterGUID` = {}", guid);
+            trans->Append("DELETE FROM `mod_rowow_mercenary` WHERE `CharacterGUID` = {}", guid);
+        }
+        identity->IsResetCleanupPending = false;
+    }
 
     if (identity->AreActionsChanged == true)
     {
@@ -2316,11 +2237,8 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
     }
     SaveIdentityScriptVariables(player, *identity, trans);
     SaveIdentityStatusChanges(player, *identity, trans);
-    if (isInventorySaved == true) // The cart and the put away carried set hold what left the bags: their rows go with theirs
-    {
+    if (isInventorySaved == true) // The cart holds what left the bags: its rows go with theirs
         SaveIdentityCart(player, *identity, trans);
-        SaveIdentityStowedItems(player, *identity, trans);
-    }
     SaveIdentityMemo(player, *identity, trans);
     SaveIdentityReturnTether(*identity, trans);
     SaveIdentityQuests(player, *identity, trans);
@@ -2389,29 +2307,85 @@ bool ROWOWMod::IsSoldForZeny(uint32 itemTemplateID) const
 
 void ROWOWMod::EnterROForm(Player* player)
 {
-    if (IsEnabled == false || player == nullptr)
+    if (IsEnabled == false || player == nullptr || IsLoginRefused(player) == true) // (W3b fix batch S0: a refused login gets no form)
         return;
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->IsInForm == true)
         return;
+    // MW-DEV chunk R3 (R3-PLAN C5 b, N5; research 15e D541): the form plays the Primary's identity.  With the Primary a Midgard class whose link is not the
+    // identity in use (the core's arrival repair seated it on the map thread: EnterGameFormNow; the arrival could not swap), the form waits: the session
+    // update swaps the link in and enters the form (UpdateClassIdentity, IsFormEntryPending).  Asked before anything changes (no spell interrupted, no
+    // BeginGameForm).  Logged once per wait.  A Primary with no link (its commit failed) stays without the form until the next login's repair links it
+    MWActiveClass const& primary = player->GetPrimaryClass();
+    if (primary.IsSet() && primary.cls.world == MW_WORLD_MIDGARD)
+    {
+        // MW-DEV chunk R3's fix batch (R3-REVIEW N1): the links from memory only (this also runs on the map thread, EnterGameFormNow: never a database
+        // read).  They are always read by now (GetIdentity with a class active, else OnPlayerLogin, both on the world thread first); if not, no form now
+        // and no log (the core's next EnterGameFormNow or the next arrival asks again)
+        ROWOWClassLinks* links = GetClassLinksInMemory(player);
+        if (links == nullptr)
+            return;
+        auto linkIter = links->LinksByClassID.find(primary.cls.id);
+        if (linkIter == links->LinksByClassID.end())
+        {
+            if (links->IsFormEntryPending == false)
+                LOG_ERROR("module.ROWOW", "EnterROForm refused: {} ({}) on map {}: its Primary {} {} has no link at the arrival (the next login's repair links it)",
+                    player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, primary.cls.id)));
+            links->IsFormEntryPending = true; // (Logged once; the session update finds no link and leaves it)
+            return;
+        }
+        if (linkIter->second.IdentityID != identity->IdentityID)
+        {
+            if (links->IsFormEntryPending == false)
+                LOG_INFO("module.ROWOW", "EnterROForm refused: {} ({}) on map {}: the form waits for the identity of its Primary {} {} ({}; identity {} is in use): the "
+                    "session update puts it in use", player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, primary.cls.id)),
+                    linkIter->second.IdentityID, identity->IdentityID);
+            links->IsIdentitySelectPending = true;
+            links->IsFormEntryPending = true;
+            return;
+        }
+    }
+    // MW-DEV chunk R3 (R3-PLAN N3; research 15e K12): never the empty identity (its rows would be made and saved under ID 0) nor an unlinked one.  With a
+    // Midgard Primary the test above has put its link in use, so this is a guard: a character standing on a Ragnarok map with no Midgard Primary (the core
+    // refuses the form then too, and its arrival repair seats one)
+    // (R3-REVIEW N2: logged once per ROWOW_FORM_REFUSAL_LOG_TIME_IN_MS per identity object: a character with no seatable class is refused at every
+    // CompleteROFormChange)
+    if (identity->IdentityID == 0 || identity->ClassID == 0)
+    {
+        uint64 const now = GetTick();
+        if (identity->FormRefusalLogTick == 0 || now - identity->FormRefusalLogTick >= ROWOW_FORM_REFUSAL_LOG_TIME_IN_MS)
+        {
+            identity->FormRefusalLogTick = std::max<uint64>(now, 1);
+            LOG_INFO("module.ROWOW", "EnterROForm refused: {} ({}) on map {}: the identity in use is {} (the form plays a Ragnarok class's identity)", player->GetName(),
+                player->GetGUID().GetCounter(), player->GetMapId(), identity->IdentityID == 0 ? std::string("the empty one") : fmt::format("{}, linked to no class",
+                identity->IdentityID));
+        }
+        return;
+    }
     // MW-DEV stage 10 chunk 10.2 (T24): the character's own values (level, experience, money, health, powers, power type) are the core's: it takes
     // them from the unit here, once, before anything of the identity changes, and refuses the form while another world's is on, during a transfer
     // to another world, or off a Ragnarok map (a form that must end at once loses the character's action bar)
     player->InterruptNonMeleeSpells(false);
     if (player->BeginGameForm(MW_WORLD_MIDGARD) == false)
+    {
+        // MW-DEV chunk R3's fix batch (R3-REVIEW S4): the core refused with the Primary's identity in use (the arrival's swap, or the session update's):
+        // the session update tries again (UpdateClassIdentity, every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS), beside the core's own EnterGameFormNow.  The
+        // core logs the refusal; no line here.  Memory only
+        if (IsROMap(player->GetMapId()) == true && primary.IsSet() && primary.cls.world == MW_WORLD_MIDGARD)
+            if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+                links->IsFormEntryPending = true;
         return;
-    identity->IsViewingROSet = false; // The carried set below is the form's now in any case
+    }
 
     // An arrival with no identity makes one (the Ragnarok page makes them, but a GM's teleport may come first).  The start items are given once the
     // character is in the world
     bool isNewIdentity = identity->Exists == false;
     if (isNewIdentity == true)
     {
-        InitNewIdentity(*identity);
-        identity->IsNewIdentityPending = true;
+        MakeNewIdentity(player, *identity); // MW-DEV chunk W3b phase B: InitNewIdentity, IsNewIdentityPending, a reset's kept things (O-162)
         RecordJobHistory(player, *identity, identity->JobID);
         SendSpriteJobsToClient(player);
-        ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made again (a reset): its record follows
+        ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again, after a reset): its record follows
     }
 
     // The world travel spell's way back on the form's action bars is World Return (identities from before it had the travel spell itself, and since R4
@@ -2439,9 +2413,9 @@ void ROWOWMod::EnterROForm(Player* player)
         }
     }
     identity->IsInForm = true;
-
-    // The form's carried set on the character, the character's own put away, before anything reads the RO equipment in it
-    UpdateCarriedSet(player, *identity);
+    ClearFormEntryPending(player, "the form is on"); // MW-DEV chunk R3 (R3-DESIGN-CHECK S5)
+    // (MW-DEV chunk W3b, D665: no bags change at the form's start: the selected carried inventory stays selected, and a Ragnarok class's bags are its
+    // class inventory, picked in the bag selector)
 
     // The client forgets the character's spells (the server keeps them, and refuses them while in the form), keeping the form's.  For every
     // character (18.24c, D622, D747: Midgard Worldwalker opens nothing any more)
@@ -2498,9 +2472,13 @@ void ROWOWMod::EnterROForm(Player* player)
 
 void ROWOWMod::CompleteROFormChange(Player* player)
 {
-    // A safety net for an arrival that didn't come through OnPlayerSendInitialPacketsBeforeAddToMap
+    // A safety net for an arrival that didn't come through OnPlayerSendInitialPacketsBeforeAddToMap.  (W3b fix batch S0: never for a refused login)
+    if (IsLoginRefused(player) == true)
+        return;
     ROWOWIdentity* identity = GetIdentity(player);
     bool isROMap = IsROMap(player->GetMapId());
+    if (isROMap == false)
+        ClearFormEntryPending(player, "an arrival off the Ragnarok Online world"); // MW-DEV chunk R3 (R3-DESIGN-CHECK S5)
     // (MW-DEV stage 10 chunk 10.2: nor under the core's hold, the forced leave on this map before a transfer to another world, which goes on to
     // the departure below)
     if (isROMap == true && identity->IsInForm == false && identity->IsLeavingForReset == false && player->IsGameFormHeld() == false)
@@ -2510,20 +2488,15 @@ void ROWOWMod::CompleteROFormChange(Player* player)
             return;
         // MW-DEV stage 10 chunk 10.11's fix batch (N3): the core refused the form (Player::BeginGameForm: the Primary is no Midgard class, as for a
         // character saved in the form before chunk 10.11, or one whose border switch could not run).  The character stays itself, so it goes on below as
-        // one saved in the form off the RO world: its own carried set back on it (the form's set in the stock slots would freeze its inventory and
-        // refuse every class switch, the arrival repair's too) and the form's leftovers off.  The core's arrival repair (Player::_UpdateBorderArrival)
-        // then seats a Midgard class and enters the form (EnterGameFormNow)
-        LOG_INFO("module.ROWOW", "CompleteROFormChange: {} on RO map {}: the form waits for the core (its class set); the character's own carried set is on it until then",
-            player->GetName(), player->GetMapId());
+        // one saved in the form off the RO world (the form's leftovers off).  The core's arrival repair (Player::_UpdateBorderArrival) then seats a
+        // Midgard class and enters the form (EnterGameFormNow).  (MW-DEV chunk W3b: no carried set is swapped, so none waits to come back)
+        LOG_INFO("module.ROWOW", "CompleteROFormChange: {} on RO map {}: the form waits for the core (its class set)", player->GetName(), player->GetMapId());
     }
     if (isROMap == false && identity->IsInForm == true)
     {
         LeaveROForm(player);
         return;
     }
-    // Saved in the form but logging in out of the RO world (the server stopped before the character left it): its own carried set back on it
-    UpdateCarriedSet(player, *identity);
-
     if (identity->IsInForm == true)
     {
         if (identity->IsFormArrivalPending == true)
@@ -2565,8 +2538,8 @@ void ROWOWMod::CompleteROFormChange(Player* player)
                         player->SetPower(Powers(powerIndex), std::min(livePowers[powerIndex], player->GetMaxPower(Powers(powerIndex))));
             }
 
-            // A new identity gets its general bags, then the start items in the bags and worn in their RO equipment positions, and is saved
-            // with them
+            // A new identity gets its start items worn in their RO equipment positions, and is saved with them (MW-DEV chunk W3b phase B, delta 1: its
+            // general bags and its unworn start items are the session update's start store, RunStartStore; one made again after a reset gets none)
             if (identity->IsNewIdentityPending == true)
             {
                 GiveNewIdentityStartItems(player, *identity);
@@ -2655,7 +2628,11 @@ void ROWOWMod::CompleteROFormChange(Player* player)
 void ROWOWMod::InitNewIdentity(ROWOWIdentity& identity) const
 {
     // rAthena's new character: a level 1 Novice with no exp, zeny to start, and its save point at the start point.  Its HP and SP are full on its
-    // first arrival: past any maximum, which EnterROForm holds them under (0 HP would be a death)
+    // first arrival: past any maximum, which EnterROForm holds them under (0 HP would be a death).  MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.1):
+    // made again after a reset (its marker kept, no row: the test is read here, before this sets IsCarriedSetCut for every new identity) it keeps its
+    // cart: not cleared, not marked changed (its rows stay as they are)
+    bool const isRemadeByReset = identity.Exists == false && identity.IsCarriedSetCut == true;
+    identity.IsRemadeByReset = isRemadeByReset;
     identity.Exists = true;
     identity.JobID = ROWOW_JOB_NOVICE;
     identity.BaseLevel = 1;
@@ -2686,61 +2663,206 @@ void ROWOWMod::InitNewIdentity(ROWOWIdentity& identity) const
     identity.Variables.Clear();
     identity.SavedStatusChanges.clear();
     identity.AreStatusChangesChanged = true;
-    identity.CartItems.fill(ROWOWCartItem());
-    identity.CartNum = 0;
-    identity.CartWeight = 0;
-    identity.AreCartItemsChanged = true;
+    if (isRemadeByReset == false)
+    {
+        identity.CartItems.fill(ROWOWCartItem());
+        identity.CartNum = 0;
+        identity.CartWeight = 0;
+        identity.AreCartItemsChanged = true;
+    }
     identity.MemoPoints.fill(ROWOWMemoPoint());
     identity.AreMemoPointsChanged = true;
     identity.Quests.clear();
     identity.AreQuestsChanged = true;
     identity.Option = 0;
+    // MW-DEV chunk W3b (plan 5.2, D-W3a-11): made after the cut, it is cut from the start (no old carried rows of it exist: a reused ID's are a record,
+    // and a reset's kept marker stays as it is: INSERT IGNORE), and its saves write its marker (SaveIdentity).  Only when the cut's tables are there
+    // (else no gate reads markers).  RecordedCarriedSet is left as it is: NONE, or the reset identity's record (its saves write it back).  Never for an
+    // identity that was loaded made
+    if (AreCarriedSetCutTablesReady() == true)
+    {
+        identity.IsCarriedSetCut = true;
+        identity.IsCarriedSetCutMarkerPending = true;
+    }
+}
+
+void ROWOWMod::MakeNewIdentity(Player* player, ROWOWIdentity& identity)
+{
+    // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.1, 15.2, 15.6 N-1/N-2; Nathan O-223..O-227): the one place an identity is made (EnterROForm's first
+    // arrival, .ro create), so a reset's kept things are handled the same at both
+    InitNewIdentity(identity);
+    identity.IsNewIdentityPending = true;
+    // An identity made is an adoption trigger for its class (PHASEB-PLAN 5.2): a class whose login attempt found it not made waits for nothing else
+    if (identity.ClassID != 0)
+        GetClassLinks(player)->RequestAdoption(identity.ClassID);
+    if (identity.IsRemadeByReset == true)
+    {
+        identity.IsResetCleanupPending = true; // MW-DEV chunk W3b phase B fix batch (review S2): SaveIdentity's first save deletes the old progress rows
+        // The cart: copied by the reset in this session (the reset's commit is queued, unwaited: a read now could see the rows from before it), else read
+        // now (a relog since: the commit has run).  Only its weight is worked out for the copy
+        if (identity.IsCartKeptByReset == true)
+            StatusCalcCartWeight(player, identity);
+        else
+            LoadIdentityCart(player, identity);
+        identity.IsCartKeptByReset = false;
+        // The family stays (O-223): a child (a parent named) starts again as a Baby Novice, not a Novice
+        ROWOWFamily const family = GetFamily(identity.IdentityID);
+        if (family.FatherID != 0 || family.MotherID != 0)
+            identity.JobID = ROWOW_JOB_BABY;
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok identity {} is made again after its reset: a level 1 {}; its bags, items, worn set, cart ({} slots used) and family "
+            "are kept, and it gets no start items", player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID, identity.JobID == ROWOW_JOB_BABY ?
+            "Baby Novice (its family names a parent)" : "Novice", identity.CartNum);
+    }
 }
 
 void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity)
 {
-    // Into the form's carried set, which is on the character (the arrival's, or the Ragnarok page's): the general bags, then the start items, each
-    // worn in its RO equipment position.  Once
-    if (identity.IsNewIdentityPending == false || IsROSetCarried(player) == false)
+    // A new identity's start items, each to be worn put on in its RO equipment position.  Once.  MW-DEV chunk W3b (research 19 3.3 point 7, D666): no
+    // carried set is put on the character for it any more, so this no longer waits for one.  MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6, A1/A2;
+    // W2a note 9): this runs at the arrival (at a login: inside AddPlayerToMap, while the session is still loading) and from .ro create, where W2.3 is not
+    // asked.  So only the worn items are given here (made in no inventory and put on); the general bags and the unworn items are the START STORE, done
+    // by the session update once the class's set is adopted and its inventory is loaded (RunStartStore), else mailed (no class, 30 s, a logout, the
+    // identity in use changing first)
+    if (identity.IsNewIdentityPending == false || IsLoginRefused(player) == true) // (W3b fix batch S0)
         return;
-    GiveStartBags(player);
-    // The new identity's own world equipment set, for what it starts wearing (an empty one: a reset destroyed the old)
+    // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.2, N-4): one made again after a reset keeps its gear: its kept set goes back on (what a Novice can't
+    // wear comes off at the form's next equipment check, PCCheckItem: to the bags, else by mail, O-227), and it gets no start items and no bags (the
+    // refill fills only empty bag places).  A repeated reset farms nothing
+    if (identity.IsRemadeByReset == true)
+    {
+        ActivateIdentityEquipment(player, identity);
+        identity.IsEquipmentChanged = true;
+        identity.IsNewIdentityPending = false;
+        identity.IsRemadeByReset = false;
+        return;
+    }
+    // The new identity's own world equipment set, for what it starts wearing (an empty one)
     ActivateIdentityEquipment(player, identity);
+    identity.StartStoreItems.clear();
     for (ROWOWStartItem const& startItem : StartItems)
     {
-        Item* item = nullptr;
-        GiveStartItemOrMail(player, startItem.ItemTemplateID, startItem.Amount, &item);
-        if (item == nullptr || startItem.EquipPosition == 0) // One sent by mail isn't worn
+        if (startItem.EquipPosition == 0)
+        {
+            identity.StartStoreItems.push_back({ startItem.ItemTemplateID, startItem.Amount });
             continue;
+        }
+        // W3b review S3: an item to be worn is made in no inventory and put straight on (Player::PutWorldEquipmentItem takes an item in no slot).  Stored
+        // first, it could land in a held inventory (a Ragnarok class inventory while Shared is selected), which the wear cannot take it from
         uint8 slot = GetWornSlot(startItem.EquipPosition);
-        InventoryResult result = player->WearWorldEquipmentItem(ROWOW_MAP_WORLD, slot, item);
+        Item* item = Item::CreateItem(startItem.ItemTemplateID, startItem.Amount, player);
+        InventoryResult result = item != nullptr ? player->PutWorldEquipmentItem(ROWOW_MAP_WORLD, slot, item) : EQUIP_ERR_ITEM_NOT_FOUND;
         if (result == EQUIP_ERR_OK)
+        {
             identity.ItemGUIDsByEquipPosition[startItem.EquipPosition] = item->GetGUID().GetCounter();
-        else
-            LOG_ERROR("module.ROWOW", "GiveNewIdentityStartItems: {}'s start item {} couldn't be worn in slot {} ({}): it stays in the bags", player->GetName(),
-                item->GetEntry(), slot, uint32(result));
+            SendNewROItem(player, item, item->GetCount()); // Item::CreateItem clamps the count to the stack size
+            player->ItemAddedQuestCheck(item->GetEntry(), item->GetCount()); // (W3b fix batch N8: as a stored one counts)
+            continue;
+        }
+        // Never saved (ITEM_NEW, in no slot or queue; PutWorldEquipmentSetItem's refusals touch only its owner field): gone with the object.  The start
+        // store (the class inventory, else the mail) gets one in its place
+        delete item;
+        LOG_ERROR("module.ROWOW", "GiveNewIdentityStartItems: {}'s start item {} couldn't be worn in slot {} ({}): given by the start store instead", player->GetName(),
+            startItem.ItemTemplateID, slot, uint32(result));
+        identity.StartStoreItems.push_back({ startItem.ItemTemplateID, startItem.Amount });
     }
     identity.IsEquipmentChanged = true;
     identity.IsNewIdentityPending = false;
+    // The start store (the bags are always part of it).  Integrator I-5: a crash before the store or the mail loses these (no set item); this line is what
+    // a Game Master gives them back from
+    identity.IsStartStorePending = true;
+    identity.StartStoreWaitStartMS = 0;
+    GetClassLinks(player)->IsStartStorePending = true;
+    std::string itemsText;
+    for (std::pair<uint32, uint32> const& startItem : identity.StartStoreItems)
+        itemsText += Acore::StringFormat("{}{} x{}", itemsText.empty() == true ? "" : ", ", startItem.first, startItem.second);
+    LOG_INFO("module.ROWOW", "{} ({}): new Ragnarok identity {} (class {}): its start store waits for the session update: {} Adventurer's Bags (entry {}) and the start "
+        "items not worn: {} (if they are lost, a Game Master gives them back from this line)", player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID,
+        identity.ClassID, ROWOW_START_BAG_COUNT, StartBagItemTemplateID, itemsText.empty() == true ? std::string("none") : itemsText);
 }
 
-void ROWOWMod::GiveStartItemOrMail(Player* player, uint32 itemTemplateID, uint32 amount, Item** itemOut)
+void ROWOWMod::RunStartStore(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links)
 {
-    // Into the bags, or with no room, by mail (the mail is the character's, taken out of the form)
-    Item* item = nullptr;
-    ItemPosCountVec itemDestination;
-    if (player->CanStoreNewItem(NULL_BAG, NULL_SLOT, itemDestination, itemTemplateID, amount) == EQUIP_ERR_OK)
-    {
-        item = player->StoreNewItem(itemDestination, itemTemplateID, true);
-        if (item != nullptr)
-            SendNewROItem(player, item, amount);
-    }
-    if (itemOut != nullptr)
-        *itemOut = item;
-    if (item != nullptr)
+    // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6, D666; W2.3).  The session update, after the adoption pass, the player settled.  The invariant: no
+    // W2.3 into a class inventory whose identity is not adopted.  So it waits, with no time limit, while the class's marker is not adopted (the identity's
+    // making is an adoption trigger), then up to 30 s (counted from then) while its inventory is not loaded (the arrival repair seats the class).  Then
+    // the bags into the empty bag places (GiveStartBags) and each unworn item into the class inventory (W2.3, bagPlace -1): no room, by mail; another
+    // refusal, tried again at the next update.  No class (ClassID 0: since R3 a page-made identity is always linked, so this is a fail-safe only;
+    // R3-REBASE-CHECK N4) or the 30 s passed: the unworn items by mail, no bags (the refill gives them once the class is adopted and loaded)
+    links.IsStartStorePending = identity.IsStartStorePending;
+    if (identity.IsStartStorePending == false)
         return;
+    if (identity.ClassID == 0)
+    {
+        MailStartStoreItems(player, identity, "it has no Ragnarok class");
+        return;
+    }
+    if (links.AdoptedClassIDs.count(identity.ClassID) == 0)
+        return;
+    MWClassId const cls(MW_WORLD_MIDGARD, identity.ClassID);
+    uint8 const inventory = player->GetCarriedInventoryOfClass(cls);
+    if (inventory == MW_CARRIED_INVENTORY_COUNT)
+    {
+        if (identity.StartStoreWaitStartMS == 0)
+            identity.StartStoreWaitStartMS = std::max<uint32>(1, getMSTime());
+        if (getMSTimeDiff(identity.StartStoreWaitStartMS, getMSTime()) < 30000)
+            return;
+        MailStartStoreItems(player, identity, "its class inventory was not loaded within 30 s");
+        return;
+    }
+    GiveStartBags(player, identity);
+    while (identity.StartStoreItems.empty() == false)
+    {
+        std::pair<uint32, uint32> const startItem = identity.StartStoreItems.front();
+        Item* stored = nullptr;
+        std::string refusal;
+        InventoryResult const result = player->StoreNewItemInCarriedInventory(inventory, startItem.first, startItem.second, -1, &stored, &refusal);
+        if (result == EQUIP_ERR_OK)
+        {
+            if (stored != nullptr)
+                SendNewROItem(player, stored, startItem.second);
+        }
+        else if (result == EQUIP_ERR_CANT_DO_RIGHT_NOW)
+        {
+            // W2.3's passing states (a switch, frozen inventories, entering, leaving, teleporting, the inventory not loaded): a later update
+            LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} x{} waits for a later update ({})", player->GetName(), player->GetGUID().GetCounter(),
+                identity.IdentityID, startItem.first, startItem.second, refusal);
+            return;
+        }
+        else
+        {
+            // No room (EQUIP_ERR_INVENTORY_FULL), or a lasting refusal (the world rule, the unique count, no template): by mail, never tried every update
+            LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} x{}: not stored in its class inventory ({}: {}): sent by mail", player->GetName(),
+                player->GetGUID().GetCounter(), identity.IdentityID, startItem.first, startItem.second, uint32(result), refusal);
+            MailStartItem(player, startItem.first, startItem.second, "your Ragnarok bags could not take it");
+        }
+        identity.StartStoreItems.erase(identity.StartStoreItems.begin());
+    }
+    identity.IsStartStorePending = false;
+    links.IsStartStorePending = false;
+    LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start store is done (class {} inventory {})", player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID,
+        identity.ClassID, uint32(inventory));
+    player->SaveToDB(false, false);
+}
+
+void ROWOWMod::MailStartStoreItems(Player* player, ROWOWIdentity& identity, char const* why)
+{
+    // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): the start store given up: its unworn items by mail, never a bag (S2: the refill gives the bags)
+    for (std::pair<uint32, uint32> const& startItem : identity.StartStoreItems)
+        MailStartItem(player, startItem.first, startItem.second, why);
+    LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start store is given up ({}): {} start items sent by mail, no bag (the refill gives them later)", player->GetName(),
+        player->GetGUID().GetCounter(), identity.IdentityID, why, identity.StartStoreItems.size());
+    identity.StartStoreItems.clear();
+    identity.IsStartStorePending = false;
+    if (ROWOWClassLinks* links = player->CustomData.Get<ROWOWClassLinks>("ROWOWClassLinks"))
+        links->IsStartStorePending = false;
+}
+
+void ROWOWMod::MailStartItem(Player* player, uint32 itemTemplateID, uint32 amount, char const* why)
+{
+    // A start item by mail (the mail is the character's, taken out of the form), in a transaction of its own.  MW-DEV chunk W3b phase B fix batch (review
+    // N5): the body says why (the store's own words: no room, no class, 30 s, a logout, a reset, the identity in use changing)
     CharacterDatabaseTransaction mailTrans = CharacterDatabase.BeginTransaction();
-    MailDraft draft("Ragnarok Online", "Your bags were too full for this, so it was sent to you here.");
+    MailDraft draft("Ragnarok Online", Acore::StringFormat("A start item of your Ragnarok identity was sent to you here ({}).", why));
     if (Item* mailItem = Item::CreateItem(itemTemplateID, amount, player))
     {
         mailItem->SaveToDB(mailTrans);
@@ -2750,174 +2872,127 @@ void ROWOWMod::GiveStartItemOrMail(Player* player, uint32 itemTemplateID, uint32
     CharacterDatabase.CommitTransaction(mailTrans);
 }
 
-void ROWOWMod::GiveStartBags(Player* player)
+void ROWOWMod::GiveStartBags(Player* player, ROWOWIdentity& identity)
 {
-    // RO has 100 inventory entries of up to 30,000, a new Warcraft character a 16 slot backpack, so a new identity is given a few general bags
-    // (Nathan 2026-11-02).  Each goes in an empty bag slot; once those are taken, into the bags, and with no room there, by mail
+    // RO has 100 inventory entries of up to 30,000, a new Warcraft character a 16 slot backpack, so a Ragnarok identity's class bags hold a few general
+    // bags (Nathan 2026-11-02, D666: the Adventurer's Bags, ROWOW_START_BAG_COUNT of StartBagItemTemplateID).  MW-DEV chunk W3b: they go only into the
+    // EMPTY bag places of the identity's class inventory, and are never mailed (review S2: a mailed or stored bag would be an extra bag once the refill
+    // fills the places).  A place that is taken, or no class inventory loaded, gets none now: the refill gives it later.  MW-DEV chunk W3b phase B: from
+    // the start store only (the session update), into the loaded inventory of the identity's class (FillEmptyBagPlaces)
+    if (identity.ClassID == 0)
+        return;
+    uint8 const inventory = player->GetCarriedInventoryOfClass(MWClassId(MW_WORLD_MIDGARD, identity.ClassID));
+    if (inventory != MW_CARRIED_INVENTORY_COUNT)
+        FillEmptyBagPlaces(player, inventory, "a new identity's start bags");
+}
+
+uint32 ROWOWMod::FillEmptyBagPlaces(Player* player, uint8 inventory, char const* why)
+{
+    // MW-DEV chunk W3b phase B (D666, PHASEB-PLAN 6; W2.3 with bagPlace 0-3).  Each EMPTY bag place of a loaded class inventory gets an Adventurer's Bag.
+    // Empty: selected, its stock bag place holds nothing; held, no held bag is at that place.  A place reserved by the loader is not visible here: W2.3
+    // refuses it (logged; the next trigger tries again).  Never mailed, never into Shared.  One line per bag.  The session update only (W2.3 is asked in
+    // the world, never from a load or logout hook).  The bags given
+    if (StartBagItemTemplateID == 0 || inventory == MW_CARRIED_INVENTORY_SHARED || inventory >= MW_CARRIED_INVENTORY_COUNT ||
+        player->IsCarriedInventoryLoaded(inventory) == false)
+        return 0;
+    bool const isSelected = player->GetSelectedCarriedInventory() == inventory;
+    uint32 givenCount = 0;
+    for (uint8 bagPlace = 0; bagPlace < std::min<uint8>(ROWOW_START_BAG_COUNT, INVENTORY_SLOT_BAG_END - INVENTORY_SLOT_BAG_START); bagPlace++)
+    {
+        bool isTaken = false;
+        if (isSelected == true)
+            isTaken = player->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(INVENTORY_SLOT_BAG_START + bagPlace)) != nullptr;
+        else
+            player->ForEachCarriedItem(uint8(1u << inventory), [player, bagPlace, &isTaken](Item* item, uint8 /*itemInventory*/)
+            {
+                uint8 heldInventory = MW_CARRIED_INVENTORY_COUNT;
+                uint8 heldPlace = 0;
+                if (player->IsHeldCarriedBag(item, &heldInventory, &heldPlace) == false || heldPlace != bagPlace)
+                    return true;
+                isTaken = true;
+                return false;
+            });
+        if (isTaken == true)
+            continue;
+        Item* stored = nullptr;
+        std::string refusal;
+        InventoryResult const result = player->StoreNewItemInCarriedInventory(inventory, StartBagItemTemplateID, 1, int8(bagPlace), &stored, &refusal);
+        if (result != EQUIP_ERR_OK)
+        {
+            LOG_INFO("module.ROWOW", "{} ({}): {}: no Adventurer's Bag into inventory {}'s bag place {} ({}: {})", player->GetName(), player->GetGUID().GetCounter(), why,
+                uint32(inventory), uint32(bagPlace), uint32(result), refusal);
+            continue;
+        }
+        givenCount++;
+        if (stored != nullptr)
+            SendNewROItem(player, stored, 1);
+        LOG_INFO("module.ROWOW", "{} ({}): {}: an Adventurer's Bag (entry {}) into inventory {}'s bag place {} ({})", player->GetName(), player->GetGUID().GetCounter(), why,
+            StartBagItemTemplateID, uint32(inventory), uint32(bagPlace), isSelected == true ? "selected" : "held");
+    }
+    return givenCount;
+}
+
+void ROWOWMod::RunBagRefill(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links)
+{
+    // MW-DEV chunk W3b phase B (D666, O-106 yes: older characters' classes get their Adventurer's Bags too; PHASEB-PLAN 6; Integrator I-1).  The session
+    // update, after the adoption pass and the start store; asked by the login, a class switch's end and an adoption.  Every linked class whose set is
+    // adopted (AdoptedClassIDs: never before, so no W2.3 goes into an inventory whose identity is not adopted), whose identity is made, whose inventory is
+    // loaded, and whose identity has no start store waiting (that store gives its bags): its empty bag places filled.  State 0 identities included.  One
+    // pass per request; a refusal waits for the next request
+    if (links.IsRefillPending == false)
+        return;
+    links.IsRefillPending = false;
     if (StartBagItemTemplateID == 0)
         return;
-    for (uint32 bagIndex = 0; bagIndex < ROWOW_START_BAG_COUNT; bagIndex++)
+    for (auto const& linkPair : links.LinksByClassID)
     {
-        uint16 equipDestination = 0;
-        if (player->CanEquipNewItem(NULL_SLOT, equipDestination, StartBagItemTemplateID, false) == EQUIP_ERR_OK)
-        {
-            if (Item* bag = player->EquipNewItem(equipDestination, StartBagItemTemplateID, true))
-            {
-                SendNewROItem(player, bag, 1);
-                continue;
-            }
-        }
-        GiveStartItemOrMail(player, StartBagItemTemplateID, 1, nullptr);
+        uint16 const classID = linkPair.first;
+        if (links.AdoptedClassIDs.count(classID) == 0 || IsLinkedIdentityMade(player, identity, linkPair.second.IdentityID) == false)
+            continue;
+        if (linkPair.second.IdentityID == identity.IdentityID && identity.IsStartStorePending == true)
+            continue;
+        uint8 const inventory = player->GetCarriedInventoryOfClass(MWClassId(MW_WORLD_MIDGARD, classID));
+        if (inventory == MW_CARRIED_INVENTORY_COUNT)
+            continue;
+        FillEmptyBagPlaces(player, inventory, Acore::StringFormat("the refill of Ragnarok class {}", classID).c_str());
     }
 }
 
-void ROWOWMod::UpdateCarriedSet(Player* player, ROWOWIdentity& identity)
+bool ROWOWMod::IsROGearWearable(Player const* player) const
 {
-    // The character and its RO identity each have their own carried set: the backpack, the bag slots and the bags' items (the worn equipment, keyring,
-    // currencies, bank and buyback stay the character's).  The side the character is on has its set on it, and the other is put away (StowedItems),
-    // each item as it is with its place, and comes back to it (Nathan 2026-11-02).  A new identity's set starts empty, and the arrival gives the start
-    // bags and items.  The changed rows (the bags', the items', the put away set's and carried_set) are written only by a save of the inventory, in its
-    // transaction (SaveIdentityStowedItems), so whenever the server stops the database has each item in exactly one place.  Runs where the form
-    // changes: the world thread (a login, a map change, a command), with the maps idle
-    // The form's set is also on the character while the Ragnarok page shows it (IsViewingROSet)
-    // MW-DEV chunk W3a (research 19 section 3.4: the cut and the swap are never both on): a character with any identity cut swaps nothing, for any of its
-    // identities.  A cut identity's set waits in the pending table, its record rows still hold items' guids in the put away table's key (an item stowed
-    // again would clash with them and fail the save), and no set is moved, mailed or set apart (TakeCarriedSet, PutCarriedSet, MailCarriedItems)
-    if (identity.IsCarriedSetCut == true || identity.IsCharacterCarriedSetCut == true)
-        return;
-    uint8 carriedSet = (identity.IsInForm == true || identity.IsViewingROSet == true) ? ROWOW_CARRIED_SET_RO : ROWOW_CARRIED_SET_WOW;
-    if (identity.CarriedSet == carriedSet || (identity.CarriedSet == ROWOW_CARRIED_SET_NONE && carriedSet == ROWOW_CARRIED_SET_WOW))
-        return;
-    // MW-DEV chunk W3a (review M1): memory is not the only gate.  With markers in the database, ask it before any item moves: the character's markers (an
-    // identity whose flags were lost), and the record rows of every cut identity against what would be stowed (an item traded from a cut character)
-    if (HasCarriedSetCutMarkers() == true)
-    {
-        if (IsCharacterCarriedSetCut(player->GetGUID().GetCounter()) == true)
-        {
-            LOG_ERROR("module.ROWOW", "Carried set of {} ({}): identity {} had no cut flag in memory but the character has a carried-set cut marker: no set is swapped",
-                player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID);
-            identity.IsCharacterCarriedSetCut = true; // (Not IsCarriedSetCut: its column was loaded as a live value, and is written back as it was)
-            return;
-        }
-        if (uint32 recordItemID = GetCarriedItemInCutRecord(player))
-        {
-            LOG_ERROR("module.ROWOW", "Carried set of {} ({}): identity {}: item {} in the bags is named by a cut identity's record row, so no set is swapped (it "
-                "would clash with that row's key at the save)", player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID, recordItemID);
-            // Review S8: the player is told, naming the item (a GM sees the count in .ro carried check)
-            std::string itemName = Acore::StringFormat("item {}", recordItemID);
-            if (Item* recordItem = player->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(recordItemID)))
-                itemName = recordItem->GetTemplate()->Name1;
-            ChatHandler(player->GetSession()).PSendSysMessage("Your Ragnarok Online bags cannot be swapped while you carry {}: it came from a character whose carried "
-                "set has been moved to the new class inventories. Ask a Game Master.", itemName);
-            return;
-        }
-    }
-
-    // Nothing in the bags may be in use as they change (the form change already stopped casts): a trade offering them, the loot of one being opened
-    if (player->GetTradeData() != nullptr)
-        player->TradeCancel(true);
-    if (ObjectGuid lootGUID = player->GetLootGUID())
-        player->GetSession()->DoLootRelease(lootGUID);
-
-    std::vector<ROWOWStowedItem> takenItems = TakeCarriedSet(player);
-    std::vector<Item*> unplacedItems;
-    if (identity.CarriedSet == ROWOW_CARRIED_SET_NONE && identity.IsNewIdentityPending == false)
-    {
-        // An identity from before the sets were apart, its RO items (the converter's RO item range, its bags with them) mixed in with the character's.
-        // The character's things become its set, each in its place (one that was in an RO bag where there's room), and are put away; the RO things
-        // become the form's set, each in its place, the RO bags in the bag slots.  None is put away yet, but any that were go in too, so none is lost
-        takenItems.insert(takenItems.end(), identity.StowedItems.begin(), identity.StowedItems.end());
-        identity.StowedItems.clear();
-        std::vector<ROWOWStowedItem> characterItems;
-        std::vector<ROWOWStowedItem> identityItems;
-        for (ROWOWStowedItem takenItem : takenItems)
-        {
-            uint32 itemTemplateID = takenItem.StowedItem->GetEntry();
-            if (MWWorlds::GetItemWorld(itemTemplateID) != MW_WORLD_MIDGARD)
-            {
-                characterItems.push_back(takenItem);
-                continue;
-            }
-            if (takenItem.StowedItem->ToBag() != nullptr && IsCarriedBagSlot(takenItem.Bag, takenItem.Slot) == false)
-                takenItem.Slot = NULL_SLOT; // An RO bag given while the bag slots were full goes in one now
-            identityItems.push_back(takenItem);
-        }
-        std::vector<Item*> unplacedCharacterItems = PutCarriedSet(player, characterItems, false);
-        identity.StowedItems = TakeCarriedSet(player);
-        unplacedItems = PutCarriedSet(player, identityItems, true);
-        // The character's things its own set has no room for stay with the form's rather than leave the bags
-        PutCarriedItemsAnywhere(player, unplacedCharacterItems, false, unplacedItems);
-        LOG_INFO("module.ROWOW", "Carried set of {}: set apart, {} of the character's things put away and {} of the identity's in the bags ({} of the character's stay with them)",
-            player->GetName(), identity.StowedItems.size(), identityItems.size(), unplacedCharacterItems.size());
-    }
-    else
-    {
-        unplacedItems = PutCarriedSet(player, identity.StowedItems, false);
-        identity.StowedItems = takenItems;
-    }
-    // Only a set saved wrong (or a mixed one too full) leaves anything with no room
-    MailCarriedItems(player, unplacedItems);
-    // MW-DEV chunk W1 (TODO T127): the core's freeze follows the set in the stock slots (IsROSetInCarriedSlots below); the client's flag is told now, or
-    // at the player's next update when the character isn't in the world (an arrival's hook runs before it's on the map)
-    bool isFreezeChanged = identity.CarriedSet == ROWOW_CARRIED_SET_RO || carriedSet == ROWOW_CARRIED_SET_RO;
-    identity.CarriedSet = carriedSet;
-    identity.AreStowedItemsChanged = true;
-    if (isFreezeChanged == true)
-    {
-        identity.IsCarriedFreezeMessagePending = true;
-        SendCarriedFreezeChange(player, identity);
-    }
-}
-
-bool ROWOWMod::IsROSetCarried(Player* player) const
-{
+    // MW-DEV chunk W3b (D587, RE2): the identity in use is loaded and made, and linked to a Ragnarok class that is in a class slot.  In the form the
+    // Primary is a Midgard class and the identity in use is its class's; out of it, the class needs to be in a slot.  Its bags are no longer a question
+    // (the carried sets are gone): the gear comes from wherever the bags in the stock slots hold it
+    if (player == nullptr)
+        return false;
     ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-    return identity != nullptr && (identity->IsInForm == true || identity->IsViewingROSet == true) && identity->CarriedSet == ROWOW_CARRIED_SET_RO;
+    if (identity == nullptr || identity->IsLoaded == false || identity->Exists == false || identity->ClassID == 0)
+        return false;
+    MWClassId const cls(MW_WORLD_MIDGARD, identity->ClassID);
+    for (MWActiveClass const* slot : { &player->GetPrimaryClass(), &player->GetSecondaryClass(), &player->GetBonusClass() })
+        if (slot->IsSet() && slot->cls == cls)
+            return true;
+    return false;
 }
 
-namespace
+bool ROWOWMod::IsMidgardClassInventorySelected(Player const* player) const
 {
-    // MW-DEV chunk W1 (MWDevNotes research 19 section 5, D581; TODO T127, T143 c): the test the core asks (Player::AreCarriedSlotsBorrowed, test 2) for
-    // whether the form's carried set is in the stock carried slots: CarriedSet, what is in them, never IsROSetCarried, which also asks the form or the
-    // page and is false for a character saved in the form until its arrival has entered the form.  A plain read of the identity in the player's custom
-    // data, as IsInROForm: never GetIdentity, which loads (blocking reads, a class link) and must not run from a store's test or in the middle of the
-    // core's login load.  So before the identity's first load in a session (the login's arrival hook, OnPlayerSendInitialPacketsBeforeAddToMap, loads it)
-    // this answers false: the core's load and the login's 0x547 see no set; the load marks the message (LoadIdentityRows) and the next update sends it.
-    // Threads: the caller's, which is the player's own (its map thread, or the world thread at a login, a command or a map change); CarriedSet is
-    // written only by UpdateCarriedSet and the load, on the player's own thread too
-    bool IsROSetInCarriedSlots(Player* player)
-    {
-        if (player == nullptr)
-            return false;
-        ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-        return identity != nullptr && identity->IsLoaded == true && identity->CarriedSet == ROWOW_CARRIED_SET_RO;
-    }
-}
-
-void ROWOWMod::RegisterCarriedSlotsUser()
-{
-    // At startup (OnAfterConfigLoad, only while the module is enabled), before any session exists: the core's registry is read only after
-    Player::RegisterCarriedSlotsUser(&IsROSetInCarriedSlots);
-}
-
-void ROWOWMod::SendCarriedFreezeChange(Player* player, ROWOWIdentity& identity)
-{
-    // The core sends SMSG_MW_INVENTORY (its frozen flag) only once the login's message went and with the character in the world: an arrival's hook
-    // (EnterROForm, LeaveROForm) runs before the character is on the map, and a login's load after the login's message, so the flag then waits for the
-    // player's next update (ROWOW_ItemScripts.cpp OnPlayerUpdate).  The player's own thread
-    if (identity.IsCarriedFreezeMessagePending == false || player->IsInWorld() == false || player->GetSession() == nullptr ||
-        player->GetSession()->PlayerLoading() == true || player->GetSession()->PlayerLogout() == true)
-        return;
-    identity.IsCarriedFreezeMessagePending = false;
-    player->OnCarriedFreezeChanged();
+    // The selected carried inventory (the stock slots) is a class inventory loaded for a Midgard class.  Shared (0) is no class's
+    uint8 world = 0;
+    uint32 key = 0;
+    return player != nullptr && player->GetSelectedCarriedInventory() != MW_CARRIED_INVENTORY_SHARED &&
+        player->GetCarriedInventoryClass(player->GetSelectedCarriedInventory(), world, key) == true && world == MW_WORLD_MIDGARD;
 }
 
 bool ROWOWMod::IsStartBagMoveRefused(Player* player, uint8 sourceBag, uint8 sourceSlot, uint8 destinationBag, uint8 destinationSlot) const
 {
-    // The form's Adventurer's Bags can't be taken off, in the RO world or on the Ragnarok page (Nathan 2026-11-04): one only changes places with another
-    // bag slot.  A move puts each of its two places' items in the other, so a bag slot holding one may only meet another bag slot (a destroy, or a move to
-    // anywhere in the bags, has no bag slot on its other side)
-    if (StartBagItemTemplateID == 0 || IsROSetCarried(player) == false)
+    // MW-DEV chunk W3b (RB3 re-expressed, D586): with a Midgard class inventory selected, its Adventurer's Bags can't be taken off: one only changes places
+    // with another bag place.  A move puts each of its two places' items in the other, so a bag place holding one may only meet another bag place (a
+    // destroy, or a move to anywhere in the bags, has no bag place on its other side).  Any character, in the form or out of it.  MW-DEV chunk W3b phase
+    // B (W2.6, W2a note 7, plan A5): the class inventory's held bag places (not selected) are the core's carried moves, which ask the class handler's
+    // MayBagLeaveCarriedBagPlace and MayCarriedBagPlaceHold (ROWOW_ClassHandler.cpp); a selected stock bag place leaving by the core's move is refused by
+    // the core before any destination, so the 0x549 move needs nothing here.  This packet filter stays for the stock item opcodes (the sale included)
+    if (StartBagItemTemplateID == 0 || IsMidgardClassInventorySelected(player) == false)
         return false;
     auto isStartBagAt = [player, this](uint8 bag, uint8 slot)
     {
@@ -2929,10 +3004,10 @@ bool ROWOWMod::IsStartBagMoveRefused(Player* player, uint8 sourceBag, uint8 sour
     return isStartBagAt(destinationBag, destinationSlot) == true && IsCarriedBagSlot(sourceBag, sourceSlot) == false;
 }
 
-void ROWOWMod::StartViewingROSet(Player* player)
+void ROWOWMod::ShowRagnarokPage(Player* player)
 {
-    // The Ragnarok page is shown (.ro view 1): the form's carried set on the character, so the page's equipment slots and the bags are the identity's.
-    // Not in combat or dead (the character's own bags are what it fights with), nor while an item is in use (a trade, a loot window)
+    // The Ragnarok page is shown (.ro view 1; MW-DEV chunk R3: no save slot is picked any more): its values, the identity's equipment, cards and head.  MW-DEV
+    // chunk W3b: nothing is put on the character for it (the carried sets are gone; the page's "B" answer went with them)
     ROWOWIdentity* identity = GetIdentity(player);
     if (IsEnabled == false || identity->IsInForm == true)
         return;
@@ -2941,23 +3016,6 @@ void ROWOWMod::StartViewingROSet(Player* player)
         SendRagnarokPageToClient(player);
         return;
     }
-    char const* blockedText = nullptr;
-    if (player->IsInCombat() == true)
-        blockedText = "You can't open your Ragnarok Online character's bags in combat.";
-    else if (player->IsAlive() == false)
-        blockedText = "You can't open your Ragnarok Online character's bags while dead.";
-    else if (player->IsBeingTeleported() == true || player->GetTradeData() != nullptr || player->GetLootGUID() || player->IsNonMeleeSpellCast(false) == true)
-        blockedText = "You can't open your Ragnarok Online character's bags right now.";
-    if (blockedText != nullptr)
-    {
-        SendRagnarokPageToClient(player, blockedText);
-        return;
-    }
-    if (identity->IsViewingROSet == false)
-    {
-        identity->IsViewingROSet = true;
-        UpdateCarriedSet(player, *identity);
-    }
     UpdatePageAreaName(*identity);
     SendRagnarokPageToClient(player);
     SendEquipmentToClient(player, *identity, true);
@@ -2965,40 +3023,31 @@ void ROWOWMod::StartViewingROSet(Player* player)
     SendHairToClient(player);
 }
 
-void ROWOWMod::StopViewingROSet(Player* player)
-{
-    // The page is closed (.ro view 0), or the character does something its own set is for (CanPacketReceive's list, combat, a teleport, death, logging
-    // out): its own carried set back on it, the form's put away
-    ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-    if (identity == nullptr || identity->IsViewingROSet == false)
-        return;
-    identity->IsViewingROSet = false;
-    UpdateCarriedSet(player, *identity);
-    SendRagnarokPageToClient(player);
-}
-
-void ROWOWMod::SendRagnarokPageToClient(Player* player, char const* blockedText)
+void ROWOWMod::SendRagnarokPageToClient(Player* player)
 {
     // ROWOWPAGE: "N" with no identity yet in any save slot (the page then has the hair picked), "M<tab><hair style><tab><hair color>" with none in the
-    // slot in use but one in another (a new one here has their head: no hair to pick), "B<tab><why>" when the bags can't be opened now, else "V" (its carried set is on the character) or "C" (put
-    // away), then "<tab><illusion job key of the job sprite shown: GetIdentityLookJob><tab><job name><tab><base level><tab><job level><tab><zeny><tab><base exp><tab><HP><tab><SP><tab><STR>,<AGI>,
-    // <VIT>,<INT>,<DEX>,<LUK><tab><area>" (the HP and SP as saved: past any maximum for a new identity, which is full).  The save slots' list comes first
+    // slot in use but one in another (a new one here has their head: no hair to pick), else "C", then "<tab><illusion job key of the job sprite shown:
+    // GetIdentityLookJob><tab><job name><tab><base level><tab><job level><tab><zeny><tab><base exp><tab><HP><tab><SP><tab><STR>,<AGI>,<VIT>,<INT>,<DEX>,
+    // <LUK><tab><area>" (the HP and SP as saved: past any maximum for a new identity, which is full).  MW-DEV chunk R3: no save slot list (ROWOWSLOTS) is
+    // sent any more, and the empty identity gets "B" with its text (below; until R5 removes the page).  MW-DEV chunk
+    // W3b: "V" (the form's carried set on the character) and "B" (its bags couldn't be opened) are retired with the carried sets: never sent
     ROWOWIdentity* identity = GetIdentity(player);
-    SendIdentitySlotsToClient(player);
     std::string addonMessage;
-    if (identity->Exists == false && HasOtherIdentity(player, *identity) == true)
+    // MW-DEV chunk R3 (R3-PLAN C7; until R5 removes the page): with the empty identity in use the page has no character to show or make.  "B" with its text
+    // (the addon shows a "B" answer as a message with Try Again, never Create Character; W3b retired "B" for the bags, so no binary sends it for that)
+    if (identity->IdentityID == 0)
+        addonMessage = "ROWOWPAGE\tB\tTake a Ragnarok Online class to play one of your Ragnarok Online characters.";
+    else if (identity->Exists == false && HasOtherIdentity(player, *identity) == true)
         addonMessage = fmt::format("ROWOWPAGE\tM\t{}\t{}", identity->HairStyle, identity->HairColor);
     else if (identity->Exists == false)
         addonMessage = "ROWOWPAGE\tN";
-    else if (blockedText != nullptr)
-        addonMessage = fmt::format("ROWOWPAGE\tB\t{}", blockedText);
     else
     {
         ROWOWJob const* job = GetJob(identity->JobID);
         std::string lookJobKey = GetOutfitIllusionJobKey(player); // An outfit on is the body shown, the picture's too
         if (lookJobKey.empty() == true)
             lookJobKey = GetIdentityLookJobKey(player);
-        addonMessage = fmt::format("ROWOWPAGE\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{},{},{},{},{},{}\t{}", identity->IsViewingROSet == true ? "V" : "C",
+        addonMessage = fmt::format("ROWOWPAGE\tC\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{},{},{},{},{},{}\t{}",
             lookJobKey, job != nullptr ? job->Name : "?", identity->BaseLevel, identity->JobLevel, identity->Zeny, identity->BaseExp,
             identity->HP, identity->SP, identity->Stats[0], identity->Stats[1], identity->Stats[2], identity->Stats[3], identity->Stats[4], identity->Stats[5],
             identity->PageAreaName);
@@ -3024,19 +3073,25 @@ void ROWOWMod::UpdatePageAreaName(ROWOWIdentity& identity) const
 
 bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor)
 {
-    // The Ragnarok page's character creation (.ro create): a new Novice with the hair picked, given its general bags and start items in its carried set
-    // (which the page then shows), and saved with them.  It goes into the RO world by the page's Enter button, to the training ground
+    // The Ragnarok page's character creation (.ro create): a new Novice with the hair picked, given its start items (GiveNewIdentityStartItems: the worn
+    // ones now; MW-DEV chunk W3b phase B, A2: its bags and unworn items by the session update's start store, one code path with the arrival's), and saved.  It goes into the RO world by the page's Enter button, to the training ground
     ROWOWIdentity* identity = GetIdentity(player);
-    if (IsEnabled == false || identity->Exists == true || identity->IsInForm == true || IsROMap(player->GetMapId()) == true)
+    if (IsEnabled == false || IsLoginRefused(player) == true || identity->Exists == true || identity->IsInForm == true || IsROMap(player->GetMapId()) == true)
         return false;
+    // MW-DEV chunk R3 (R3-PLAN N7; K1): never for the empty identity (its rows would be made and saved under ID 0).  An identity is a Ragnarok class's
+    if (identity->IdentityID == 0)
+    {
+        ChatHandler(player->GetSession()).SendNotification("Take a Ragnarok Online class to play one of your Ragnarok Online characters.");
+        SendRagnarokPageToClient(player);
+        return false;
+    }
     // One head for every save slot (Nathan 2026-11-09): the hair is picked for the character's first identity only, and one made beside others has theirs
     bool isHairPicked = HasOtherIdentity(player, *identity) == false;
     if (isHairPicked == true && HeadSpellIDsByKey.find(GetHeadKey(hairStyle, hairColor, ROWOWGetOwnGender(player) == GENDER_MALE)) == HeadSpellIDsByKey.end())
         return false;
     if (player->IsInCombat() == true || player->IsAlive() == false || player->IsBeingTeleported() == true)
         return false;
-    InitNewIdentity(*identity);
-    identity->IsNewIdentityPending = true;
+    MakeNewIdentity(player, *identity); // MW-DEV chunk W3b phase B: InitNewIdentity, IsNewIdentityPending, a reset's kept things (O-162)
     ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again): its record follows
     if (isHairPicked == true)
     {
@@ -3044,13 +3099,11 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
         identity->HairColor = uint8(hairColor);
     }
     RecordJobHistory(player, *identity, identity->JobID);
-    identity->IsViewingROSet = true;
-    UpdateCarriedSet(player, *identity);
     GiveNewIdentityStartItems(player, *identity);
     player->SaveToDB(false, false);
     UpdatePageAreaName(*identity);
     LOG_INFO("module.ROWOW", "{} made a Ragnarok Online character on the Ragnarok page (hair {} {}, {})", player->GetName(), identity->HairStyle, identity->HairColor,
-        isHairPicked == true ? "picked" : "its other save slots'");
+        isHairPicked == true ? "picked" : "its other identities'");
     SendSpriteJobsToClient(player);
     SendRagnarokPageToClient(player);
     SendEquipmentToClient(player, *identity, true);
@@ -3059,37 +3112,17 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
     return true;
 }
 
-void ROWOWMod::SendIdentitySlotsToClient(Player* player)
-{
-    // ROWOWSLOTS: "<slot in use>", then for each slot "<tab><name><tab>E<tab><job name><tab><job level>" with an identity, "<tab><name><tab>N<tab><tab>"
-    // with none yet
-    // MW-DEV chunk R2 (R2-PLAN A15): a slot's identity as its summary says (the slot in use: the identity itself).  R3 deletes this with the picker
-    ROWOWIdentity* identity = GetIdentity(player);
-    ROWOWIdentitySummaries const* summaries = GetIdentitySummaries(player);
-    std::string addonMessage = fmt::format("ROWOWSLOTS\t{}", identity->Slot);
-    for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-    {
-        ROWOWIdentitySlot const& identitySlot = identity->Slots[slotIndex];
-        bool isInUse = IsIdentitySlotInUse(*identity, slotIndex); // MW-DEV 10.3: a class's identity in no slot may be the one in use
-        auto summaryIter = identitySlot.IdentityID != 0 ? summaries->ByID.find(identitySlot.IdentityID) : summaries->ByID.end();
-        bool exists = isInUse == true ? identity->Exists : summaryIter != summaries->ByID.end();
-        ROWOWJob const* job = exists == true ? GetJob(isInUse == true ? identity->JobID : summaryIter->second.Facts.JobID) : nullptr;
-        if (exists == true)
-            addonMessage += fmt::format("\t{}\tE\t{}\t{}", identitySlot.Name, job != nullptr ? job->Name : "?", isInUse == true ? identity->JobLevel :
-                summaryIter->second.Facts.JobLevel);
-        else
-            addonMessage += fmt::format("\t{}\tN\t\t", identitySlot.Name);
-    }
-    WorldPacket data;
-    ChatHandler::BuildChatPacket(data, CHAT_MSG_SYSTEM, LANG_ADDON, nullptr, nullptr, addonMessage);
-    player->SendDirectMessage(&data);
-}
-
-char const* ROWOWMod::GetIdentitySlotBlockedText(Player* player, ROWOWIdentity const& identity) const
+char const* ROWOWMod::GetIdentityChangeBlockedText(Player* player, ROWOWIdentity const& identity) const
 {
     // Out of the RO world only (the Ragnarok page), with nothing under way that the identity's things or the character's bags are in
     if (identity.IsInForm == true || IsROMap(player->GetMapId()) == true)
         return "You can't change your Ragnarok Online character in the Ragnarok Online world.";
+    return GetIdentityBusyBlockedText(player, identity);
+}
+
+char const* ROWOWMod::GetIdentityBusyBlockedText(Player* player, ROWOWIdentity const& identity) const
+{
+    // GetIdentityChangeBlockedText's tests after the place (MW-DEV chunk R3: split out for the Midgard entry's swap, GetMidgardEntryBlockedText)
     if (player->IsInCombat() == true)
         return "You can't change your Ragnarok Online character in combat.";
     if (player->IsAlive() == false)
@@ -3097,9 +3130,14 @@ char const* ROWOWMod::GetIdentitySlotBlockedText(Player* player, ROWOWIdentity c
     if (player->IsBeingTeleported() == true || player->GetTradeData() != nullptr || player->GetLootGUID() || player->IsNonMeleeSpellCast(false) == true ||
         IsWorldTravelRequested(player) == true || identity.IsLeavingForReset == true)
         return "You can't change your Ragnarok Online character right now.";
+    return GetIdentityNpcRunBlockedText(player, identity);
+}
+
+char const* ROWOWMod::GetIdentityNpcRunBlockedText(Player* player, ROWOWIdentity const& identity) const
+{
     // MW-DEV stage 10 chunk 10.3: nor while an NPC run holds this identity: its own dialog's run (NpcRun), or a run with no player of its own sleeping with
-    // this player attached (attachrid), whose context keeps pointers to the identity and its variables.  SleepingNpcRuns is the world update's, and every
-    // caller of this is on the world thread
+    // this player attached (attachrid), whose context keeps pointers to the identity and its variables (SwapIdentityInUse erases the object: they would
+    // dangle).  SleepingNpcRuns is the world update's, and every caller of this is on the world thread (the session update, a command, the arrival)
     if (identity.NpcRun != nullptr)
         return "You can't change your Ragnarok Online character while talking to someone.";
     for (std::unique_ptr<ROWOWScriptContext> const& sleepingRun : SleepingNpcRuns)
@@ -3108,122 +3146,68 @@ char const* ROWOWMod::GetIdentitySlotBlockedText(Player* player, ROWOWIdentity c
     return nullptr;
 }
 
-bool ROWOWMod::SelectIdentitySlot(Player* player, uint8 slot)
+char const* ROWOWMod::GetMidgardEntryBlockedText(Player* player, ROWOWIdentity const& identity) const
 {
-    // The page's drop-down (.ro slot): the identity in use is saved with its carried set put away, and the slot's is loaded in its place, its carried
-    // set on the character if the page showed the bags.  A slot never picked gets its identity ID (and row) now; with no identity yet the page offers
-    // to make one.  World thread, with the maps idle
-    ROWOWIdentity* identity = GetIdentity(player);
-    if (IsEnabled == false || slot < 1 || slot > ROWOW_IDENTITY_SLOT_COUNT)
-        return false;
-    if (slot == identity->Slot)
-    {
-        SendRagnarokPageToClient(player);
-        return true;
-    }
-    // MW-DEV stage 10 chunk 10.3 (research 15 R16): with a Ragnarok class in a slot, the identity in use is that class's; and none is picked while the
-    // identity in use is about to follow a class switch (the moment after one, ROWOW_ClassHandler.cpp UpdateClassIdentity)
-    if (uint16 classID = GetActiveROClassID(player); classID != 0)
-    {
-        ChatHandler(player->GetSession()).SendNotification(fmt::format("Your Ragnarok Online character is your {}'s while it is one of your classes.",
-            sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, classID))));
-        SendRagnarokPageToClient(player);
-        return false;
-    }
-    char const* blockedText = GetIdentitySlotBlockedText(player, *identity);
-    if (blockedText == nullptr && GetClassLinks(player)->IsIdentitySelectPending == true)
-        blockedText = "You can't change your Ragnarok Online character right now.";
-    if (blockedText != nullptr)
-    {
-        ChatHandler(player->GetSession()).SendNotification(blockedText);
-        SendRagnarokPageToClient(player); // The drop-down back on the slot in use
-        return false;
-    }
-
-    // The slot picked: one never picked gets its identity's ID
-    ObjectGuid::LowType guid = player->GetGUID().GetCounter();
-    uint8 oldSlot = identity->Slot;
-    bool wasPageShown = identity->IsPageShown;
-    ROWOWIdentitySlot& newIdentitySlot = identity->Slots[slot - 1];
-    if (newIdentitySlot.IdentityID == 0)
-        newIdentitySlot.IdentityID = slot == 1 ? guid : ++LastIdentityID;
-
-    // The save's transaction also writes the slots never stored and the slot picked, with what the slots share: the head goes with the character once a
-    // slot has had an identity (this one, saved with it, when no row had it yet)
-    identity = SwapIdentityInUse(player, newIdentitySlot.IdentityID, slot, [guid, slot](CharacterDatabaseTransaction trans, ROWOWIdentity& oldIdentity)
-    {
-        for (uint8 slotIndex = 0; slotIndex < ROWOW_IDENTITY_SLOT_COUNT; slotIndex++)
-        {
-            ROWOWIdentitySlot& identitySlot = oldIdentity.Slots[slotIndex];
-            if (identitySlot.IdentityID == 0 || identitySlot.IsStored == true)
-                continue;
-            std::string name = identitySlot.Name;
-            CharacterDatabase.EscapeString(name);
-            trans->Append("REPLACE INTO `mod_rowow_identity_slot` (`guid`, `slot`, `identity`, `name`) VALUES ({}, {}, {}, '{}')", guid, slotIndex + 1, identitySlot.IdentityID, name);
-            identitySlot.IsStored = true;
-        }
-        bool isHairShared = oldIdentity.IsHairShared == true || (oldIdentity.Exists == true && oldIdentity.HairStyle != 0);
-        trans->Append("REPLACE INTO `mod_rowow_identity_character` (`guid`, `slot`, `zeny`, `hair_style`, `hair_color`, `sprite_job`, `peco_mount_look`, `autoloot`, `hp_regen_type`, `sp_regen_rule`, `hidden_looks`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
-            guid, slot, oldIdentity.Zeny, isHairShared == true ? oldIdentity.HairStyle : 0, isHairShared == true ? oldIdentity.HairColor : 0, oldIdentity.SpriteJobID,
-            oldIdentity.IsPecoMountLookEnabled == true ? 1 : 0, oldIdentity.IsAutolootEnabled == true ? 1 : 0, oldIdentity.IsWarcraftHPRegen == true ? 0 : 1,
-            oldIdentity.IsFiveSecondRuleSPRegen == true ? 1 : 0, oldIdentity.HiddenLookMask);
-    });
-    LOG_INFO("module.ROWOW", "{} changed Ragnarok Online save slot {} for {} ({}, identity {})", player->GetName(), oldSlot, slot,
-        identity->Exists == true ? "an identity" : "none yet", identity->IdentityID);
-
-    // On the open page the slot's bags are shown, whatever the last slot had (an empty one has no bags to have been viewing; Nathan 2026-11-09)
-    identity->IsPageShown = wasPageShown;
-    if (wasPageShown == true)
-        StartViewingROSet(player);
-    else
-        SendRagnarokPageToClient(player);
-    SendROStatusToClient(player);
-    SendHairToClient(player);
-    return true;
+    // MW-DEV chunk R3 (R3-PLAN C5; R3-DESIGN-CHECK S3, S4, S8): the one exception to "out of the Ragnarok world only": the Primary's identity coming into use
+    // on a Ragnarok map, out of the form, so the form can start (the arrival, or the session update after it).  From the empty identity nothing is saved
+    // and no item moves, so only an NPC run holding it refuses (S4: a character that arrives in combat or dies is not left without the form for it).  From
+    // a made identity (a stale one, S8: its exit swap was still waiting; or an astral Secondary's) the swap saves it: every other guard stays.  (R3-REVIEW
+    // N3: so such a character waits out of the form while its WoW body is in combat with Ragnarok monsters or dead; not stuck, it ends with the combat
+    // or the death, and the session update swaps then)
+    if (identity.IsInForm == true)
+        return "You can't change your Ragnarok Online character in the Ragnarok Online world.";
+    if (identity.IdentityID == 0)
+        return GetIdentityNpcRunBlockedText(player, identity);
+    return GetIdentityBusyBlockedText(player, identity);
 }
 
-ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType identityID, uint8 slot, std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)> const& appendRows)
+ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType identityID, std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)> const& appendRows)
 {
-    // MW-DEV stage 10 chunk 10.3: the save slot change's steps, shared with a Ragnarok class's identity (UseClassIdentity).  The form's carried set put
-    // away and the character's own back on it.  One from before the sets were apart is set apart first (as the page's bags do), so the next identity's set
-    // never meets this one's things
+    // MW-DEV stage 10 chunk 10.3: the old save slot change's steps, for a Ragnarok class's identity (UseClassIdentity).  MW-DEV chunk W3b (research 19 3.6): no
+    // bags are put away or set apart any more (a Ragnarok class's bags are its class inventory): an identity change touches no item.  MW-DEV chunk R3
+    // (R3-PLAN P14): the save-slot picker is gone, so no slot is written or carried over.  R3 (R3-PLAN C3, research 15e D531): either side may be the empty
+    // identity (ID 0).  From the empty one nothing is saved (nothing of it exists; every R3 caller's appendRows is empty), so this also runs on the world
+    // thread at a Midgard arrival before the character is added to its map (ROWOW_IdentityScripts.cpp, C5 a).  To it, no row is read (LoadIdentityRows)
     ROWOWIdentity* identity = GetIdentity(player);
-    if (identity->Exists == true && identity->CarriedSet == ROWOW_CARRIED_SET_NONE)
-    {
-        identity->IsViewingROSet = true;
-        UpdateCarriedSet(player, *identity);
-    }
-    identity->IsViewingROSet = false;
-    UpdateCarriedSet(player, *identity);
+    // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): the identity put away has a start store waiting: its unworn items by mail first (the flag is the
+    // identity in use's, and this object goes)
+    if (identity->IsStartStorePending == true)
+        MailStartStoreItems(player, *identity, "the identity in use changed first");
 
     // The summary of the identity put away, by its ID, in a save slot or not (MW-DEV chunk R2, R2-PLAN A13; before, only a save slot's line was kept):
-    // upserted when made, erased when not.  What PickAdoptedClassIdentity reads from memory on the map thread (this save is queued; R1's fix batch)
+    // upserted when made, erased when not.  What PickAdoptedClassIdentity reads from memory on the map thread (this save is queued; R1's fix batch).
+    // (The empty identity has none: UpdateIdentitySummary skips 0)
     ObjectGuid::LowType guid = player->GetGUID().GetCounter();
     UpdateIdentitySummary(player, *identity);
-    // A character that never had an identity: the zeny its first one starts with is the slots' from now
-    if (identity->IsZenyShared == false)
-    {
-        identity->Zeny = StartZeny;
-        identity->IsZenyShared = true;
-    }
 
-    // One transaction saves the character as it is now (this identity's rows, its put away set's and the bags'), the slot picked, and the caller's rows.
-    // It's queued (a save can't be committed directly), so the next identity is read from its own rows, which this doesn't write, and gets the account's
-    // variables and the zeny from this one
-    identity->Slot = slot;
-    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
-    player->SaveToDB(trans, false, false);
-    appendRows(trans, *identity);
-    CharacterDatabase.CommitTransaction(trans);
+    // One transaction saves the character as it is now (this identity's rows and the bags') and the caller's rows.  It's queued (a save can't be
+    // committed directly), so the next identity is read from its own rows after a flush (below), and gets the account's variables and the zeny from
+    // this one.  MW-DEV chunk R3: none from the empty identity
+    bool const isFromEmpty = identity->IdentityID == 0;
+    if (isFromEmpty == false)
+    {
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        player->SaveToDB(trans, false, false);
+        if (appendRows)
+            appendRows(trans, *identity);
+        CharacterDatabase.CommitTransaction(trans);
+    }
 
     // The identity in this one's place, with what the identities share: the head (the identity's own rows keep only a copy), the job history, the job
     // sprite picked and the options
     bool isHairShared = identity->IsHairShared == true || (identity->Exists == true && identity->HairStyle != 0);
     uint8 hairStyle = identity->HairStyle;
     uint8 hairColor = identity->HairColor;
-    std::array<ROWOWIdentitySlot, ROWOW_IDENTITY_SLOT_COUNT> slots = identity->Slots;
     ROWOWScriptVariables accountVariables = identity->AccountVariables;
     uint32 zeny = identity->Zeny;
+    bool isZenyShared = identity->IsZenyShared;
+    // MW-DEV chunk R3 (R3-DESIGN-CHECK M1): the way back of this trip.  Into Midgard the departure (OnPlayerBeforeTeleport) wrote it to the identity in
+    // use then, the empty one; the Primary's identity comes into use only at the arrival or the next session update (C5), so it takes it over here,
+    // on a Ragnarok map only (a refused trip's leftover is never given to an identity coming into use elsewhere).  Its next save writes it.  MW-DEV
+    // chunk R3's fix batch (R3-REVIEW S1 a): from any identity out of the form, made or not (was the empty one only, R3-BUILD L5).  A stale made
+    // identity in use at the departure (its exit swap still waiting; an astral Secondary's) had the trip's return point written to it then, as the
+    // empty one would: we are on a Ragnarok map, so the trip happened.  It is saved above with it, and the new identity takes it too
+    ROWOWPosition const tripReturnPosition = identity->IsInForm == false && IsROMap(player->GetMapId()) == true ? identity->ReturnPosition : ROWOWPosition();
     uint32 mapKey = identity->MapKey;
     std::set<uint16> jobHistoryJobIDs = identity->JobHistoryJobIDs;
     int32 spriteJobID = identity->SpriteJobID;
@@ -3236,11 +3220,9 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     identity = player->CustomData.GetDefault<ROWOWIdentity>("ROWOWIdentity");
     identity->IsLoaded = true;
     identity->CharacterGUID = guid;
-    identity->Slots = slots;
-    identity->Slot = slot;
     identity->IdentityID = identityID;
     identity->Zeny = zeny;
-    identity->IsZenyShared = true;
+    identity->IsZenyShared = isZenyShared;
     identity->MapKey = mapKey;
     if (isHairShared == true)
     {
@@ -3255,74 +3237,54 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     identity->IsWarcraftHPRegen = isWarcraftHPRegen;
     identity->IsFiveSecondRuleSPRegen = isFiveSecondRuleSPRegen;
     identity->HiddenLookMask = hiddenLookMask;
+    // MW-DEV chunk R3 (R3-PLAN N13; R3-DESIGN-CHECK M2, S1): before a made identity's rows are read, everything queued for the character is written (the
+    // save above when this identity was just put away, a shared head's UPDATE, a GM placement commit): one waited commit (FlushCharacterWrites, not a
+    // drain of the whole queue).  A Midgard round trip puts the same identity away and reads it back within seconds
+    if (identityID != 0)
+        FlushCharacterWrites(guid);
     LoadIdentityRows(player, *identity); // (Its Ragnarok class, and the check of its record: LoadIdentityRows)
     identity->AccountVariables = accountVariables; // Its rows may not have the save above yet
+    if (tripReturnPosition.IsSet == true && identityID != 0)
+        identity->ReturnPosition = tripReturnPosition;
+    // A character that never had a made identity in use: the zeny its first one starts with is the identities' from now.  MW-DEV chunk R3
+    // (R3-DESIGN-CHECK S7, a lane decision): only after the new identity's rows are read, so one from before the shared zeny with no character row (a
+    // converter import) keeps its own zeny (LoadIdentityRows' fallback, as a login with its class active read it before R3); StartZeny otherwise
+    if (identity->IsZenyShared == false)
+    {
+        identity->Zeny = StartZeny;
+        identity->IsZenyShared = true;
+    }
     return identity;
 }
 
-bool ROWOWMod::MakeIdentitySlotName(std::string const& name, std::string& nameOut, std::string& errorOut)
+void ROWOWMod::AppendPendingTripReturnPosition(Player* player, CharacterDatabaseTransaction trans)
 {
-    // Trimmed, with each run of spaces inside made one: 1 to ROWOW_IDENTITY_SLOT_NAME_MAX_LENGTH letters, digits, spaces and ' - _ . ! ?  (no link or
-    // escape (|), no tab, which the slot list is split by, nor the parentheses the drop-down puts the job in)
-    nameOut.clear();
-    for (char character : name)
-    {
-        if (character == ' ')
-        {
-            if (nameOut.empty() == false && nameOut.back() != ' ')
-                nameOut += ' ';
-            continue;
-        }
-        bool isAllowed = (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') || (character >= '0' && character <= '9') ||
-            character == '\'' || character == '-' || character == '_' || character == '.' || character == '!' || character == '?';
-        if (isAllowed == false)
-        {
-            errorOut = "A save slot's name can only have letters, numbers, spaces and ' - _ . ! ?";
-            return false;
-        }
-        nameOut += character;
-    }
-    while (nameOut.empty() == false && nameOut.back() == ' ')
-        nameOut.pop_back();
-    if (nameOut.empty() == true)
-    {
-        errorOut = "A save slot's name can't be empty.";
-        return false;
-    }
-    if (nameOut.size() > ROWOW_IDENTITY_SLOT_NAME_MAX_LENGTH)
-    {
-        errorOut = fmt::format("A save slot's name can have at most {} characters.", ROWOW_IDENTITY_SLOT_NAME_MAX_LENGTH);
-        return false;
-    }
-    return true;
-}
-
-bool ROWOWMod::RenameIdentitySlot(Player* player, std::string const& name, std::string& errorOut)
-{
-    // The page's rename button (.ro slotname): the name of the slot in use, never the character's.  The slot list goes back either way
-    ROWOWIdentity* identity = GetIdentity(player);
-    std::string slotName;
-    if (IsEnabled == false)
-        return false;
-    if (MakeIdentitySlotName(name, slotName, errorOut) == false)
-    {
-        SendIdentitySlotsToClient(player);
-        return false;
-    }
-    ROWOWIdentitySlot& identitySlot = identity->Slots[identity->Slot - 1];
-    identitySlot.Name = slotName;
-    identitySlot.IsStored = true;
-    std::string escapedName = slotName;
-    CharacterDatabase.EscapeString(escapedName);
-    CharacterDatabase.Execute("REPLACE INTO `mod_rowow_identity_slot` (`guid`, `slot`, `identity`, `name`) VALUES ({}, {}, {}, '{}')", player->GetGUID().GetCounter(), identity->Slot,
-        identitySlot.IdentityID, escapedName);
-    SendIdentitySlotsToClient(player);
-    return true;
+    // MW-DEV chunk R3's fix batch (R3-REVIEW S1 b): the trip's return point is carried in memory at the swap (SwapIdentityInUse).  When the swap is
+    // deferred (an NPC run held the empty identity, a stale made identity was in use, the core seated the Primary on the map thread) and the character
+    // logs out before the session update runs it, the empty identity is never saved and a stale one's row is not the one the next login loads (the
+    // active class's link).  So every save in that state (the logout's included: it runs before OnPlayerLogout) writes the trip's return point to the
+    // waited-for identity's row too.  Only its return_* columns; nothing when that identity is not made yet (no row: the UPDATE changes nothing, and
+    // the form makes it with no return point, World Return then goes to the bind point); never keyed by 0 (linkID is not 0).  Memory only (the map
+    // thread saves too).  The swap later flushes and reads that row back with the same value, and still carries it in memory as well
+    ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    if (IsEnabled == false || identity == nullptr || identity->IsInForm == true || identity->ReturnPosition.IsSet == false || IsROMap(player->GetMapId()) == false ||
+        IsLoginRefused(player) == true)
+        return;
+    ROWOWClassLinks const* links = GetClassLinksInMemory(player);
+    MWActiveClass const& primary = player->GetPrimaryClass();
+    if (links == nullptr || links->IsFormEntryPending == false || primary.IsSet() == false || primary.cls.world != MW_WORLD_MIDGARD)
+        return;
+    ObjectGuid::LowType const linkID = GetClassLinkInMemory(player, primary.cls.id);
+    if (linkID == 0 || linkID == identity->IdentityID)
+        return;
+    ROWOWPosition const& returnPosition = identity->ReturnPosition;
+    trans->Append("UPDATE `mod_rowow_identity` SET `return_map` = {}, `return_x` = {}, `return_y` = {}, `return_z` = {}, `return_o` = {} WHERE `guid` = {}",
+        GetPositionMapValue(returnPosition), returnPosition.X, returnPosition.Y, returnPosition.Z, returnPosition.O, linkID);
 }
 
 void ROWOWMod::StartWorldTravel(Player* player)
 {
-    // The Ragnarok page's Enter button (.ro enter): the world travel spell's cast, as the spell book's was.  The character's own bags are back on it first
+    // The Ragnarok page's Enter button (.ro enter): the world travel spell's cast, as the spell book's was
     ROWOWIdentity* identity = GetIdentity(player);
     if (IsEnabled == false || IsROMap(player->GetMapId()) == true)
         return;
@@ -3332,7 +3294,6 @@ void ROWOWMod::StartWorldTravel(Player* player)
         return;
     }
     // (R4: with no identity yet the arrival makes one, as it does for a cast from the book: EnterROForm, D579)
-    StopViewingROSet(player);
     identity->WorldTravelRequestTick = GetTick();
     player->CastSpell(player, ROWOW_SPELL_WORLD_TRAVEL, false);
 }
@@ -3356,82 +3317,6 @@ void ROWOWMod::SendWorldTravelSpellsToClient(Player* player) const
     for (uint32 spellID : { uint32(ROWOW_SPELL_WORLD_RETURN), uint32(ROWOW_SPELL_FOLLOWER_ORDER) })
         if (player->HasSpell(spellID) == true)
             SendQuietSpellChange(player, spellID, isInForm);
-}
-
-void ROWOWMod::LoadIdentityStowedItems(Player* player, ROWOWIdentity& identity) const
-{
-    // The put away carried set's items, loaded as Player::_LoadInventory loads the bags' (its columns, for Item::LoadFromDB), but kept out of the
-    // player's slots.  One that can't be loaded (no such item template now) or that is in the player's slots already is left out, its item_instance
-    // row as it was; the next save of the set drops its row from the set
-    if (identity.IsCarriedSetCut == true) // MW-DEV chunk W3a: a cut identity's rows are a record (its set is in the pending table)
-        return;
-    QueryResult result = CharacterDatabase.Query("SELECT `instance`.`creatorGuid`, `instance`.`giftCreatorGuid`, `instance`.`count`, `instance`.`duration`, `instance`.`charges`, "
-        "`instance`.`flags`, `instance`.`enchantments`, `instance`.`randomPropertyId`, `instance`.`durability`, `instance`.`playedTime`, `instance`.`text`, `stowed`.`bag`, "
-        "`stowed`.`slot`, `stowed`.`item_guid`, `instance`.`itemEntry` FROM `mod_rowow_identity_stowed_item` `stowed` JOIN `item_instance` `instance` ON `instance`.`guid` = "
-        "`stowed`.`item_guid` WHERE `stowed`.`guid` = {}", identity.IdentityID);
-    if (!result)
-        return;
-    do
-    {
-        Field* fields = result->Fetch();
-        ObjectGuid::LowType itemGUID = fields[13].Get<uint32>();
-        uint32 itemTemplateID = fields[14].Get<uint32>();
-        ItemTemplate const* itemTemplate = sObjectMgr->GetItemTemplate(itemTemplateID);
-        if (itemTemplate == nullptr || player->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGUID)) != nullptr)
-        {
-            LOG_ERROR("module.ROWOW", "ROWOWMod::LoadIdentityStowedItems: {}'s put away item {} (entry {}) {}, left out", player->GetName(), itemGUID, itemTemplateID,
-                itemTemplate == nullptr ? "has no item template" : "is in the bags too");
-            continue;
-        }
-        Item* item = NewItemOrBag(itemTemplate);
-        if (item->LoadFromDB(itemGUID, player->GetGUID(), fields, itemTemplateID) == false)
-        {
-            LOG_ERROR("module.ROWOW", "ROWOWMod::LoadIdentityStowedItems: {}'s put away item {} (entry {}) didn't load, left out", player->GetName(), itemGUID, itemTemplateID);
-            delete item;
-            continue;
-        }
-        item->FSetState(ITEM_UNCHANGED);
-        ROWOWStowedItem stowedItem;
-        stowedItem.StowedItem = item;
-        stowedItem.Bag = fields[11].Get<uint8>();
-        stowedItem.Slot = fields[12].Get<uint8>();
-        identity.StowedItems.push_back(stowedItem);
-    } while (result->NextRow());
-}
-
-void ROWOWMod::SaveIdentityStowedItems(Player* /*player*/, ROWOWIdentity& identity, CharacterDatabaseTransaction trans) const
-{
-    // In the inventory save's transaction: the put away items leave the bags' rows (and the account bank's) as they come into the set's, with their
-    // item_instance rows as they are now, and the items that came back have their bags' rows from the same save (Player::_SaveInventory)
-    if (identity.AreStowedItemsChanged == false)
-        return;
-    // MW-DEV chunk W3a (review M1 c): never over a cut identity's record rows, whatever memory says (its flag is read at every load and kept through a
-    // reset, and UpdateCarriedSet asks the database too, so this is the last guard).  The flag is cleared, or the player's update would save every tick
-    if (identity.IsCarriedSetCut == true || IsIdentityCarriedSetCut(identity.IdentityID) == true)
-    {
-        // Review N1: unreachable while every swap is gated (UpdateCarriedSet).  Were it reached after a TakeCarriedSet, the inventory save would drop the
-        // taken items' bag rows; their item_instance rows stay (a removed item is not deleted), so the error names every one for a GM to put back
-        std::string itemIDs;
-        for (ROWOWStowedItem const& stowedItem : identity.StowedItems)
-            if (stowedItem.StowedItem != nullptr)
-                itemIDs += Acore::StringFormat("{}{}", itemIDs.empty() == true ? "" : ",", stowedItem.StowedItem->GetGUID().GetCounter());
-        LOG_ERROR("module.ROWOW", "ROWOWMod::SaveIdentityStowedItems: identity {} (character {}) is cut from the old carried sets: its put away rows are a record "
-            "and were not written ({} items in memory, item_instance rows kept: {})", identity.IdentityID, identity.CharacterGUID, identity.StowedItems.size(),
-            itemIDs.empty() == true ? "none" : itemIDs);
-        identity.AreStowedItemsChanged = false;
-        return;
-    }
-    uint32 guid = identity.IdentityID;
-    trans->Append("DELETE FROM `mod_rowow_identity_stowed_item` WHERE `guid` = {}", guid);
-    for (ROWOWStowedItem const& stowedItem : identity.StowedItems)
-    {
-        Item* item = stowedItem.StowedItem;
-        Item::DeleteFromInventoryDB(trans, item->GetGUID().GetCounter());
-        item->SaveToDB(trans);
-        trans->Append("INSERT INTO `mod_rowow_identity_stowed_item` (`guid`, `item_guid`, `bag`, `slot`) VALUES ({}, {}, {}, {})", guid, item->GetGUID().GetCounter(),
-            stowedItem.Bag, stowedItem.Slot);
-    }
-    identity.AreStowedItemsChanged = false;
 }
 
 void ROWOWMod::RestoreWoWShapeshift(Player* player, ROWOWIdentity& identity)
@@ -3505,7 +3390,7 @@ void ROWOWMod::RemoveROFormAuras(Player* player)
 
 void ROWOWMod::LeaveROForm(Player* player)
 {
-    if (player == nullptr)
+    if (player == nullptr || IsLoginRefused(player) == true) // (W3b fix batch S0: a refused login's form is neither begun nor ended)
         return;
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->IsInForm == false)
@@ -3533,8 +3418,9 @@ void ROWOWMod::LeaveROForm(Player* player)
     SyncIdentitySP(player, *identity); // Before the form power mask comes off and the SP maximum with it
     player->InterruptNonMeleeSpells(false);
     identity->IsInForm = false;
+    ForgetWorldIdentityFight(player); // MW-DEV chunk 18.32 fix batch (1832-REVIEW N1): no RO fight stamp outlasts the form
     player->EndGameForm(MW_WORLD_MIDGARD); // MW-DEV stage 10 chunk 10.2: with the flag; the own values below are the core's
-    UpdateCarriedSet(player, *identity); // The character's own carried set back on it, the form's put away
+    // (MW-DEV chunk W3b, D665: no bags change at the form's end)
     GrantIdentitySkillSpells(player, *identity); // Out of the form, it knows none of them
 
     // The character's own values back: its own powers first (the form power mask off), so their maxima are back before the saved values go on
@@ -3620,6 +3506,21 @@ bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinat
             destinationOut = identity->ReturnPosition;
             return true;
         }
+        // MW-DEV chunk R3's fix batch (R3-REVIEW S2): with the empty identity in use and no return point of its own (a character from before the
+        // switch-over standing in Midgard with no seatable class), the old pick's, from its summary, as GetContentWayOut does (ROWOW_Content.cpp).  This
+        // is the spell's CheckCast on the map thread: memory only (CustomData.Get)
+        if (identity->IdentityID == 0)
+        {
+            if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"))
+            {
+                if (auto summaryIter = summaries->ByID.find(summaries->GetRecordedPickIdentityID()); summaryIter != summaries->ByID.end() &&
+                    summaryIter->second.ReturnPosition.IsSet == true)
+                {
+                    destinationOut = summaryIter->second.ReturnPosition;
+                    return true;
+                }
+            }
+        }
         destinationOut.IsSet = true;
         destinationOut.MapID = player->m_homebindMapId;
         destinationOut.X = player->m_homebindX;
@@ -3629,17 +3530,51 @@ bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinat
         return true;
     }
 
-    // Into it: where the identity last left it (its save point from a nosave map, as pc_makesavestatus), or the start point for a new one
-    if (identity->Exists == true && identity->LastPosition.IsSet == true)
+    // Into it: where the identity last left it (its save point from a nosave map, as pc_makesavestatus), or the start point for a new one.  MW-DEV chunk
+    // R3 (R3-PLAN C6, N6; research 15e D541): the identity is the one the border will seat, not the one in use (outside Midgard the empty identity): the
+    // core's resolver (Player::ResolveBorderSet, memory only) for Midgard at the training ground's place, as the departure judges its destination map
+    // (its world and plane: MapWorlds), then the Primary's link; that identity's positions from memory when it is in use, else from its summary (kept at
+    // each put away).  This is the spell's CheckCast on the map thread: no database read.  No Midgard Primary, no link, or one not made yet: the start
+    // point.  MW-DEV chunk R3's fix batch (R3-REVIEW S5, R3-BUILD L4, kept): the plane is the training ground map's (StartMapID), not the caster's.
+    // Nothing rewrites the trip's map to the caster's plane: HandleTravel teleports to the destination's map as stored (a physical map), and
+    // Player::TeleportTo judges the border at that map's world and plane.  The caster's own plane would ask about a place the trip never goes to (an
+    // astral caster).  If an identity's last position could ever be an astral twin of a Ragnarok map, resolve again at that map's plane  (If the remembered set changes between the cast and the departure, the border may seat another class: the character then lands at this
+    // identity's spot and the arrival puts the seated one's identity in use; harmless)
+    ROWOWPosition lastPosition;
+    ROWOWPosition savePoint;
+    bool isMade = false;
+    MWBorderResolution resolution;
+    player->ResolveBorderSet(uint8(MW_WORLD_MIDGARD), MapWorlds::GetPlaneOfMap(StartMapID), StartMapID, resolution);
+    ObjectGuid::LowType const seatedID = resolution.step != MW_BORDER_STEP_NONE && resolution.primary.IsSet() && resolution.primary.world == MW_WORLD_MIDGARD ?
+        GetClassLinkInMemory(player, resolution.primary.id) : 0;
+    if (seatedID != 0 && seatedID == identity->IdentityID)
     {
-        if (HasMapFlag(GetPositionMapKey(identity->LastPosition), "nosave") == false)
+        isMade = identity->Exists;
+        lastPosition = identity->LastPosition;
+        savePoint = identity->SavePoint;
+    }
+    else if (seatedID != 0)
+    {
+        if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"))
         {
-            destinationOut = identity->LastPosition;
+            if (auto summaryIter = summaries->ByID.find(seatedID); summaryIter != summaries->ByID.end())
+            {
+                isMade = true;
+                lastPosition = summaryIter->second.LastPosition;
+                savePoint = summaryIter->second.SavePoint;
+            }
+        }
+    }
+    if (isMade == true && lastPosition.IsSet == true)
+    {
+        if (HasMapFlag(GetPositionMapKey(lastPosition), "nosave") == false)
+        {
+            destinationOut = lastPosition;
             return true;
         }
-        if (identity->SavePoint.IsSet == true)
+        if (savePoint.IsSet == true)
         {
-            destinationOut = identity->SavePoint;
+            destinationOut = savePoint;
             return true;
         }
     }

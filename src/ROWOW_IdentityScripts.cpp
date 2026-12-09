@@ -133,14 +133,6 @@ namespace
         return true;
     }
 
-    // A place in a carried set: the bag slots and the backpack, or any slot of a bag (NULL_SLOT for anywhere in it)
-    bool IsCarriedSetPosition(uint8 bag, uint8 slot)
-    {
-        if (bag == INVENTORY_SLOT_BAG_0)
-            return slot >= INVENTORY_SLOT_BAG_START && slot < INVENTORY_SLOT_ITEM_END;
-        return bag >= INVENTORY_SLOT_BAG_START && bag < INVENTORY_SLOT_BAG_END;
-    }
-
     // An item move's two places, read from its packet as the handler reads them.  False for a packet that moves no item, or one whose item is gone.  A
     // short packet throws, as the handler's own read would
     struct ROWOWItemMove
@@ -149,12 +141,19 @@ namespace
         uint8 SourceSlot = 0;
         uint8 DestinationBag = NULL_BAG;
         uint8 DestinationSlot = NULL_SLOT; // None for a destroy, an equip slot found by the core, a bank place, or anywhere in a bag
-        bool HasCarriedDestination = true;
-        bool HasRagnarokTabDestination = false; // Somewhere in the bank's Ragnarok tab the core finds
     };
 
     bool ReadItemMove(Player* player, WorldPacket const& packet, ROWOWItemMove& move)
     {
+        // (Fix batch N4: every packet of every player passes here twice, so the opcode is tested before the packet is copied)
+        switch (packet.GetOpcode())
+        {
+            case CMSG_SWAP_INV_ITEM: case CMSG_SWAP_ITEM: case CMSG_SPLIT_ITEM: case CMSG_AUTOSTORE_BAG_ITEM: case CMSG_AUTOEQUIP_ITEM:
+            case CMSG_AUTOEQUIP_ITEM_SLOT: case CMSG_DESTROYITEM: case CMSG_AUTOBANK_ITEM: case CMSG_AUTOSTORE_BANK_ITEM:
+                break;
+            default:
+                return false;
+        }
         WorldPacket packetCopy(packet);
         switch (packet.GetOpcode())
         {
@@ -162,28 +161,19 @@ namespace
                 move.SourceBag = INVENTORY_SLOT_BAG_0;
                 move.DestinationBag = INVENTORY_SLOT_BAG_0;
                 packetCopy >> move.DestinationSlot >> move.SourceSlot;
-                move.HasCarriedDestination = IsCarriedSetPosition(move.DestinationBag, move.DestinationSlot);
                 return true;
             case CMSG_SWAP_ITEM:
                 packetCopy >> move.DestinationBag >> move.DestinationSlot >> move.SourceBag >> move.SourceSlot;
-                move.HasCarriedDestination = IsCarriedSetPosition(move.DestinationBag, move.DestinationSlot);
                 return true;
             case CMSG_SPLIT_ITEM:
                 packetCopy >> move.SourceBag >> move.SourceSlot >> move.DestinationBag >> move.DestinationSlot;
-                move.HasCarriedDestination = IsCarriedSetPosition(move.DestinationBag, move.DestinationSlot);
                 return true;
             case CMSG_AUTOSTORE_BAG_ITEM:
                 packetCopy >> move.SourceBag >> move.SourceSlot >> move.DestinationBag;
-                move.HasCarriedDestination = IsCarriedSetPosition(move.DestinationBag, NULL_SLOT);
                 return true;
             case CMSG_AUTOEQUIP_ITEM:
-            {
-                // Only a bag goes from the set into the set's bag slots; anything else would go on the character's worn gear
                 packetCopy >> move.SourceBag >> move.SourceSlot;
-                Item* item = player->GetItemByPos(move.SourceBag, move.SourceSlot);
-                move.HasCarriedDestination = item != nullptr && item->ToBag() != nullptr;
                 return true;
-            }
             case CMSG_AUTOEQUIP_ITEM_SLOT:
             {
                 ObjectGuid itemGUID;
@@ -194,27 +184,12 @@ namespace
                 move.SourceBag = item->GetBagSlot();
                 move.SourceSlot = item->GetSlot();
                 move.DestinationBag = INVENTORY_SLOT_BAG_0;
-                move.HasCarriedDestination = IsCarriedSetPosition(move.DestinationBag, move.DestinationSlot);
                 return true;
             }
             case CMSG_DESTROYITEM:
-                packetCopy >> move.SourceBag >> move.SourceSlot;
-                return true;
-            case CMSG_AUTOBANK_ITEM:
-            {
-                // Into the bank tab its byte names (none for the character's own bank), as HandleAutoBankItemOpcode reads it
-                packetCopy >> move.SourceBag >> move.SourceSlot;
-                uint8 accountBank = 0;
-                if (packetCopy.rpos() < packetCopy.size())
-                    packetCopy >> accountBank;
-                move.HasCarriedDestination = false;
-                move.HasRagnarokTabDestination = accountBank == WORLD_BANK_RAGNAROK + 1;
-                return true;
-            }
+            case CMSG_AUTOBANK_ITEM: // (Into the bank tab its byte names: somewhere the core finds)
             case CMSG_AUTOSTORE_BANK_ITEM:
-                // From the bank into the bags, or from the bags into the character's own bank
                 packetCopy >> move.SourceBag >> move.SourceSlot;
-                move.HasCarriedDestination = Player::IsBankPos(move.SourceBag, move.SourceSlot);
                 return true;
             default:
                 return false;
@@ -247,13 +222,29 @@ namespace
         return true;
     }
 
-    // An item move with the form's carried set on the character: the Adventurer's Bags stay in the bag slots (IsStartBagMoveRefused), and on the
-    // Ragnarok page (out of the form) things move only within the set and between it and the bank's Ragnarok tab, the account's RO storage that every
-    // identity shares (Nathan 2026-11-09): nothing between the set and the character's own things (its worn gear, keyring, bank and Account tab).  The
-    // tab's own rule (StorageCanAddItem) keeps anything but RO items out of it, so only RO items cross.  True when it's refused, which the client is told
-    // so it lets go of the item
-    bool IsItemMoveRefused(Player* player, WorldPacket const& packet)
+    // MW-DEV chunk W3b (research 19 option B): an item move of any character, in the form or out of it (the carried sets are gone, and with them the
+    // Ragnarok page's own bags and its move rules).  WoW's own equip of RO equipment is let go quietly (RB4), and an Adventurer's Bag at a bag place of a
+    // selected Midgard class inventory only changes places with another bag place (RB3 re-expressed, D586: IsStartBagMoveRefused).  True when it's
+    // refused, which the client is told so it lets go of the item
+    bool IsCarriedItemMoveRefused(Player* player, WorldPacket const& packet)
     {
+        // Fix batch S4 (older than W3b: the sale was never a move here): an empty Adventurer's Bag at a bag place of a selected Midgard class inventory is
+        // not sold either (the core refuses only a bag with something in it; a sold one would leave its place and come back from the buyback loose)
+        if (packet.GetOpcode() == CMSG_SELL_ITEM)
+        {
+            WorldPacket packetCopy(packet);
+            ObjectGuid vendorGUID;
+            ObjectGuid itemGUID;
+            packetCopy >> vendorGUID >> itemGUID;
+            Item* item = player->GetItemByGuid(itemGUID);
+            if (item == nullptr || ROWOW->StartBagItemTemplateID == 0 || item->GetEntry() != ROWOW->StartBagItemTemplateID ||
+                item->GetBagSlot() != INVENTORY_SLOT_BAG_0 || item->GetSlot() < INVENTORY_SLOT_BAG_START || item->GetSlot() >= INVENTORY_SLOT_BAG_END ||
+                ROWOW->IsMidgardClassInventorySelected(player) == false)
+                return false;
+            ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags can't be taken off.");
+            player->SendSellError(SELL_ERR_CANT_SELL_ITEM, nullptr, itemGUID, 0);
+            return true;
+        }
         ROWOWItemMove move;
         if (ReadItemMove(player, packet, move) == false)
             return false;
@@ -263,7 +254,7 @@ namespace
             (Player::IsWorldContainerAddress(move.SourceBag) == true || (move.DestinationBag != NULL_BAG && Player::IsWorldContainerAddress(move.DestinationBag) == true)))
             return false;
         // WoW's own equip of RO equipment (a macro's /equip or /equipslot, which RO_Identity's EquipItemByName hook wears with .ro wear): WoW can't
-        // wear it, so the packet is let go quietly (the item unlocked, no "This item cannot be equipped.")
+        // wear it, so the packet is let go quietly (the item unlocked, no "This item cannot be equipped.").  W3b: whenever the item is RO gear (RB4)
         if (packet.GetOpcode() == CMSG_AUTOEQUIP_ITEM || packet.GetOpcode() == CMSG_AUTOEQUIP_ITEM_SLOT)
         {
             Item* item = player->GetItemByPos(move.SourceBag, move.SourceSlot);
@@ -274,95 +265,11 @@ namespace
                 return true;
             }
         }
-        uint8 sourceBag = move.SourceBag;
-        uint8 sourceSlot = move.SourceSlot;
-        bool isSourceAllowed = IsCarriedSetPosition(sourceBag, sourceSlot) == true || ROWOW->StorageIsRagnarokTabPosition(player, sourceBag, sourceSlot) == true;
-        bool isDestinationAllowed = move.HasCarriedDestination == true || move.HasRagnarokTabDestination == true ||
-            (move.DestinationBag != NULL_BAG && ROWOW->StorageIsRagnarokTabPosition(player, move.DestinationBag, move.DestinationSlot) == true);
-        bool isBankMove = Player::IsBankPos(sourceBag, sourceSlot) == true || (move.DestinationBag != NULL_BAG && Player::IsBankPos(move.DestinationBag, move.DestinationSlot) == true) ||
-            packet.GetOpcode() == CMSG_AUTOBANK_ITEM || packet.GetOpcode() == CMSG_AUTOSTORE_BANK_ITEM;
-        char const* refusal = nullptr;
-        if (ROWOW->IsStartBagMoveRefused(player, sourceBag, sourceSlot, move.DestinationBag, move.DestinationSlot) == true)
-            refusal = "The Adventurer's Bags can't be taken off.";
-        else if (ROWOW->IsInROForm(player) == false && (isSourceAllowed == false || isDestinationAllowed == false))
-            refusal = isBankMove == true ? "Your Ragnarok Online character's bags only reach the bank's Ragnarok tab." : "Only your Ragnarok Online character's things move here.";
-        else if (ROWOW->IsInROForm(player) == false && packet.GetOpcode() == CMSG_DESTROYITEM && player->GetItemByPos(sourceBag, sourceSlot) != nullptr &&
-            ROWOW->GetIdentityEquipPosition(*ROWOW->GetIdentity(player), player->GetItemByPos(sourceBag, sourceSlot)->GetGUID().GetCounter()) != 0)
-            refusal = "Take it off before destroying it."; // The form's own check is CanPacketReceive's, after this
-        if (refusal == nullptr)
+        if (ROWOW->IsStartBagMoveRefused(player, move.SourceBag, move.SourceSlot, move.DestinationBag, move.DestinationSlot) == false)
             return false;
-        ChatHandler(player->GetSession()).SendNotification(refusal);
-        Item* item = player->GetItemByPos(sourceBag, sourceSlot);
-        player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+        ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags can't be taken off.");
+        player->SendEquipError(EQUIP_ERR_NONE, player->GetItemByPos(move.SourceBag, move.SourceSlot), nullptr);
         return true;
-    }
-
-    // On the Ragnarok page (the form's carried set on the character, out of the form), what the character's own things are for: a vendor, the mail, a
-    // trade, loot, a quest, casting or using an item, fighting.  These put the character's own set back first, then go on as they would.  A banker
-    // doesn't: the set stays out beside the bank, for its Ragnarok tab (IsItemMoveRefused keeps it to that tab).  What else a banker's gossip offers
-    // ends it by its own packet (a sale, a purchase, a trainer's spell)
-    bool IsViewingEndedBy(Player* player, WorldPacket const& packet)
-    {
-        switch (packet.GetOpcode())
-        {
-            case CMSG_GOSSIP_HELLO:
-            {
-                WorldPacket packetCopy(packet);
-                ObjectGuid npcGUID;
-                packetCopy >> npcGUID;
-                Creature* npc = ObjectAccessor::GetCreature(*player, npcGUID);
-                return npc == nullptr || npc->HasNpcFlag(UNIT_NPC_FLAG_BANKER) == false;
-            }
-            case CMSG_LIST_INVENTORY:
-            case CMSG_SELL_ITEM:
-            case CMSG_BUY_ITEM:
-            case CMSG_BUY_ITEM_IN_SLOT:
-            case CMSG_BUYBACK_ITEM:
-            case CMSG_REPAIR_ITEM:
-            case CMSG_INITIATE_TRADE:
-            case CMSG_BEGIN_TRADE:
-            case CMSG_SET_TRADE_ITEM:
-            case CMSG_LOOT:
-            case CMSG_AUTOSTORE_LOOT_ITEM:
-            case CMSG_LOOT_ROLL:
-            case CMSG_GAMEOBJ_USE:
-            case CMSG_GAMEOBJ_REPORT_USE:
-            case CMSG_GET_MAIL_LIST:
-            case CMSG_SEND_MAIL:
-            case CMSG_MAIL_TAKE_ITEM:
-            case CMSG_MAIL_CREATE_TEXT_ITEM:
-            case MSG_AUCTION_HELLO:
-            case CMSG_AUCTION_SELL_ITEM:
-            case CMSG_QUESTGIVER_HELLO:
-            case CMSG_QUESTGIVER_ACCEPT_QUEST:
-            case CMSG_QUESTGIVER_COMPLETE_QUEST:
-            case CMSG_QUESTGIVER_REQUEST_REWARD:
-            case CMSG_QUESTGIVER_CHOOSE_REWARD:
-            case CMSG_GUILD_BANKER_ACTIVATE:
-            case CMSG_GUILD_BANK_SWAP_ITEMS:
-            case CMSG_TRAINER_LIST:
-            case CMSG_TRAINER_BUY_SPELL:
-            case CMSG_PETITION_SHOWLIST:
-            case CMSG_PETITION_BUY:
-            case CMSG_BINDER_ACTIVATE:
-            case CMSG_SPIRIT_HEALER_ACTIVATE:
-            case CMSG_ACTIVATETAXI:
-            case CMSG_ACTIVATETAXIEXPRESS:
-            case CMSG_USE_ITEM:
-            case CMSG_OPEN_ITEM:
-            case CMSG_WRAP_ITEM:
-            case CMSG_SOCKET_GEMS:
-            case CMSG_ITEM_REFUND:
-            case CMSG_SET_AMMO:
-            case CMSG_EQUIPMENT_SET_USE:
-            case CMSG_CAST_SPELL:
-            case CMSG_ATTACKSWING:
-            case CMSG_REPOP_REQUEST:
-            case CMSG_RECLAIM_CORPSE:
-                return true;
-            default:
-                return false;
-        }
     }
 }
 
@@ -378,8 +285,22 @@ public:
         // into its identity, and arriving anywhere else turns it back.  The rest follows in OnPlayerMapChanged, once it's in the world
         if (ROWOW->IsEnabled == false || player == nullptr)
             return;
+        // MW-DEV chunk W3b (plan 5.3, review S4; fix batch S0): FIRST, before the identity is loaded (IsLoginRefused decides from the database before any
+        // identity row is read) and before any form, look or start item: a character with an identity the carried-set cut could not mark in state 2 (its
+        // own bags are only in that identity's old put away rows, which nothing reads any more) or in an unknown state is kicked from here.  A Game Master
+        // repairs the data (.ro carried list names the skip) and the next start cuts it.  Its rows stay exactly as they were (SaveIdentity writes none)
+        if (ROWOW->IsLoginRefused(player) == true)
+        {
+            ROWOW->KickRefusedLogin(player);
+            return;
+        }
         ROWOWIdentity* identity = ROWOW->GetIdentity(player);
         bool isROMap = ROWOW->IsROMap(player->GetMapId());
+        // MW-DEV chunk R3 (R3-PLAN C5 a; research 15e D541): into Midgard out of the form, the Primary's identity comes into use first (from the empty
+        // identity: nothing saved, no item moved), so the form below plays it.  After W3b's refusal above, before EnterROForm.  Otherwise EnterROForm
+        // refuses and the session update swaps (C5 b)
+        if (isROMap == true && identity->IsInForm == false)
+            identity = ROWOW->UseMidgardPrimaryIdentityAtArrival(player);
         if (isROMap == true && identity->IsInForm == true)
             ROWOW->SendROFormClientSpellsAndActions(player, *identity); // From one RO map to another: the form's again
         else if (isROMap == true)
@@ -395,7 +316,7 @@ public:
 
     void OnPlayerMapChanged(Player* player) override
     {
-        if (ROWOW->IsEnabled == false || player == nullptr)
+        if (ROWOW->IsEnabled == false || player == nullptr || ROWOW->IsLoginRefused(player) == true) // (W3b fix batch S0)
             return;
         ROWOW->CompleteROFormChange(player);
         if (ROWOW->IsInROForm(player) == true)
@@ -413,10 +334,10 @@ public:
 
     void OnPlayerUpdate(Player* player, uint32 p_time) override
     {
-        // The carried sets changed (UpdateCarriedSet): saved now with the inventory, not at the next autosave
+        // MW-DEV chunk W3b (fix batch S0): a character refused at login does nothing more in the updates before its kick's logout
+        if (ROWOW->IsLoginRefused(player) == true)
+            return;
         ROWOWIdentity* stowingIdentity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-        if (stowingIdentity != nullptr && stowingIdentity->Exists == true && stowingIdentity->AreStowedItemsChanged == true && player->IsBeingTeleported() == false)
-            player->SaveToDB(false, false);
         // MW-DEV stage 10 chunk 10.11's fix batch (N4): the pet and followers put away for a far teleport that was refused after the hook come back, once
         // no teleport is under way or waiting (a delayed one keeps its far flag until its re-entry at the end of an update, which clears it when
         // refused) and the character is still on that map
@@ -474,6 +395,13 @@ public:
 
     void OnPlayerLogout(Player* player) override
     {
+        if (ROWOW->IsEnabled == true)
+            ROWOW->ClearFormEntryPending(player, "logout"); // MW-DEV chunk R3 (R3-DESIGN-CHECK S5): memory only
+        // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): a start store still waiting at the logout (in the form or not: a .ro create off the RO world
+        // too) has its unworn items mailed, no bag (the next login's refill gives them).  A mail, not W2.3 (never asked from a logout hook)
+        if (ROWOW->IsEnabled == true && ROWOW->IsLoginRefused(player) == false)
+            if (ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"); identity != nullptr && identity->IsStartStorePending == true)
+                ROWOW->MailStartStoreItems(player, *identity, "the character logged out first");
         // unit_remove_map's skill_clear_unitgroup and vending_closevending (no autotrade), its pet going with it, and party_send_logout
         if (ROWOW->IsEnabled == false || ROWOW->IsInROForm(player) == false)
             return;
@@ -504,24 +432,9 @@ public:
         return ROWOW->IsInROForm(player) == false;
     }
 
-    void OnPlayerBeforeLogout(Player* player) override
-    {
-        // The Ragnarok page's bags are put away before the logout's save: the character is saved with its own
-        if (ROWOW->IsEnabled == true)
-            ROWOW->StopViewingROSet(player);
-    }
-
-    void OnPlayerEnterCombat(Player* player, Unit* /*enemy*/) override
-    {
-        // The character fights with its own bags, not the Ragnarok page's.  The player's map thread, which the bags are the player's own on
-        if (ROWOW->IsEnabled == true)
-            ROWOW->StopViewingROSet(player);
-    }
-
+    // (MW-DEV chunk W3b: the logout, combat and death no longer put the Ragnarok page's bags away: the carried sets are gone)
     void OnPlayerJustDied(Player* player) override
     {
-        if (ROWOW->IsEnabled == true)
-            ROWOW->StopViewingROSet(player);
         // RO's restart window has no countdown: with the release timer shown, the client's death window would close by itself
         if (ROWOW->IsEnabled == false || ROWOW->IsInROForm(player) == false)
             return;
@@ -532,6 +445,14 @@ public:
     {
         if (ROWOW->IsEnabled == false)
             return;
+
+        // MW-DEV chunk W3b (plan 5.3, review S4; fix batch S0): a character refused at login (IsLoginRefused, decided at its first identity load, before
+        // the arrival) was kicked at its arrival; nothing more is done for it here (no placement, link, adoption, start item or login event)
+        if (ROWOW->IsLoginRefused(player) == true)
+        {
+            ROWOW->KickRefusedLogin(player); // (Kicked already: a no-op)
+            return;
+        }
 
         // Every character has the world travel spells (new ones start with the first).  The travel spell is in the spell book in every world (R4,
         // research 15e W.4, D643); World Return and Order only in the RO world.  Added without learnSpell's learn packet: the client puts a spell it's
@@ -561,14 +482,20 @@ public:
             player->SendActionButtons(1); // (In the form the client has the identity's buttons)
         ROWOW->SendWorldTravelSpellsToClient(player);
 
-        // The Midgard achievements of a character whose identities (any save slot's) are already past their levels
+        // The Midgard achievements of a character whose identities (any of them, MW-DEV R2) are already past their levels
         ROWOW->CheckMidgardAchievements(player);
 
         // MW-DEV chunk R1 (research 15e sections 3 and 4; in the 10.3 fill's place): the placement links the character's waiting identities to classes by
-        // depth and list order (held, no slot changes; ROWOW_ClassHandler.cpp RunIdentityPlacement), before the border's arrival repair (the player's first
-        // update); and the identity in use is looked at again by the next update
+        // depth and list order (held; ROWOW_ClassHandler.cpp RunIdentityPlacement), before the border's arrival repair (the player's first
+        // update); and the identity in use is looked at again by the next update.  MW-DEV chunk W3b phase B (G17, G10, PHASEB-PLAN 5.2 and 6): every
+        // linked class is an adoption trigger (the session update adopts what is not adopted yet, one attempt per world tick, and reads the adopted
+        // ones' markers for the refill), and the refill of the adopted classes' empty bag places follows
         ROWOW->RunIdentityPlacement(player);
-        ROWOW->GetClassLinks(player)->IsIdentitySelectPending = true;
+        ROWOWClassLinks* links = ROWOW->GetClassLinks(player);
+        links->IsIdentitySelectPending = true;
+        for (auto const& linkPair : links->LinksByClassID)
+            links->RequestAdoption(linkPair.first);
+        links->IsRefillPending = true;
 
         // The pet loads after the character is placed on the map, so it's put away again here
         if (ROWOW->IsInROForm(player) == true)
@@ -645,7 +572,6 @@ public:
         }
         if (player->IsInWorld() == false)
             return true;
-        ROWOW->StopViewingROSet(player); // The Ragnarok page's bags are put away before any arrival
         if (ROWOW->IsROMap(mapid) == true && ROWOW->IsInROForm(player) == false)
             ROWOW->EndEverQuestMentorshipForROWorld(player); // No mentorship in the RO world, ended before the arrival keeps the character's level
         if (ROWOW->IsInROForm(player) == true)
@@ -712,6 +638,7 @@ public:
         if (identity == nullptr)
             return;
         ROWOW->SaveIdentity(player, trans, values.IsInventorySaved);
+        ROWOW->AppendPendingTripReturnPosition(player, trans); // MW-DEV chunk R3's fix batch (R3-REVIEW S1 b): a deferred Midgard entry's way back
     }
 
     bool OnPlayerCanLoseDurability(Player* player) override
@@ -776,8 +703,24 @@ public:
 
     bool OnPlayerCanEquipItem(Player* player, uint8 /*slot*/, uint16& /*dest*/, Item* pItem, bool /*swap*/, bool not_loading) override
     {
+        // (A load puts back what is there, whatever these say)
+        if (not_loading == false || pItem == nullptr)
+            return true;
+        // MW-DEV chunk W3b (D586, T252 b): an Adventurer's Bag goes on a stock bag place (the only place a bag is equipped) only while a Ragnarok class's
+        // inventory is selected, in the form or out of it (a bag exchange, a drag, a right click, a store a module asks).  One already in Shared's bag places
+        // (before the cut) stays and may come off into the bags; it may not change places with another of Shared's bag places either (the core asks this
+        // for the destination: fix batch N3).  MW-DEV chunk W3b phase B (W2.6, W2a notes 6 and 7): the class inventory's held bag places are the core's
+        // carried moves, which ask the class handler's MayCarriedBagPlaceHold (the core asks it for a stock bag place in CanEquipItem too); this stays as
+        // the belt.  The core's selection exchange, a class inventory's load and a W2.3 store into bag place n never reach CanEquipItem (Lane Core item
+        // 6; P-D2 and P-R1b confirm it)
+        if (ROWOW->IsEnabled == true && ROWOW->StartBagItemTemplateID != 0 && pItem->GetEntry() == ROWOW->StartBagItemTemplateID &&
+            ROWOW->IsMidgardClassInventorySelected(player) == false)
+        {
+            ROWOW->SendAdventurersBagRefusal(player);
+            return false;
+        }
         // The character's equipment slots aren't the form's (only bags can still go on)
-        if (not_loading == false || pItem == nullptr || ROWOW->IsInROForm(player) == false)
+        if (ROWOW->IsInROForm(player) == false)
             return true;
         if (pItem->GetTemplate()->InventoryType == INVTYPE_BAG)
             return true;
@@ -855,12 +798,9 @@ public:
             if (ROWOW->IsWorldIdentityLookAura(player, spellID) == true)
                 return false;
         }
-        // The form's carried set (in the form, or out of it on the Ragnarok page): which item moves it takes.  On the page, anything else the character's
-        // own things are for puts them back on it first
-        if (ROWOW->IsROSetCarried(player) == true && IsItemMoveRefused(player, packet) == true)
+        // MW-DEV chunk W3b: the item moves of any character (RB4, and RB3 re-expressed: IsCarriedItemMoveRefused)
+        if (IsCarriedItemMoveRefused(player, packet) == true)
             return false;
-        if (ROWOW->IsInROForm(player) == false && IsViewingEndedBy(player, packet) == true)
-            ROWOW->StopViewingROSet(player);
         if (ROWOW->IsInROForm(player) == false)
         {
             // MW-DEV stage 10 chunk 10.2 (research 15 R9): the client answers an action bar list with an empty button for each one it clears, and an
@@ -1062,6 +1002,15 @@ public:
             ROWOW->StatusDamaged(attacker, victim, damage);
             if (damage > 0)
                 ROWOW->UnitSkillCastCancel(victim, 2);
+            // MW-DEV chunk 18.32 (1832-PLAN R1, Q1): an RO hit is an RO fight for both sides' players (the identity override's combat: lock F, and
+            // mode 1's flip), which Warcraft's combat never sees.  Not passive damage (status_zap): a poison's tick, and an HP cost the character
+            // pays itself, are no fight.  Memory only, this map's thread.  Fix batch (1832-REVIEW S1): nor is damage with no attacker or from the
+            // victim itself (Player::EnvironmentalDamage's falls, drowning and lava, a self-hit of battle_fix_damage)
+            if (attacker != nullptr && attacker != victim)
+            {
+                ROWOW->NoteWorldIdentityROFight(attacker);
+                ROWOW->NoteWorldIdentityROFight(victim);
+            }
         }
         if (victim->IsCreature() == true)
             ROWOW->MobLogDamage(victim->ToCreature(), attacker, damage);
@@ -1297,8 +1246,6 @@ public:
             { "hidelook", HandleROHideLookCommand, SEC_PLAYER,   Console::No },
             { "enter",    HandleROEnterCommand,  SEC_PLAYER,     Console::No },
             { "content",  HandleROContentCommand, SEC_GAMEMASTER, Console::Yes },
-            { "slot",     HandleROSlotCommand,   SEC_PLAYER,     Console::No },
-            { "slotname", HandleROSlotNameCommand, SEC_PLAYER,   Console::No },
             { "statup",   HandleROStatUpCommand, SEC_PLAYER,     Console::No },
             { "pet",      HandleROPetCommand,    SEC_PLAYER,     Console::No },
             { "hom",      HandleROHomCommand,    SEC_PLAYER,     Console::No },
@@ -1949,9 +1896,11 @@ public:
             Player* member = ROWOW->FindIdentityPlayer(identityID, false);
             return fmt::format("{} ({}, {})", identityID, name.empty() == false ? name : std::string("?"), member != nullptr ? "online" : "away");
         };
-        handler->PSendSysMessage("{} RO identity {} (slot {}): partner {}, father {}, mother {}, child {}{}; wearing a wedding ring: {}", player->GetName(),
-            identity->IdentityID, identity->Slot, describe(family.PartnerID), describe(family.FatherID), describe(family.MotherID), describe(family.ChildID),
-            family.IsRingRemovalPending == true ? ", ring removal pending" : "", ROWOW->IsWearingWeddingRing(player) == true ? "yes" : "no");
+        // (MW-DEV chunk R3, R3-PLAN P17: the identity by its ID, or none in use: the empty identity; no save slot any more)
+        handler->PSendSysMessage("{} RO identity {}: partner {}, father {}, mother {}, child {}{}; wearing a wedding ring: {}", player->GetName(),
+            identity->IdentityID != 0 ? fmt::format("{}", identity->IdentityID) : std::string("none in use"), describe(family.PartnerID), describe(family.FatherID),
+            describe(family.MotherID), describe(family.ChildID), family.IsRingRemovalPending == true ? ", ring removal pending" : "",
+            ROWOW->IsWearingWeddingRing(player) == true ? "yes" : "no");
         return true;
     }
 
@@ -3215,7 +3164,7 @@ public:
         // The RO Equipment window and the bags: wears the RO item at a bag position (the client's bag 0-4 and slot from 1), in the
         // equipment positions asked for or wherever it goes (rAthena's clif_parse_EquipItem)
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsROSetCarried(player) == false) // In the form, or on the Ragnarok page
+        if (player == nullptr || ROWOW->IsROGearWearable(player) == false) // MW-DEV chunk W3b (D587): its Ragnarok class in a slot, in the form or not
             return false;
         Item* item = ROWOWMod::GetItemByClientPosition(player, bag, slot);
         ROWOWItem const* roItem = ROWOW->GetROItem(item);
@@ -3239,7 +3188,7 @@ public:
     {
         // Takes off what's worn in an RO equipment position (rAthena's clif_parse_UnequipItem)
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsROSetCarried(player) == false) // In the form, or on the Ragnarok page
+        if (player == nullptr || ROWOW->IsROGearWearable(player) == false) // MW-DEV chunk W3b (D587): its Ragnarok class in a slot, in the form or not
             return false;
         if (ROWOW->IsItemUseBlockedByNpc(player) == true)
         {
@@ -3328,14 +3277,16 @@ public:
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
         if (player == nullptr)
             return false;
+        // MW-DEV chunk W3b (research 19 option B): a stub until W5 takes the addon's calls out.  The page still opens with its values, equipment and head
+        // (ShowRagnarokPage), but nothing moves: a Ragnarok class's bags are its class inventory now
         ROWOW->GetIdentity(player)->IsPageShown = isViewing != 0;
         if (isViewing != 0)
-            ROWOW->StartViewingROSet(player);
-        else
         {
-            ROWOW->StopViewingROSet(player);
-            ROWOW->SendRagnarokPageToClient(player);
+            ROWOW->ShowRagnarokPage(player);
+            handler->SendSysMessage("Your Ragnarok Online character's bags are its class's bags now: pick them in the bag selector.");
         }
+        else
+            ROWOW->SendRagnarokPageToClient(player);
         return true;
     }
 
@@ -3513,27 +3464,6 @@ public:
         return ROWOW->HandleCarriedCheckCommand(handler);
     }
 
-    // The page's save slot drop-down (Nathan 2026-11-09): the slot picked (1 to 3), and the rename of the slot in use
-    static bool HandleROSlotCommand(ChatHandler* handler, uint32 slot)
-    {
-        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || slot < 1 || slot > ROWOW_IDENTITY_SLOT_COUNT)
-            return false;
-        ROWOW->SelectIdentitySlot(player, uint8(slot));
-        return true;
-    }
-
-    static bool HandleROSlotNameCommand(ChatHandler* handler, Tail name)
-    {
-        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr)
-            return false;
-        std::string error;
-        if (ROWOW->RenameIdentitySlot(player, std::string(name), error) == false)
-            handler->SendNotification(std::string_view(error));
-        return true;
-    }
-
     static bool HandleROHairCommand(ChatHandler* handler, uint32 style, uint32 color)
     {
         // Options > Video > Ragnarok (the RO_Identity addon): the identity's hair style and color, as a stylist sets them (R9.1)
@@ -3676,42 +3606,66 @@ public:
 
     static bool HandleROIdentityResetCommand(ChatHandler* handler)
     {
-        // Deletes the identity and its carried set's items, so the next entry into the RO world makes a new one (at once, when in the RO world now)
+        // MW-DEV chunk W3b phase B (Nathan O-162: "identity reset shouldn't delete the player's bags or items, just reset progress"; O-223..O-227;
+        // PHASEB-PLAN 15): resets the identity's PROGRESS (its row: job, levels, exp, stats, points, positions, fame; its hotbar, skills, NPC and quest
+        // state, statuses, warp memos, return tether, homunculus and mercenary), so the next entry into the RO world makes a level 1 Novice (at once,
+        // when in the RO world now).  Anything that is an item or holds one stays: its class's bags and items (class inventory rows, untouched: no W2
+        // call), a set still waiting for adoption (pending rows), the put away record, the marker, the worn set (put away until the new one is made,
+        // then back on: what a Novice can't wear comes off to the bags, else by mail), its legacy worn rows, the cart, the pet (its egg), the zeny and
+        // the family.  The new identity gets no start items (O-226).  Its class stays linked and may stay seated (no "take its class out" refusal: D5
+        // is never needed, 15.3)
         if (ROWOW->IsEnabled == false) // MW-DEV W3a (review S1): with the module off no identity is loaded as the gates see it
             return false;
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || player->IsBeingTeleportedFar() == true)
             return false;
-        bool wasInForm = ROWOW->IsInROForm(player);
-        // Out of the form, on an RO map too (put back on there, the identity's carried set would be on the character, and the new identity would take the
-        // form's values for the character's own), so the character's own values and carried set are back on it and the identity's set is put away
-        ROWOW->GetIdentity(player)->IsLeavingForReset = true;
-        ROWOW->LeaveROForm(player);
-        // (MW-DEV W3a, review N7: a cut identity passes this test only because its CarriedSet is NONE in memory: its set is in the pending table, the
-        // character's own set in its bags, and its put away rows are a record that DeleteIdentityRows keeps)
-        if (ROWOW->GetIdentity(player)->CarriedSet == ROWOW_CARRIED_SET_RO) // The put away set is the character's own: deleting it would lose it
+        // MW-DEV chunk R3 (R3-PLAN P18; research 15e 5.1, K1): never the empty identity: nothing of it exists, and its rows and world equipment set would be
+        // keyed by 0 (DestroyWorldEquipmentSet below)
+        if (ROWOW->GetIdentity(player)->IdentityID == 0)
         {
-            ROWOW->GetIdentity(player)->IsLeavingForReset = false;
-            handler->SendSysMessage("The character's own bags didn't come back, so the identity was kept.");
+            handler->SendSysMessage("No Ragnarok Online character is in use.");
+            handler->SetSentErrorMessage(true); // The refusal is the reply: no "USAGE" lines (R3-REBASE-CHECK N1, as W3b's two refusals below)
             return false;
         }
-        // One transaction saves the character as it is now, then deletes the identity's rows and its put away set's items.  It's queued (a save can't be
-        // committed directly), so the new identity isn't read from the database, where the old rows may still be: it starts as a new one does, with the
-        // account's variables as the old one had them
-        // Only the save slot in use is reset: the new identity keeps its slot, and what the slots share (the zeny, the head, the job history, which
-        // keeps the reset one's jobs, and the job sprite picked)
+        bool wasInForm = ROWOW->IsInROForm(player);
+        // Asked before anything changes (the form is left below).  MW-DEV chunk W3b phase B (15.2, I-8): EVERY identity the cut has not marked is refused.
+        // The new identity is told from a new one by its kept marker (MakeNewIdentity: IsCarriedSetCut with no row), so an uncut one would come back as
+        // a new one (start items, an empty cart), and an uncut state 1 identity's own set is its put away rows, which a marked new identity would make a
+        // dead record.  Reachable only when the start's cut skipped the character (a rollover window) or with no cut tables at all
+        ROWOWIdentity const* resetIdentity = ROWOW->GetIdentity(player);
+        if (resetIdentity->Exists == false && resetIdentity->IsCarriedSetCut == false)
+        {
+            handler->SendSysMessage("This identity is not made yet: there is nothing to reset.");
+            handler->SetSentErrorMessage(true); // The refusal is the reply: no "USAGE" lines (W3b-PHASEB-PROOF-W2a finding)
+            return false;
+        }
+        if (resetIdentity->IsCarriedSetCut == false)
+        {
+            handler->SendSysMessage("This identity waits for the next start's carried-set cut. Reset it after that.");
+            handler->SetSentErrorMessage(true); // The refusal is the reply: no "USAGE" lines (W3b-PHASEB-PROOF-W2a finding)
+            return false;
+        }
+        // MW-DEV chunk W3b phase B (delta 1): a start store still waiting goes by mail before the identity object is made again
+        if (ROWOW->GetIdentity(player)->IsStartStorePending == true)
+            ROWOW->MailStartStoreItems(player, *ROWOW->GetIdentity(player), "the identity was reset first");
+        // Out of the form, on an RO map too (put back on there, the new identity would take the form's values for the character's own), so the
+        // character's own values are back on it
+        ROWOW->GetIdentity(player)->IsLeavingForReset = true;
+        ROWOW->LeaveROForm(player);
+        // One transaction saves the character as it is now, then deletes the identity's progress rows (DeleteIdentityProgressRows).  It's queued (a save
+        // can't be committed directly), so the new identity isn't read from the database, where the old rows may still be: it starts as a new one does,
+        // with the account's variables as the old one had them.  MW-DEV chunk W3b phase B fix batch (review N4): the save in it writes the character's
+        // items and carried rows as any save does; its own statements touch no item, bag or class row, so it needs no row lock and no waited commit
+        // (an ordinary save).  A failed commit leaves the old progress rows: the new identity's first save writes over them, and deletes the old
+        // script variables, homunculus and mercenary rows first (IsResetCleanupPending, review S2)
+        // Only the identity in use is reset (MW-DEV chunk R3: no save slot any more; R3-REBASE-CHECK N3): the new identity takes its place, with what the
+        // character's identities share (the zeny, the head, the job history, which keeps the reset one's jobs, and the job sprite picked)
         ROWOWIdentity* oldIdentity = ROWOW->GetIdentity(player);
-        // Its worn equipment goes with it, in the same save: the slot's set key outlives the reset (slot 1's is the character's GUID), so the new
-        // identity would put the old set on
-        player->DestroyWorldEquipmentSet(ROWOW_MAP_WORLD, oldIdentity->IdentityID);
-        oldIdentity->ItemGUIDsByEquipPosition.clear();
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
         player->SaveToDB(trans, false, false);
-        ROWOW->DeleteIdentityRows(oldIdentity->IdentityID, player->GetGUID().GetCounter(), false, trans);
+        ROWOW->DeleteIdentityProgressRows(oldIdentity->IdentityID, trans);
         CharacterDatabase.CommitTransaction(trans); // Before the new identity's save, which is queued after it
         ROWOWScriptVariables accountVariables = oldIdentity->AccountVariables;
-        std::array<ROWOWIdentitySlot, ROWOW_IDENTITY_SLOT_COUNT> slots = oldIdentity->Slots;
-        uint8 slot = oldIdentity->Slot;
         ObjectGuid::LowType identityID = oldIdentity->IdentityID;
         uint32 zeny = oldIdentity->Zeny;
         bool isZenyShared = oldIdentity->IsZenyShared;
@@ -3725,11 +3679,17 @@ public:
         bool isWarcraftHPRegen = oldIdentity->IsWarcraftHPRegen;
         bool isFiveSecondRuleSPRegen = oldIdentity->IsFiveSecondRuleSPRegen;
         uint8 hiddenLookMask = oldIdentity->HiddenLookMask;
-        // MW-DEV chunk W3a (review M1 b, S8): the ID is used again and its marker stays, so the new identity is cut too (it never swaps), and its saves
-        // write the record's carried_set back
+        // MW-DEV chunk W3a (review M1 b, S8): the ID is used again and its marker stays, so the new identity is cut too, and its saves write the record's
+        // carried_set back
         bool isCarriedSetCut = oldIdentity->IsCarriedSetCut;
-        bool isCharacterCarriedSetCut = oldIdentity->IsCharacterCarriedSetCut;
         uint8 recordedCarriedSet = oldIdentity->RecordedCarriedSet;
+        // MW-DEV chunk W3b phase B (O-162, 15.2): the cart's items and the legacy worn rows (items still waiting to be worn) go with the new object
+        std::array<ROWOWCartItem, ROWOW_MAX_CART> cartItems = oldIdentity->CartItems;
+        int32 cartNum = oldIdentity->CartNum;
+        // The cart in memory is the cart only when it was read (a made identity) or kept by an earlier reset in this session; a reset of one not made
+        // again yet after a relog has none in memory, so its creation reads the kept rows (else an empty copy would be saved over them)
+        bool isCartInMemory = oldIdentity->Exists == true || oldIdentity->IsCartKeptByReset == true;
+        std::map<uint32, ObjectGuid::LowType> legacyEquipmentRows = oldIdentity->LegacyEquipmentRows;
         // MW-DEV chunk R2 (R2-PLAN A14): the reset identity's summary goes (not made now), by its ID, in a save slot or not (a Ragnarok class's identity in
         // use may be in no save slot); its next put away writes it again (UpdateIdentitySummary)
         ROWOW->GetIdentitySummaries(player)->ByID.erase(identityID);
@@ -3738,8 +3698,6 @@ public:
         identity->IsLoaded = true;
         identity->AreRowsLoaded = true; // MW-DEV chunk R1 batch 2 (N4): a new identity, its rows deleted: nothing to read (it starts as a new one does)
         identity->CharacterGUID = player->GetGUID().GetCounter();
-        identity->Slots = slots;
-        identity->Slot = slot;
         identity->IdentityID = identityID;
         identity->ClassID = ROWOW->GetIdentityClassID(player, identityID); // MW-DEV 10.3: a linked identity stays linked (its record keeps its level until the new one reports)
         identity->Zeny = zeny;
@@ -3755,13 +3713,21 @@ public:
         identity->IsFiveSecondRuleSPRegen = isFiveSecondRuleSPRegen;
         identity->HiddenLookMask = hiddenLookMask;
         identity->IsCarriedSetCut = isCarriedSetCut;
-        identity->IsCharacterCarriedSetCut = isCharacterCarriedSetCut;
         identity->RecordedCarriedSet = recordedCarriedSet;
         identity->AccountVariables = accountVariables;
+        identity->CartItems = cartItems;
+        identity->CartNum = cartNum;
+        identity->IsCartKeptByReset = isCartInMemory; // MakeNewIdentity: true, the cart in memory is the cart (no read, no rewrite); false, it reads the rows
+        identity->LegacyEquipmentRows = legacyEquipmentRows;
+        // The kept worn set: with the identity not made it is put away under its key (ActivateIdentityEquipment), so memory and the set agree until the
+        // new one is made, which puts it back on (GiveNewIdentityStartItems)
+        ROWOW->ActivateIdentityEquipment(player, *identity);
         if (wasInForm == true)
             ROWOW->EnterROForm(player);
         ROWOW->SendSpriteJobsToClient(player); // With no identity left in any slot, the options page's job sprite is off
-        handler->PSendSysMessage("Reset {}'s Ragnarok Online identity.", player->GetName());
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok identity {} reset (progress only, O-162): its bags, items, worn set, cart ({} slots used) and family are kept",
+            player->GetName(), player->GetGUID().GetCounter(), identityID, cartNum);
+        handler->PSendSysMessage("Reset {}'s Ragnarok Online identity (its progress; its bags and items stay).", player->GetName());
         return true;
     }
 
@@ -3784,8 +3750,8 @@ public:
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
             return false;
-        // The same guards as a save slot change (the form, Midgard, combat, a trade, travel, an NPC run)
-        if (char const* blockedText = ROWOW->GetIdentitySlotBlockedText(player, *ROWOW->GetIdentity(player)))
+        // The same guards as a change of the identity in use (the form, Midgard, combat, a trade, travel, an NPC run)
+        if (char const* blockedText = ROWOW->GetIdentityChangeBlockedText(player, *ROWOW->GetIdentity(player)))
         {
             handler->SendErrorMessage(blockedText);
             return false;

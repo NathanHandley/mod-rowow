@@ -1506,7 +1506,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
         return ROWOWScriptValue::FromNumber(guild != nullptr && guild->GetLeaderGUID() == player->GetGUID() ? 1 : 0);
     });
     // Marriage and adoption (ROWOW_Family.cpp): the family of the attached player's RO identity, by the other identities' IDs (rAthena's char_id is an
-    // RO identity, a save slot: getcharid(0) is the WoW character), 0 for none
+    // RO identity, one of the character's: getcharid(0) is the WoW character), 0 for none
     auto registerFamilyIDCommand = [this, engine](char const* commandName, ObjectGuid::LowType ROWOWFamily::* member)
     {
         engine->RegisterCommand(commandName, [this, member](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const&)
@@ -1522,7 +1522,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
     registerFamilyIDCommand("getfatherid", &ROWOWFamily::FatherID);
     engine->RegisterCommand("ispartneron", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const&)
     {
-        // ispartneron: whether the partner is online (its character, with that save slot in use)
+        // ispartneron: whether the partner is online (its character, with that identity in use)
         Player* player = GetAttachedPlayer(context, "ispartneron");
         if (player == nullptr)
             return ROWOWScriptValue::FromNumber(0);
@@ -1822,7 +1822,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
         if ((look == 1 || look == 6) && context.AttachedPlayer != nullptr)
         {
             if (GetIdentity(context.AttachedPlayer) == context.Identity)
-                SaveSharedHair(context.AttachedPlayer); // The head of every save slot (Nathan 2026-11-09)
+                SaveSharedHair(context.AttachedPlayer); // The head of every identity of the character (Nathan 2026-11-09)
             RefreshIllusionDisplay(context.AttachedPlayer);
             SendHairToClient(context.AttachedPlayer);
         }
@@ -2629,16 +2629,14 @@ void ROWOWMod::RegisterNpcScriptCommands()
         ObjectGuid::LowType creatorGUID = 0;
         if (GetArgument(arguments, firstField + 3, 0) == 254)
             creatorGUID = ObjectGuid::LowType(uint32(GetArgument(arguments, firstField + 5, 0)) | (uint32(GetArgument(arguments, firstField + 6, 0)) << 16));
-        for (uint8 bag = 0; bag <= 4; bag++)
+        // MW-DEV chunk W3b (research 19 X6): every carried inventory, the selected one first (GetCarriedItems), as countitem and delitem count and take
+        // (the core's GetItemCount and DestroyItemCount); countitem2 counts and delitem2 takes exactly these objects
+        for (Item* item : GetCarriedItems(player))
         {
-            for (uint32 slot = 1; slot <= MAX_BAG_SIZE; slot++)
-            {
-                Item* item = GetItemByClientPosition(player, bag, slot);
-                if (item != nullptr && item->GetEntry() == itemTemplateIDIter->second && IsItemIdentified(item) == (GetArgument(arguments, firstField, 1) != 0) &&
-                    int64(GetItemRefine(item)) == GetArgument(arguments, firstField + 1, 0) && IsItemBroken(item) == (GetArgument(arguments, firstField + 2, 0) != 0) &&
-                    item->GetGuidValue(ITEM_FIELD_CREATOR).GetCounter() == creatorGUID)
-                    items.push_back(item);
-            }
+            if (item->GetEntry() == itemTemplateIDIter->second && IsItemIdentified(item) == (GetArgument(arguments, firstField, 1) != 0) &&
+                int64(GetItemRefine(item)) == GetArgument(arguments, firstField + 1, 0) && IsItemBroken(item) == (GetArgument(arguments, firstField + 2, 0) != 0) &&
+                item->GetGuidValue(ITEM_FIELD_CREATOR).GetCounter() == creatorGUID)
+                items.push_back(item);
         }
         return items;
     };

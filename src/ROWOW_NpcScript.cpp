@@ -1570,7 +1570,9 @@ void ROWOWMod::LoadIdentityScriptVariables(Player* player, ROWOWIdentity& identi
     // The character's variables (char_reg_num and char_reg_str, with the C++ rules' own like jobchange_level) and its account's
     identity.Variables.Clear();
     identity.AccountVariables.Clear();
-    if (QueryResult result = CharacterDatabase.Query("SELECT `name`, `index`, `value`, `text` FROM `mod_rowow_identity_variable` WHERE `guid` = {}", identity.IdentityID))
+    // (MW-DEV chunk R3, R3-DESIGN-CHECK S2: the empty identity, ID 0, has no variables of its own; its account's are read below)
+    if (QueryResult result = identity.IdentityID != 0 ? CharacterDatabase.Query("SELECT `name`, `index`, `value`, `text` FROM `mod_rowow_identity_variable` WHERE `guid` = {}",
+        identity.IdentityID) : QueryResult())
     {
         do
         {
@@ -1658,16 +1660,17 @@ public:
 
     void OnPlayerLogin(Player* player) override
     {
-        // OnPCLoginEvent (in the form)
-        if (ROWOW->IsEnabled == false)
+        // OnPCLoginEvent (in the form).  (MW-DEV chunk W3b fix batch S0: never for a character refused at login)
+        if (ROWOW->IsEnabled == false || ROWOW->IsLoginRefused(player) == true)
             return;
         ROWOW->RunPlayerEvent(player, ROWOW_NPC_EVENT_LOGIN);
     }
 
     void OnPlayerLogout(Player* player) override
     {
-        // OnPCLogoutEvent, with the player still attached; then its run and queue go, and the OnTouch_ NPCs it held are free
-        if (ROWOW->IsEnabled == false)
+        // OnPCLogoutEvent, with the player still attached; then its run and queue go, and the OnTouch_ NPCs it held are free.  (MW-DEV chunk W3b fix
+        // batch S0: no event for a character refused at login, which ran none at its login either; it held no NPC)
+        if (ROWOW->IsEnabled == false || ROWOW->IsLoginRefused(player) == true)
             return;
         ROWOWIdentity* identity = ROWOW->GetIdentity(player);
         identity->NpcRun.reset();
