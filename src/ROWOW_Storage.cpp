@@ -72,8 +72,7 @@ InventoryResult ROWOWMod::StorageCanAddItem(Player* player, Item const* item, ui
     if (world == WORLD_BANK_RAGNAROK && (GetROItem(item) == nullptr || ItemDBIsRestricted(item, &ROWOWItem::IsNoStorage) == true))
     {
         // MW-DEV chunk W4 (T253; W4-PLAN 5.2): rAthena's storage text, and the silent code (the client's text for 93 names the account bank, and 94's says
-        // the tab takes only Ragnarok Online items, which this is)
-        SendStorageRefusal(player);
+        // the tab takes only Ragnarok Online items, which this is).  The line is OnPlayerCanBankItem's (fix batch N8: this test sends nothing)
         return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
     }
     return EQUIP_ERR_OK;
@@ -322,6 +321,8 @@ public:
             result = storageResult;
         if (ROWOW->IsAdventurersBagRefusedInBank(item, world) == true) // MW-DEV chunk W3b (D586)
             ROWOW->SendAdventurersBagRefusal(player);
+        else if (world == WORLD_BANK_RAGNAROK && storageResult == InventoryResult(ROWOW_EQUIP_ERR_SILENT)) // MW-DEV chunk W4 (T253; fix batch N8)
+            ROWOW->SendStorageRefusal(player);
     }
 
     void OnPlayerCanBuyBankSlot(Player* player, bool& result) override
