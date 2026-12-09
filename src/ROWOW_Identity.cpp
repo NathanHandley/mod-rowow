@@ -1668,11 +1668,53 @@ void ROWOWMod::SaveIdentityCharacterColumns(ROWOWIdentity& identity, char const*
         identity.Zeny = StartZeny;
         identity.IsZenyShared = true;
     }
-    CharacterDatabase.Execute("INSERT INTO `mod_rowow_identity_character` (`guid`, `zeny`, `hair_style`, `hair_color`, `sprite_job`, `peco_mount_look`, `autoloot`, `hp_regen_type`, "
-        "`sp_regen_rule`, `hidden_looks`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON DUPLICATE KEY UPDATE {}", identity.CharacterGUID, identity.Zeny,
+    CharacterDatabase.Execute("{} ON DUPLICATE KEY UPDATE {}", GetIdentityCharacterRowInsert(identity, identity.Zeny), updateClause); // (MW-DEV chunk W4: the row's text shared)
+}
+
+std::string ROWOWMod::GetIdentityCharacterRowInsert(ROWOWIdentity const& identity, uint32 zeny) const
+{
+    // MW-DEV chunk W4 (W4-PLAN section 4): SaveIdentityCharacterColumns' first row, also AppendCharacterZeny's, so a first row is the same either way (the
+    // head only once shared; the slot left to its default)
+    return Acore::StringFormat("INSERT INTO `mod_rowow_identity_character` (`guid`, `zeny`, `hair_style`, `hair_color`, `sprite_job`, `peco_mount_look`, `autoloot`, "
+        "`hp_regen_type`, `sp_regen_rule`, `hidden_looks`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})", identity.CharacterGUID, zeny,
         identity.IsHairShared == true ? identity.HairStyle : 0, identity.IsHairShared == true ? identity.HairColor : 0, identity.SpriteJobID,
         identity.IsPecoMountLookEnabled == true ? 1 : 0, identity.IsAutolootEnabled == true ? 1 : 0, identity.IsWarcraftHPRegen == true ? 0 : 1,
-        identity.IsFiveSecondRuleSPRegen == true ? 1 : 0, identity.HiddenLookMask, updateClause);
+        identity.IsFiveSecondRuleSPRegen == true ? 1 : 0, identity.HiddenLookMask);
+}
+
+void ROWOWMod::AppendCharacterZeny(Player* player, ROWOWIdentity const& identity, CharacterDatabaseTransaction trans) const
+{
+    // MW-DEV chunk W4 (W4-PLAN S5, S6; W4-DESIGN-CHECK S2): never a stale identity.Zeny in the form, where the live zeny is the money field (SaveIdentity
+    // copies it back only at a save and at the leave)
+    uint32 const zeny = identity.IsInForm == true ? player->GetMoney() : identity.Zeny;
+    trans->Append("{} ON DUPLICATE KEY UPDATE `zeny` = VALUES(`zeny`)", GetIdentityCharacterRowInsert(identity, zeny));
+}
+
+char const* ROWOWMod::GetZenyAfterChange(Player* player, ROWOWIdentity const& identity, int64 delta, uint32& zeny)
+{
+    // MW-DEV chunk W4 (W4-PLAN section 4 "StartZeny rule", Revision 1; W4-DESIGN-CHECK M1, N3; Integrator I-1, I-2).  Not shared yet means no character
+    // row was read and no fallback took an identity's zeny.  With any identity made, that identity's own zeny may still be in its identity row (R3 keeps
+    // it for its first swap in): StartZeny here would make the zeny shared and lose it, so the change is refused.  With none made, the zeny a first
+    // identity starts with (SaveIdentityCharacterColumns' rule) is the base.  Sums in 64 bits
+    if (identity.IsZenyShared == false && HasAnyIdentity(player, identity) == true)
+        return "Take that zeny in the Ragnarok Online world.";
+    int64 const base = identity.IsZenyShared == true ? int64(identity.Zeny) : int64(StartZeny);
+    int64 const result = base + delta;
+    if (result < 0)
+        return "You don't have enough zeny.";
+    if (result >= int64(MAX_MONEY_AMOUNT)) // As ModifyMoney keeps the money field below it
+        return "That's more money than you can hold.";
+    zeny = uint32(result);
+    return nullptr;
+}
+
+void ROWOWMod::CreditMailZeny(Player* player, ROWOWIdentity& identity, uint32 zeny, CharacterDatabaseTransaction trans)
+{
+    // MW-DEV chunk W4 (W4-PLAN S5): out of the form only (HandleMailTake checks it).  Memory first, then the absolute value into the caller's transaction,
+    // which also writes the mail's money 0; every later save writes this zeny again (SaveIdentity, S6), so a failed commit is healed with the mail's 0
+    identity.Zeny = zeny;
+    identity.IsZenyShared = true;
+    AppendCharacterZeny(player, identity, trans);
 }
 
 void ROWOWMod::LoadIdentityLook(Player* player, ROWOWIdentity& identity)
@@ -2137,8 +2179,19 @@ void ROWOWMod::DeleteIdentityProgressRows(ObjectGuid::LowType guid, CharacterDat
 void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, bool isInventorySaved)
 {
     ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-    if (identity == nullptr || identity->Exists == false || identity->IdentityID == 0) // (MW-DEV chunk R3, K1: no row is ever keyed by the empty identity's 0)
+    if (identity == nullptr)
         return;
+    if (identity->Exists == false || identity->IdentityID == 0) // (MW-DEV chunk R3, K1: no row is ever keyed by the empty identity's 0)
+    {
+        // MW-DEV chunk W4 (W4-PLAN S6, R3; W4-DESIGN-CHECK S2, S3): the character's zeny, whatever identity is in use.  A mail's zeny taken out of the form
+        // (CreditMailZeny) or a script's zeny change there (ModifyZeny, memory only) is written by every save, here, inside the save's own transaction (the
+        // gold save's and the character save's): a failed take commit is healed by the next save together with the mail's money 0, and a script's zeny goes
+        // with the items it paid for.  Only once shared (no row is made for a character with no zeny of its own), never in the form (the form never runs
+        // with this identity, R3; AppendCharacterZeny reads the money field there anyway), never for a character refused at login
+        if (identity->IsZenyShared == true && identity->IsInForm == false && IsLoginRefused(player) == false)
+            AppendCharacterZeny(player, *identity, trans);
+        return;
+    }
     // MW-DEV chunk W3b (fix batch S0): a character refused at login writes no identity row (its rows stay exactly as they were: the next start's cut reads
     // them)
     if (IsLoginRefused(player) == true)
@@ -3431,13 +3484,15 @@ void ROWOWMod::LeaveROForm(Player* player)
     // The character's own values back: its own powers first (the form power mask off), so their maxima are back before the saved values go on
     MWGameFormOwnValues const& ownValues = player->GetGameFormOwnValues();
     player->SetFormPowerMask(0);
+    // MW-DEV chunk W4 (W4-PLAN S7; HANDOFF-W2a section 10 point 16, review N6): the own money is back before the level, so nothing the level change runs
+    // (the gold criterion among them) sees the form's zeny in the money field
+    player->SetMoney(ownValues.money);
     player->SetLevel(ownValues.level, true);
     player->SetUInt32Value(PLAYER_XP, ownValues.xp);
     player->SetUInt32Value(PLAYER_NEXT_LEVEL_XP, sObjectMgr->GetXPForLevel(ownValues.level));
     // MW-DEV stage 6 chunk 6.4b: the core's talent pass waits while a form is on (the form's level is not the character's), so it runs now, with the
     // character's own level back: talents held or brought back by what changed meanwhile, before the hidden spells and passives come back below
     player->InitTalentForLevel();
-    player->SetMoney(ownValues.money);
     player->setPowerType(Powers(ownValues.powerType));
     for (uint8 attackType = 0; attackType < MAX_ATTACK; attackType++)
         if (identity->WoWAttackTimes[attackType] != 0)

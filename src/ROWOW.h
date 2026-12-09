@@ -131,6 +131,10 @@ struct ROWOWItemVisual
 #define ROWOW_CELL_FLOOR_SEARCH_BELOW               2.0f    // How far under it a floor may be; with none in between, the GAT's height itself
 #define ROWOW_CELL_FLOOR_SEARCH_STEPS               4       // Surfaces looked at, from the top, for the one nearest the RO ground
 #define ROWOW_JOB_NAMES_PER_MESSAGE                 20      // Jobs one ROWOWJOBNAMES message names (kept well under a chat message's length)
+// MW-DEV chunk W4 (TODO T253, Lane Core LC-3): a mail result the client shows no text for (MergedWorldClient WoW/Source/Ui/MailInfo.cpp,
+// Packet_SMSG_SEND_MAIL_RESULT: 20 clears the pending command and, for an item take, the auto-loot, and signals MAIL_FAILED; not a MailResponseResult).
+// The module's mail refusals send it with their own line, so no "Internal mail database error." follows.  The packet's item guid and count are unread for it
+#define ROWOW_MAIL_RESULT_SILENT                    20
 // RO's teleport looks (PlayTeleportLooks) and Safe Step (FindSafeStepSpot)
 #define ROWOW_TELEPORT_LOOK_DELAY_IN_MS             300     // After the trigger (or the arrival) is there, so the clients around know it before its effect
 #define ROWOW_TELEPORT_LOOK_TRIGGER_DURATION_IN_MS  3000    // The vanish effect's unseen trigger lasts past the effect's 1.5 seconds
@@ -2915,6 +2919,20 @@ public:
     // MW-DEV chunk R2's fix batch (R2-REVIEW S1, 15e 5.1): the option writers' and SaveSharedHair's upsert of mod_rowow_identity_character (never the slot):
     // updateClause on an existing row, a whole row (what the character shares now) when it has none
     void SaveIdentityCharacterColumns(ROWOWIdentity& identity, char const* updateClause);
+    // MW-DEV chunk W4 (research 19 D585 as amended, research 21 1.2; W4-PLAN section 4, W4-DESIGN-CHECK M1, M2, S2, S3): the character's zeny row
+    // (mod_rowow_identity_character.zeny), the one zeny purse of the character, whatever identity is in use (the empty identity 0 too).
+    // GetIdentityCharacterRowInsert: the INSERT of a whole row (what the character shares now), as SaveIdentityCharacterColumns makes a first row, with zeny
+    std::string GetIdentityCharacterRowInsert(ROWOWIdentity const& identity, uint32 zeny) const;
+    // The zeny-only upsert into the caller's transaction: an absolute value from memory (in the form the money field, which is the zeny there; out of it
+    // identity.Zeny), a first row as GetIdentityCharacterRowInsert.  Only once the zeny is shared (callers check IsZenyShared)
+    void AppendCharacterZeny(Player* player, ROWOWIdentity const& identity, CharacterDatabaseTransaction trans) const;
+    // Out of the form: the zeny after delta, nothing changed.  Not shared yet: StartZeny + delta only when no identity is made at all; with a made identity
+    // refused (its own zeny may be in its identity row: DESIGN-CHECK M1).  nullptr and *zeny set, or the refusal's text (also below 0, or at or above
+    // MAX_MONEY_AMOUNT)
+    char const* GetZenyAfterChange(Player* player, ROWOWIdentity const& identity, int64 delta, uint32& zeny);
+    // The mail take out of the form (HandleMailTake): identity.Zeny = zeny (from GetZenyAfterChange), shared, and its upsert into trans (with the mail's
+    // money 0 in the same transaction)
+    void CreditMailZeny(Player* player, ROWOWIdentity& identity, uint32 zeny, CharacterDatabaseTransaction trans);
     // Everything queued for the character before this is written (a save, the commit of an identity put away), so its identities' rows read after it
     // are current: ONE waited commit behind what was queued before it (MW-DEV chunk R3, R3-DESIGN-CHECK M2: a ROWOWMod member, was ROWOW_ClassHandler.cpp's
     // own; SwapIdentityInUse flushes before every load of a made identity, S1).  It assumes CharacterDatabase.WorkerThreads = 1 (this env's and the dist
