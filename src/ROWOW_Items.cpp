@@ -620,7 +620,7 @@ void ROWOWMod::LoadItemScriptData()
     {
         if (context.AttachedPlayer == nullptr || arguments.empty() == true || arguments[0].IsString == true)
             return ROWOWScriptValue::FromNumber(0);
-        return ROWOWScriptValue::FromNumber(PCCheckSkill(context.AttachedPlayer, uint16(arguments[0].GetNumber())));
+        return ROWOWScriptValue::FromNumber(PCCheckOwnSkill(context.AttachedPlayer, uint16(arguments[0].GetNumber()))); // MW-DEV chunk 31-B23 (S1): own
     });
     ROWOWSCRIPT->RegisterCommand("getcharid", [](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {

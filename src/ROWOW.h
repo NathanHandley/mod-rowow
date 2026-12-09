@@ -3340,6 +3340,8 @@ public:
     // the marked places
     ROWOWStatus const* GetROStatus(Unit const* unit) const; // status_get_status_data: a player's form, or a monster's mob_db status
     int32 PCCheckSkill(Unit const* unit, uint16 skillID) const; // pc_checkskill: the level a player in the form knows a skill at
+    // MW-DEV chunk 31-B23 (B23-PLAN 6.2, S1, S2; QI2 own): the body's own level only (no lent part), for scripts (getskilllv) and Plagiarism
+    int32 PCCheckOwnSkill(Unit const* unit, uint16 skillID) const;
     void ApplyMobStatus(Creature* creature); // A spawning RO monster's HP, SP and attack delay (status_calc_mob)
     bool CalculateMeleeDamage(Unit* attacker, Unit* victim, CalcDamageInfo* damageInfo); // An auto attack swing between RO combatants
     uint8 BattleWeaponAttack(Unit* src, Unit* target, ROWOWDamage& wdOut); // battle_weapon_attack, a normal attack
@@ -3501,6 +3503,12 @@ public:
     void ShedLentPart(Player* player, ROWOWIdentity& body, char const* why);
     void CountedCommit(Player* player, CharacterDatabaseTransaction trans, std::vector<ObjectGuid::LowType> const& countedIDs, char const* why);
     void AddLentInfoLines(Player* player, std::vector<std::string>& lines, bool isFull) const;
+    // MW-DEV chunk 31-B23 (B23-PLAN 6.6; design check S1; O-222): CheckLentOnlyCompanions, what the body's merged skills no longer allow comes off it (the
+    // Peco, the falcon, the cart; the homunculus by its own Call Homunculus only): in the form by the live setters, out of it in the saved state only
+    // (the Option bits, SC_PUSH_CART in SavedStatusChanges: no send, no status calculation).  IsLentOnlyHomunculusSkillRefused: a homunculus skill the
+    // body has only from its lent tree is refused with its line (the cast's begin)
+    void CheckLentOnlyCompanions(Player* player, ROWOWIdentity& body);
+    bool IsLentOnlyHomunculusSkillRefused(Player* player, uint16 skillID) const;
     static bool IsSkillTreeVariableName(std::string const& lowerName); // ROWOW_Progression.cpp: the variables the tree reads (35-R1b's set)
     void CheckClassProgressAtLoad(Player* player, ROWOWIdentity& identity);
     bool SetClassLevelFromCore(Player* player, uint16 classID, uint8 level, std::string* refusal);
@@ -3691,7 +3699,16 @@ public:
     uint16 GetSkillIDByName(std::string const& skillName) const; // 0 for none
     uint32 GetItemIDOfScriptValue(ROWOWScriptValue const& item) const; // The item a script's argument names: an item_db Id, or an AegisName
     ROWOWSkillTreeEntry const* GetSkillTreeEntry(uint16 jobID, uint16 skillID) const;
-    int32 PCCheckSkill(ROWOWIdentity const& identity, uint16 skillID) const; // pc_checkskill
+    // pc_checkskill.  MW-DEV chunk 31-B23 (B23-PLAN 6.2; design check N11): the higher of the identity's own answer (PCCheckOwnSkill: today's
+    // pc_checkskill, its clone, item and temporary steps included) and its attached lent part's learned level (LentSkillLevelsByID), so the grant, the
+    // SP costs and the cast check agree.  PCCheckOwnSkill at the own-only sites (the summary's Riding, the reset's dismounts, the tree's own tests,
+    // getskilllv, Plagiarism, PCAddTempSkill).  GetLentSkillLevel: the attached part's level alone (0 detached or none).  RefreshLentSkills: the
+    // derived map from the lent part's tree at the body's base level (memory only); IsLentAttached: a part loaded, made and not detached
+    int32 PCCheckSkill(ROWOWIdentity const& identity, uint16 skillID) const;
+    int32 PCCheckOwnSkill(ROWOWIdentity const& identity, uint16 skillID) const;
+    int32 GetLentSkillLevel(ROWOWIdentity const& identity, uint16 skillID) const;
+    void RefreshLentSkills(ROWOWIdentity& body) const;
+    static bool IsLentAttached(ROWOWIdentity const& body);
     uint16 SkillTreeGetMax(uint16 skillID, uint16 jobID) const; // skill_tree_get_max
     uint32 PCCalcSkillPoint(ROWOWIdentity const& identity) const; // pc_calc_skillpoint: the points spent
     uint16 PCCalcSkillTreeNormalizeJob(ROWOWIdentity const& identity) const; // pc_calc_skilltree_normalize_job: the job whose tree it may use

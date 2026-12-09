@@ -1706,6 +1706,12 @@ bool ROWOWMod::SkillCheckConditionCastBegin(Player* sd, uint16 skillID, uint16 s
             return false;
         }
     }
+    // MW-DEV chunk 31-B23 (B23-PLAN 6.6, O-222): a homunculus skill the body has only from its lent tree is refused (its line); the homunculus is the body's
+    if (IsLentOnlyHomunculusSkillRefused(sd, skillID) == true)
+    {
+        ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_LEVEL);
+        return false;
+    }
     ROWOWSkillCondition require = SkillGetRequirement(sd, skillID, skillLevel);
     ROWOWStatus const* status = GetROStatus(sd);
 

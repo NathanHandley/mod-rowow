@@ -1864,6 +1864,9 @@ void ROWOWMod::UpdateSkillSPCosts(Player* player, uint32 diff)
         for (std::map<uint16, uint16> const* skillLevels : { &identity->TempSkillLevelsByID, &identity->ItemSkillLevelsByID })
             for (auto const& [skillID, level] : *skillLevels)
                 levelsBySkillID[skillID] = std::max(levelsBySkillID[skillID], level);
+        if (IsLentAttached(*identity) == true) // MW-DEV chunk 31-B23 (B23-PLAN 6.4): the lent tree's levels, the higher per skill
+            for (auto const& [skillID, level] : identity->LentSkillLevelsByID)
+                levelsBySkillID[skillID] = std::max(levelsBySkillID[skillID], level);
         for (auto const& [skillID, maxLevel] : levelsBySkillID)
         {
             for (uint16 level = 1; level <= maxLevel; level++)

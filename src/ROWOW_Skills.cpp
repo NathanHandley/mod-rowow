@@ -674,7 +674,52 @@ int32 ROWOWMod::PCCheckSkill(Unit const* unit, uint16 skillID) const
     return PCCheckSkill(*identity, skillID);
 }
 
+int32 ROWOWMod::PCCheckOwnSkill(Unit const* unit, uint16 skillID) const
+{
+    // MW-DEV chunk 31-B23 (B23-PLAN 6.2): the same form test, the body's own level (scripts act on the body: getskilllv; Plagiarism)
+    if (unit == nullptr || unit->IsPlayer() == false)
+        return 0;
+    ROWOWIdentity const* identity = unit->ToPlayer()->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    if (identity == nullptr || identity->IsInForm == false)
+        return 0;
+    return PCCheckOwnSkill(*identity, skillID);
+}
+
+bool ROWOWMod::IsLentAttached(ROWOWIdentity const& body)
+{
+    return body.Lent != nullptr && body.Lent->Exists == true && body.Lent->IsLentDetached == false;
+}
+
+int32 ROWOWMod::GetLentSkillLevel(ROWOWIdentity const& identity, uint16 skillID) const
+{
+    if (IsLentAttached(identity) == false)
+        return 0;
+    auto lentIter = identity.LentSkillLevelsByID.find(skillID);
+    return lentIter != identity.LentSkillLevelsByID.end() ? lentIter->second : 0;
+}
+
 int32 ROWOWMod::PCCheckSkill(ROWOWIdentity const& identity, uint16 skillID) const
+{
+    // MW-DEV chunk 31-B23 (B23-PLAN 6.2; design check N11): one max across every step, so an item's or a copy's lower level never hides the lent level
+    // the spells (GrantIdentitySkillSpells) and SP costs (UpdateSkillSPCosts) were granted up to.  The lent object itself has no part: its own levels
+    return std::max<int32>(PCCheckOwnSkill(identity, skillID), GetLentSkillLevel(identity, skillID));
+}
+
+void ROWOWMod::RefreshLentSkills(ROWOWIdentity& body) const
+{
+    // MW-DEV chunk 31-B23 (B23-PLAN 6.1): memory only.  The lent part's tree at the body's base level (Q3), then each learned skill of it that is on that
+    // tree, at its learned level.  Not its temporary, item, copied or ranker skills (Q10: never lent).  No part, not made or detached: nothing
+    body.LentSkillLevelsByID.clear();
+    if (IsLentAttached(body) == false)
+        return;
+    ROWOWIdentity& lent = *body.Lent;
+    PCCalcSkillTree(lent, body.BaseLevel);
+    for (auto const& levelBySkillID : lent.SkillLevelsByID)
+        if (levelBySkillID.second > 0 && lent.TreeSkillIDs.find(levelBySkillID.first) != lent.TreeSkillIDs.end() && GetSkill(levelBySkillID.first) != nullptr)
+            body.LentSkillLevelsByID[levelBySkillID.first] = levelBySkillID.second;
+}
+
+int32 ROWOWMod::PCCheckOwnSkill(ROWOWIdentity const& identity, uint16 skillID) const
 {
     // pc_checkskill: a skill counts while it's on the tree the identity may use (pc_calc_skilltree gave it its id), and the skill Plagiarism
     // copied at its copied level.  A skill its equipment grants, or that it has for now (a spirit link's), counts at that level
@@ -859,7 +904,7 @@ void ROWOWMod::PCCalcSkillTree(ROWOWIdentity& identity, uint32 treeBaseLevel) co
         bool isMale = identity.JobID == ROWOW_JOB_BARD || identity.JobID == ROWOW_JOB_CLOWN || identity.JobID == ROWOW_JOB_BABY_BARD;
         for (auto const& skill : linkedSkills)
         {
-            if (PCCheckSkill(identity, isMale == true ? skill.first : skill.second) < 10)
+            if (PCCheckOwnSkill(identity, isMale == true ? skill.first : skill.second) < 10) // (MW-DEV chunk 31-B23: own)
                 continue;
             identity.TempSkillLevelsByID[isMale == true ? skill.second : skill.first] = 10; // Tag it as a non-savable, non-uppable, bonus skill
         }
@@ -867,7 +912,7 @@ void ROWOWMod::PCCalcSkillTree(ROWOWIdentity& identity, uint32 treeBaseLevel) co
 
     // pc_reg_received: the skill Plagiarism copied (CLONE_SKILL), at most at the level of Plagiarism it knows now.  A skill of its own tree is
     // never a copy (skill_isCopyable)
-    int32 plagiarismLevel = PCCheckSkill(identity, ROWOW_SKILL_RG_PLAGIARISM);
+    int32 plagiarismLevel = PCCheckOwnSkill(identity, ROWOW_SKILL_RG_PLAGIARISM); // (MW-DEV chunk 31-B23: own)
     uint16 cloneSkillID = uint16(GetIdentityVariable(identity, ROWOW_SKILL_VAR_PLAGIARISM));
     if (plagiarismLevel > 0 && GetSkill(cloneSkillID) != nullptr && identity.TreeSkillIDs.find(cloneSkillID) == identity.TreeSkillIDs.end())
     {
@@ -940,7 +985,7 @@ void ROWOWMod::PCAddTempSkill(ROWOWIdentity& identity, uint16 skillID, int32 lev
     // pc_skill's ADDSKILL_TEMP (the higher of what it has and the level) and ADDSKILL_TEMP_ADDLEVEL (added to what it has)
     if (GetSkill(skillID) == nullptr || level <= 0)
         return;
-    int32 current = PCCheckSkill(identity, skillID);
+    int32 current = PCCheckOwnSkill(identity, skillID); // MW-DEV chunk 31-B23 (B23-PLAN 6.2, S3): an item skill never folds a lent level in
     identity.ItemSkillLevelsByID[skillID] = uint16(isAddLevel == true ? current + level : std::max(current, level));
 }
 
@@ -1078,13 +1123,15 @@ int32 ROWOWMod::PCResetSkill(Player* player)
         return 0;
     if (PCIsTaekwonRanker(*identity) == true)
         return 0; // It has been confirmed on official servers that when you reset skills with a ranked Taekwon your skills are not reset
-    if (PCIsRiding(player) == true && PCCheckSkill(*identity, ROWOW_SKILL_KN_RIDING) != 0)
+    // MW-DEV chunk 31-B23 (B23-PLAN 6.2, Q7): the reset takes the body's own skills; what the attached lent tree still allows stays (its Peco, falcon
+    // and cart: the body's cart).  The homunculus is the body's own skill's only (O-222)
+    if (PCIsRiding(player) == true && PCCheckOwnSkill(*identity, ROWOW_SKILL_KN_RIDING) != 0 && GetLentSkillLevel(*identity, ROWOW_SKILL_KN_RIDING) == 0)
         PCSetRiding(player, false);
-    if (PCIsFalcon(player) == true && PCCheckSkill(*identity, ROWOW_SKILL_HT_FALCON) != 0)
+    if (PCIsFalcon(player) == true && PCCheckOwnSkill(*identity, ROWOW_SKILL_HT_FALCON) != 0 && GetLentSkillLevel(*identity, ROWOW_SKILL_HT_FALCON) == 0)
         PCSetFalcon(player, false);
-    if (PCIsCartOn(player) == true && PCCheckSkill(*identity, ROWOW_SKILL_MC_PUSHCART) != 0)
+    if (PCIsCartOn(player) == true && PCCheckOwnSkill(*identity, ROWOW_SKILL_MC_PUSHCART) != 0 && GetLentSkillLevel(*identity, ROWOW_SKILL_MC_PUSHCART) == 0)
         PCSetCart(player, 0);
-    if (HomIsActive(GetHomunculus(player)) == true && PCCheckSkill(*identity, ROWOW_SKILL_AM_CALLHOMUN) != 0)
+    if (HomIsActive(GetHomunculus(player)) == true && PCCheckOwnSkill(*identity, ROWOW_SKILL_AM_CALLHOMUN) != 0)
         HomVaporize(player, ROWOW_HOM_ST_ACTIVE);
     bool isNovice = (PCJobIDToMapID(GetNonBabyJobID(identity->JobID)) & ROWOW_MAPID_SECONDMASK) == 0; // MAPID_NOVICE, normal or High
     int32 skillPoint = 0;
@@ -1298,6 +1345,7 @@ void ROWOWMod::SetIdentityVariable(ROWOWIdentity& identity, std::string const& n
 
 void ROWOWMod::RefreshIdentitySkills(Player* player, ROWOWIdentity& identity)
 {
+    RefreshLentSkills(identity); // MW-DEV chunk 31-B23 (B23-PLAN 6.1): the lent tree's levels first (the body's tree below reads the merged levels only for its own tests: none)
     PCCalcSkillTree(identity);
     GrantIdentitySkillSpells(player, identity);
 }

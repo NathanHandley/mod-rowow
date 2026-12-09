@@ -1652,7 +1652,7 @@ void ROWOWMod::UpdateIdentitySummary(Player* player, ROWOWIdentity const& identi
     summary.Facts.BaseExp = identity.BaseExp;
     summary.Facts.JobLevel = identity.JobLevel;
     summary.Facts.AdvJobID = uint32(std::clamp<int64>(GetIdentityVariable(identity, "ADVJOB"), 0, int64(0xFFFFFFFF)));
-    summary.HasRiding = PCCheckSkill(identity, ROWOW_SKILL_KN_RIDING) > 0;
+    summary.HasRiding = PCCheckOwnSkill(identity, ROWOW_SKILL_KN_RIDING) > 0; // MW-DEV chunk 31-B23 (S8 c): its own Riding, never a lent one
     summary.SavePoint = identity.SavePoint; // MW-DEV chunk R3 (R3-PLAN C6, R3-DESIGN-CHECK S10)
     summary.LastPosition = identity.LastPosition;
     summary.ReturnPosition = identity.ReturnPosition;
@@ -2691,6 +2691,11 @@ void ROWOWMod::CompleteROFormChange(Player* player)
 
             // The statuses kept from the last time in the RO world (RO's login), once the character's own buffs are gone
             RestoreStatusChanges(player, *identity);
+            // MW-DEV chunk 31-B23 (design check S1): the safety net of every path that saved the body while a lent part was detached (a logout during a
+            // border's wait): what the merged skills do not allow comes off now that the saved statuses are back.  Not while a lent load is pending (the
+            // part it may bring could allow it): the session update's resolution runs the same check (UpdateLentIdentity)
+            if (ROWOWClassLinks const* lentLinks = GetClassLinksInMemory(player); lentLinks == nullptr || lentLinks->IsLentSelectPending == false)
+                CheckLentOnlyCompanions(player, *identity);
         }
         else
             StatusChangeClearOnChangeMap(player); // From one RO map to another
@@ -3590,7 +3595,7 @@ void ROWOWMod::UpdateLentSummary(Player* player, ROWOWIdentity const& lent) cons
     summary.Facts.JobLevel = lent.JobLevel;
     summary.JobExp = lent.JobExp;
     summary.SkillPoints = lent.SkillPoints;
-    summary.HasRiding = PCCheckSkill(lent, ROWOW_SKILL_KN_RIDING) > 0; // (The lent object has no part of its own: its own levels)
+    summary.HasRiding = PCCheckOwnSkill(lent, ROWOW_SKILL_KN_RIDING) > 0;
     MarkROProgression(player);
 }
 
@@ -3631,6 +3636,53 @@ void ROWOWMod::ShedLentPart(Player* player, ROWOWIdentity& body, char const* why
     body.LentSkillLevelsByID.clear();
     LOG_INFO("module.ROWOW", "{} ({}): the lent identity {} lends nothing from now on, for {}", player->GetName(), player->GetGUID().GetCounter(), body.Lent->IdentityID,
         why != nullptr ? why : "?");
+    // The M1 shed (B23-PLAN 6.6; design check S1): tested with the merged reads, which have no lent part now
+    CheckLentOnlyCompanions(player, body);
+}
+
+void ROWOWMod::CheckLentOnlyCompanions(Player* player, ROWOWIdentity& body)
+{
+    // PCJobChange's tail block, for what a lent tree allowed.  In the form: the live setters (their sends are the form's).  Out of it (design check S1):
+    // the setters would not do it (PCSetCart reads the live status, which is off out of the form) or would send (PCSetFalcon's chat line, inside a
+    // swap), so the saved state is edited: the Option bits, and SC_PUSH_CART in SavedStatusChanges (RestoreStatusChanges would put it back).  The
+    // homunculus is never lent (O-222): only its body's own Call Homunculus keeps it out
+    if (body.IsInForm == true)
+    {
+        if (PCCheckSkill(body, ROWOW_SKILL_KN_RIDING) == 0)
+            PCSetRiding(player, false);
+        if (PCCheckSkill(body, ROWOW_SKILL_HT_FALCON) == 0)
+            PCSetFalcon(player, false);
+        if (PCIsCartOn(player) == true && PCCheckSkill(body, ROWOW_SKILL_MC_PUSHCART) == 0)
+            PCSetCart(player, 0);
+        if (HomIsActive(GetHomunculus(player)) == true && PCCheckOwnSkill(body, ROWOW_SKILL_AM_CALLHOMUN) == 0)
+            HomVaporize(player, ROWOW_HOM_ST_ACTIVE);
+        return;
+    }
+    if (PCCheckSkill(body, ROWOW_SKILL_KN_RIDING) == 0)
+        body.Option &= ~uint32(ROWOW_OPTION_RIDING);
+    if (PCCheckSkill(body, ROWOW_SKILL_HT_FALCON) == 0)
+        body.Option &= ~uint32(ROWOW_OPTION_FALCON);
+    if (PCCheckSkill(body, ROWOW_SKILL_MC_PUSHCART) == 0)
+    {
+        size_t const savedCount = body.SavedStatusChanges.size();
+        body.SavedStatusChanges.erase(std::remove_if(body.SavedStatusChanges.begin(), body.SavedStatusChanges.end(),
+            [](ROWOWSavedStatusChange const& saved) { return saved.Type == ROWOW_SC_PUSH_CART; }), body.SavedStatusChanges.end());
+        if (body.SavedStatusChanges.size() != savedCount)
+            body.AreStatusChangesChanged = true;
+    }
+}
+
+bool ROWOWMod::IsLentOnlyHomunculusSkillRefused(Player* player, uint16 skillID) const
+{
+    // O-222 (B23-PLAN 6.6): Call Homunculus, Homunculus Resurrection and Vaporize only from the body's own tree.  QI5's line, verbatim
+    if (skillID != ROWOW_SKILL_AM_CALLHOMUN && skillID != ROWOW_SKILL_AM_RESURRECTHOMUN && skillID != ROWOW_SKILL_AM_REST)
+        return false;
+    ROWOWIdentity const* body = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+    if (body == nullptr || PCCheckOwnSkill(*body, skillID) != 0 || GetLentSkillLevel(*body, skillID) == 0)
+        return false;
+    ChatHandler(player->GetSession()).PSendSysMessage("That skill is lent; the homunculus belongs to {} only.",
+        sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, body->Lent->ClassID)));
+    return true;
 }
 
 void ROWOWMod::UpdateLentIdentity(Player* player, ROWOWIdentity& body, char const* why, uint8 loadPoint)
@@ -3646,8 +3698,12 @@ void ROWOWMod::UpdateLentIdentity(Player* player, ROWOWIdentity& body, char cons
     // Step 2: nothing to do (the same part, attached; or none wanted and none there)
     if ((wantedID != 0 && wantedID == currentID && body.Lent->IsLentDetached == false) || (wantedID == 0 && body.Lent == nullptr))
     {
+        bool const wasPending = links != nullptr && links->IsLentSelectPending == true;
         if (links != nullptr)
             links->IsLentSelectPending = false;
+        // The form-entry check waits while a load is pending (CompleteROFormChange): it runs here when that wait ends with nothing to load or drop
+        if (wasPending == true && loadPoint == ROWOW_LENT_LOAD_SESSION && body.IsInForm == true)
+            CheckLentOnlyCompanions(player, body);
         return;
     }
     // Step 3 (S6 a): not while casting or being teleported, in the world (the arrival and the swap run with the player in no map)
@@ -3695,11 +3751,13 @@ void ROWOWMod::UpdateLentIdentity(Player* player, ROWOWIdentity& body, char cons
         LOG_INFO("module.ROWOW", "{} ({}): the lent identity is none, in place of {}, for {}", player->GetName(), player->GetGUID().GetCounter(),
             currentID == 0 ? std::string("none") : std::to_string(currentID), why != nullptr ? why : "?");
     // Step 6: the arrival and the swap only derive (the caller's flow sends); the session update refreshes and sends
+    RefreshLentSkills(body);
     if (loadPoint != ROWOW_LENT_LOAD_SESSION)
         return;
     RefreshROForm(player);
     if (body.IsInForm == true)
     {
+        CheckLentOnlyCompanions(player, body); // (The form-entry check skipped while this load was pending: CompleteROFormChange)
         SendIdentityActionButtons(player, body); // The bar-order rule after a late load (C5)
         body.IsSkillSPCostsSent = false;
     }
@@ -3820,7 +3878,10 @@ void ROWOWMod::RefreshROForm(Player* player)
         // pc_calc_skilltree is memory only and derived (the clone skill is read again from its variable); unlike RefreshIdentitySkills it grants no
         // spell.  The gear is NOT checked out of the form (PCCheckItem is the form's): declared under D2
         if (CanSendROStatusOutOfForm(player, *identity) == true)
+        {
+            RefreshLentSkills(*identity); // MW-DEV chunk 31-B23 (B23-PLAN 6.1, C9): the out-of-form status has the lent passives too
             PCCalcSkillTree(*identity);
+        }
         SendROStatusToClient(player); // MW-DEV chunk R7a (R7a-PLAN A1): the out-of-form status with the change (memory only; nothing when not sendable)
         return;
     }
@@ -4135,6 +4196,14 @@ void ROWOWMod::GrantIdentitySkillSpells(Player* player, ROWOWIdentity& identity)
                     for (uint16 level = 1; level <= levelBySkillID.second && level <= tempSkill->SpellIDsByLevel.size(); level++)
                         if (tempSkill->SpellIDsByLevel[level - 1] != 0 && sSpellMgr->GetSpellInfo(tempSkill->SpellIDsByLevel[level - 1]) != nullptr)
                             spellIDs.push_back(tempSkill->SpellIDsByLevel[level - 1]);
+        // MW-DEV chunk 31-B23 (B23-PLAN 6.3): the attached lent part's learned skills, each level up to its own, in the same one list (sorted and unique
+        // below: a skill in both trees gives one set of spells up to the higher level; a second call would take away the other's shared spells)
+        if (IsLentAttached(identity) == true)
+            for (auto const& levelBySkillID : identity.LentSkillLevelsByID)
+                if (ROWOWSkill const* lentSkill = GetSkill(levelBySkillID.first))
+                    for (uint16 level = 1; level <= levelBySkillID.second && level <= lentSkill->SpellIDsByLevel.size(); level++)
+                        if (lentSkill->SpellIDsByLevel[level - 1] != 0 && sSpellMgr->GetSpellInfo(lentSkill->SpellIDsByLevel[level - 1]) != nullptr)
+                            spellIDs.push_back(lentSkill->SpellIDsByLevel[level - 1]);
         // The skill Plagiarism copied, each level up to the copied one
         if (ROWOWSkill const* cloneSkill = GetSkill(identity.CloneSkillID))
             for (uint16 level = 1; level <= identity.CloneSkillLevel && level <= cloneSkill->SpellIDsByLevel.size(); level++)

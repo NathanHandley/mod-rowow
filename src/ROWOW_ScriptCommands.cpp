@@ -693,7 +693,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
             auto skillIDIter = SkillIDsByName.find(upperName);
             skillID = skillIDIter != SkillIDsByName.end() ? skillIDIter->second : 0;
         }
-        return ROWOWScriptValue::FromNumber(PCCheckSkill(context.AttachedPlayer, skillID));
+        return ROWOWScriptValue::FromNumber(PCCheckOwnSkill(context.AttachedPlayer, skillID)); // MW-DEV chunk 31-B23 (S1, QI2): the body's own level
     });
     engine->RegisterCommand("skill", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
