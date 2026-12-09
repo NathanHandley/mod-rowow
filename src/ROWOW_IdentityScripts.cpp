@@ -387,8 +387,11 @@ namespace
             ROWOWItem const* roItem = ROWOW->GetROItem(item);
             if (roItem != nullptr && roItem->Locations != 0)
             {
-                // MW-DEV chunk T430 (W4 Q2): left at 59: no module line goes with it here (T430-BUILD.md open question)
-                player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+                // MW-DEV chunk T430 follow-up (Integrator, T456 Q1): out of the form one line says where it's worn; in the form RO_Identity wears it
+                // with .ro wear right after, so no line there.  The silent code either way (59 shows "cannot be disenchanted" on this client)
+                if (ROWOW->IsInROForm(player) == false)
+                    ChatHandler(player->GetSession()).SendNotification("Wear it from the Ragnarok page.");
+                player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr);
                 return true;
             }
         }
