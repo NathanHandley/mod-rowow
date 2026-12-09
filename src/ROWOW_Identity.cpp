@@ -2453,8 +2453,9 @@ void ROWOWMod::EnterROForm(Player* player)
             if (links->IsFormEntryPending == false)
                 LOG_ERROR("module.ROWOW", "EnterROForm refused: {} ({}) on map {}: its Primary {} {} has no link at the arrival (the next login's repair links it)",
                     player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, primary.cls.id)));
+            if (links->IsFormEntryPending == false) // MW-DEV chunk 35-R1b fix batch (REVIEW N-2): a mark only when the flag changes (retries call this)
+                MarkROProgression(player); // MW-DEV chunk 35-R1b (M10): CanSpendROSkillsNow reads it
             links->IsFormEntryPending = true; // (Logged once; the session update finds no link and leaves it)
-            MarkROProgression(player); // MW-DEV chunk 35-R1b (M10): CanSpendROSkillsNow reads it
             return;
         }
         if (linkIter->second.IdentityID != identity->IdentityID)
@@ -2464,9 +2465,10 @@ void ROWOWMod::EnterROForm(Player* player)
                 LOG_INFO("module.ROWOW", "EnterROForm waits: {} ({}) on map {}: the form is for the identity of its Primary {} {} ({}; identity {} is in use): the "
                     "session update puts it in use", player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, primary.cls.id)),
                     linkIter->second.IdentityID, identity->IdentityID);
+            if (links->IsIdentitySelectPending == false || links->IsFormEntryPending == false) // MW-DEV chunk 35-R1b fix batch (REVIEW N-2)
+                MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
             links->IsIdentitySelectPending = true;
             links->IsFormEntryPending = true;
-            MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
             return;
         }
     }
@@ -2500,8 +2502,11 @@ void ROWOWMod::EnterROForm(Player* player)
         // core logs the refusal; no line here.  Memory only
         if (IsROMap(player->GetMapId()) == true && primary.IsSet() && primary.cls.world == MW_WORLD_MIDGARD)
             if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+            {
+                if (links->IsFormEntryPending == false) // MW-DEV chunk 35-R1b fix batch (REVIEW N-2): a mark only when the flag changes (retries)
+                    MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
                 links->IsFormEntryPending = true;
-        MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
+            }
         return;
     }
 

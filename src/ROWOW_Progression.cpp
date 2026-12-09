@@ -183,7 +183,7 @@ namespace
     }
 
     // The variables the tree reads (PCCalcSkillTree, GetSkillUpLimitPoints, IsSkillPermGranted): jobchange_level, the Plagiarism copy (design check S-3)
-    // and granted_skill_<id>.  The query filters them too; this is the check that counts (the LIKE's escape is not relied on alone)
+    // and granted_skill_<id>.  The query selects the same set (a prefix compare, no LIKE); this repeats it on the rows read
     bool IsTreeVariableName(std::string const& lowerName)
     {
         return lowerName == "jobchange_level" || lowerName == ToLowerText(ROWOW_SKILL_VAR_PLAGIARISM) || lowerName == ToLowerText(ROWOW_SKILL_VAR_PLAGIARISM_LV) ||
@@ -321,7 +321,8 @@ namespace
     }
 
     // The three reads, queued at once on the characters queue; each callback (the session's) stores its result, the last one finishes.  MUST-2: every
-    // column backticked (`index` is a reserved word), the LIKE's underscores escaped.  The skills' and variables' reads are anchored on the identity's
+    // column backticked (`index` is a reserved word); granted_skill_ by LEFT(name, 14) = ..., no LIKE, so sql_mode's backslash rule does not
+    // matter (fix batch, REVIEW N-3).  The skills' and variables' reads are anchored on the identity's
     // row (LEFT JOIN from it), so a missing result there means a failed read (S-4).  Never account variables, stats, gear, zeny or positions
     void IssueSkillViewRead(Player* player, std::shared_ptr<ROWOWSkillViewShared> const& shared, uint32 classKey, uint16 classID, ObjectGuid::LowType identityID)
     {
@@ -347,7 +348,7 @@ namespace
             [onResult, read](QueryResult result) { onResult(read->SkillRows, std::move(result)); }));
         session->GetQueryProcessor().AddCallback(CharacterDatabase.AsyncQuery(fmt::format(
             "SELECT i.`guid`, v.`name`, v.`value` FROM `mod_rowow_identity` i LEFT JOIN `mod_rowow_identity_variable` v ON v.`guid` = i.`guid` AND v.`index` = 0 AND "
-            "(LOWER(v.`name`) IN ('jobchange_level', 'clone_skill', 'clone_skill_lv') OR LOWER(v.`name`) LIKE 'granted\\_skill\\_%') WHERE i.`guid` = {}", identityID)).WithCallback(
+            "(LOWER(v.`name`) IN ('jobchange_level', 'clone_skill', 'clone_skill_lv') OR LOWER(LEFT(v.`name`, 14)) = 'granted_skill_') WHERE i.`guid` = {}", identityID)).WithCallback(
             [onResult, read](QueryResult result) { onResult(read->VariableRows, std::move(result)); }));
     }
 
@@ -357,7 +358,10 @@ namespace
     {
         if (ROWOW->IsEnabled == false || IsLoginAcceptedInMemory(player) == false)
         {
-            SendSkillViewHeader(player, classKey, ROWOW_SKILL_VIEW_OFF);
+            // Fix batch (REVIEW N-4): 5 only for the module off or a refused login; a refusal not decided yet is "busy" (the client asks again)
+            ROWOWLoginRefusal const* refusal = player->CustomData.Get<ROWOWLoginRefusal>("ROWOWLoginRefusal");
+            bool const isUndecided = ROWOW->IsEnabled == true && (refusal == nullptr || refusal->IsChecked == false);
+            SendSkillViewHeader(player, classKey, isUndecided == true ? ROWOW_SKILL_VIEW_BUSY : ROWOW_SKILL_VIEW_OFF);
             return;
         }
         ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");

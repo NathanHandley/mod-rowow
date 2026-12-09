@@ -1491,6 +1491,7 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
             link.IdentityID = member.IdentityID;
             link.LinkedAt = row.UpdatedAt;
             link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
+            MarkROProgression(player); // MW-DEV chunk 35-R1b fix batch (REVIEW N-1, M8): the placement's link, a row's source (its own, not only the core's SetClassProgress mark)
             if (member.IdentityID == identity->IdentityID)
                 identity->ClassID = member.ClassID;
         }
@@ -1646,8 +1647,9 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
         auto linkIter = links->LinksByClassID.find(classID);
         if (linkIter == links->LinksByClassID.end())
         {
+            if (links->IsIdentitySelectPending == true) // MW-DEV chunk 35-R1b fix batch (REVIEW N-2): a mark only when the flag changes (a retry runs every update)
+                MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
             links->IsIdentitySelectPending = false; // Not linked (its commit failed): the next login's repair links it
-            MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
             return;
         }
         wantedID = linkIter->second.IdentityID;
@@ -1663,8 +1665,10 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
         return; // (R3-REVIEW S4: a retry only ever does the Midgard entry; no other identity change without a select pending)
     if (wantedID == identity->IdentityID) // (R3: a swap to 0 is one too; the early return was "wantedID == 0 ||" before)
     {
+        // MW-DEV chunk 35-R1b fix batch (REVIEW N-2): a mark only when the flag changes; a form entry retry (combat on a Ragnarok map) runs this every update
+        if (links->IsIdentitySelectPending == true)
+            MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
         links->IsIdentitySelectPending = false;
-        MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
         identity->ClassID = GetIdentityClassID(player, identity->IdentityID);
         // (Swapped in elsewhere since the refusal; or R3-REVIEW S4, the retry: the core refused the form after the swap.  Not every tick: EnterROForm
         // interrupts the casts and the core logs each refusal, so every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS, and never during a cast, World Return's included.
