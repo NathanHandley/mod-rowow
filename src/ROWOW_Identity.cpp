@@ -1696,9 +1696,9 @@ char const* ROWOWMod::GetZenyAfterChange(Player* player, ROWOWIdentity const& id
     // row was read and no fallback took an identity's zeny.  With any identity made, that identity's own zeny may still be in its identity row (R3 keeps
     // it for its first swap in): StartZeny here would make the zeny shared and lose it, so the change is refused.  With none made, the zeny a first
     // identity starts with (SaveIdentityCharacterColumns' rule) is the base.  Sums in 64 bits
-    if (identity.IsZenyShared == false && HasAnyIdentity(player, identity) == true)
+    if (IsOutOfFormZenyLocked(player, identity) == true)
         return "Take that zeny in the Ragnarok Online world.";
-    int64 const base = identity.IsZenyShared == true ? int64(identity.Zeny) : int64(StartZeny);
+    int64 const base = int64(GetOutOfFormZeny(player, identity)); // (fix batch S1: the base every read shows)
     int64 const result = base + delta;
     if (result < 0)
         return "You don't have enough zeny.";
@@ -1710,6 +1710,7 @@ char const* ROWOWMod::GetZenyAfterChange(Player* player, ROWOWIdentity const& id
 
 void ROWOWMod::CreditMailZeny(Player* player, ROWOWIdentity& identity, uint32 zeny, CharacterDatabaseTransaction trans)
 {
+    // TODO (research 21 3.3, item 21.1): once MarkCurrenciesChanged is on this branch, call it here (and in ModifyZeny out of the form)
     // MW-DEV chunk W4 (W4-PLAN S5): out of the form only (HandleMailTake checks it).  Memory first, then the absolute value into the caller's transaction,
     // which also writes the mail's money 0; every later save writes this zeny again (SaveIdentity, S6), so a failed commit is healed with the mail's 0
     identity.Zeny = zeny;
@@ -1717,15 +1718,30 @@ void ROWOWMod::CreditMailZeny(Player* player, ROWOWIdentity& identity, uint32 ze
     AppendCharacterZeny(player, identity, trans);
 }
 
-uint32 ROWOWMod::GetZeny(Player* player)
+bool ROWOWMod::IsOutOfFormZenyLocked(Player* player, ROWOWIdentity const& identity)
 {
-    // MW-DEV chunk W4 (T227 b): the form first, by its flag (no load), as the money field is the zeny there
-    if (IsInROForm(player) == true)
-        return player->GetMoney();
-    return GetIdentity(player)->Zeny;
+    return identity.IsZenyShared == false && HasAnyIdentity(player, identity) == true;
 }
 
-bool ROWOWMod::ModifyZeny(Player* player, int64 delta, char const* why)
+uint32 ROWOWMod::GetOutOfFormZeny(Player* player, ROWOWIdentity const& identity)
+{
+    // MW-DEV chunk W4 fix batch (W4-REVIEW S1)
+    if (identity.IsZenyShared == true || identity.Exists == true)
+        return identity.Zeny;
+    return HasOtherIdentity(player, identity) == true ? 0 : StartZeny;
+}
+
+uint32 ROWOWMod::GetZeny(Player* player)
+{
+    // MW-DEV chunk W4 (T227 b): the form first, by its flag (no load), as the money field is the zeny there.  Fix batch S1: out of it the zeny the next
+    // change works from (GetOutOfFormZeny), so a script's Zeny, the storage corner and set Zeny agree
+    if (IsInROForm(player) == true)
+        return player->GetMoney();
+    ROWOWIdentity* identity = GetIdentity(player);
+    return GetOutOfFormZeny(player, *identity);
+}
+
+bool ROWOWMod::ModifyZeny(Player* player, int64 delta, char const* why, char const** refusalOut)
 {
     // MW-DEV chunk W4 (T227 b; W4-DESIGN-CHECK S4): in the form byte for byte what the callers did (the callers' amounts are int32)
     if (IsInROForm(player) == true)
@@ -1734,17 +1750,27 @@ bool ROWOWMod::ModifyZeny(Player* player, int64 delta, char const* why)
         return true;
     // Out of the form (I-3: the zeny purse).  M2: memory only, never a commit of its own: a script pays with items in the same step, which are saved at
     // the next save; the zeny is written by that save too (SaveIdentity: the full upsert for a made identity, S6 for the empty or an unmade one)
+    // TODO (research 21 3.3, item 21.1): once MarkCurrenciesChanged is on this branch, call it after an out-of-form change here
     if (IsLoginRefused(player) == true)
+    {
+        // (Fix batch N3: logged as the other refusals)
+        LOG_INFO("module.ROWOW", "ModifyZeny: player {} ({}) out of the form, {}: {} zeny refused (refused at login)", player->GetName(), player->GetGUID().GetCounter(),
+            why, delta);
+        if (refusalOut != nullptr)
+            *refusalOut = "Try again in a moment.";
         return false;
+    }
     ROWOWIdentity* identity = GetIdentity(player);
     uint32 zeny = 0;
     if (char const* refusal = GetZenyAfterChange(player, *identity, delta, zeny))
     {
         LOG_INFO("module.ROWOW", "ModifyZeny: player {} ({}) out of the form, {}: {} zeny refused ({})", player->GetName(), player->GetGUID().GetCounter(), why, delta,
             refusal);
+        if (refusalOut != nullptr)
+            *refusalOut = refusal;
         return false;
     }
-    uint32 const before = identity->IsZenyShared == true ? identity->Zeny : 0;
+    uint32 const before = GetOutOfFormZeny(player, *identity); // (fix batch S1)
     identity->Zeny = zeny;
     identity->IsZenyShared = true;
     LOG_INFO("module.ROWOW", "ModifyZeny: player {} ({}) out of the form, {}: {} zeny, {} -> {} (written at the next save)", player->GetName(),

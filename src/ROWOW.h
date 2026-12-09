@@ -2939,6 +2939,12 @@ public:
     // refused (its own zeny may be in its identity row: DESIGN-CHECK M1).  nullptr and *zeny set, or the refusal's text (also below 0, or at or above
     // MAX_MONEY_AMOUNT)
     char const* GetZenyAfterChange(Player* player, ROWOWIdentity const& identity, int64 delta, uint32& zeny);
+    // MW-DEV chunk W4 fix batch (W4-REVIEW S1): out of the form, the zeny as the next change sees it, so every read agrees with GetZenyAfterChange: shared,
+    // identity.Zeny; not shared, the identity in use made: its own identity.Zeny; not shared, no identity made: StartZeny (I-2); not shared, another
+    // identity made: 0 (the zeny is that identity's, read at its swap in; changes refused, M1)
+    uint32 GetOutOfFormZeny(Player* player, ROWOWIdentity const& identity);
+    // MW-DEV chunk W4 fix batch (W4-REVIEW S2): the state in which an out-of-form zeny change is refused whatever its amount (DESIGN-CHECK M1)
+    bool IsOutOfFormZenyLocked(Player* player, ROWOWIdentity const& identity);
     // The mail take out of the form (HandleMailTake): identity.Zeny = zeny (from GetZenyAfterChange), shared, and its upsert into trans (with the mail's
     // money 0 in the same transaction)
     void CreditMailZeny(Player* player, ROWOWIdentity& identity, uint32 zeny, CharacterDatabaseTransaction trans);
@@ -2948,7 +2954,7 @@ public:
     // the items it paid for: SaveIdentity), false and nothing changed below 0, at or above MAX_MONEY_AMOUNT, or not shared yet with an identity made
     // (GetZenyAfterChange); one log line naming why.  Each player by its own form (vending and the buying store move zeny between two players)
     uint32 GetZeny(Player* player);
-    bool ModifyZeny(Player* player, int64 delta, char const* why);
+    bool ModifyZeny(Player* player, int64 delta, char const* why, char const** refusal = nullptr); // (fix batch N4: *refusal the reason when false)
     // Everything queued for the character before this is written (a save, the commit of an identity put away), so its identities' rows read after it
     // are current: ONE waited commit behind what was queued before it (MW-DEV chunk R3, R3-DESIGN-CHECK M2: a ROWOWMod member, was ROWOW_ClassHandler.cpp's
     // own; SwapIdentityInUse flushes before every load of a made identity, S1).  It assumes CharacterDatabase.WorkerThreads = 1 (this env's and the dist

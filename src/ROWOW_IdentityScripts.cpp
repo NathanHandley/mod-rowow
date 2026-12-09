@@ -127,13 +127,12 @@ namespace
             return false;
         bool const isZeny = (mail->checked & MAIL_CHECK_MASK_MW_ZENY) != 0;
         bool const isInForm = ROWOW->IsInROForm(player);
-        if (isZeny == isInForm)
-            return false; // The purse in the money field: the stock handler
-        // The stock handler's guard, repeated: no mailbox in reach, nothing is answered (a forged take moves nothing)
+        // The stock handler's guard, repeated: no mailbox in reach, nothing is answered (a forged take moves nothing; the stock handler is silent too)
         if (session->CanOpenMailBox(mailboxGUID) == false)
             return true;
         uint8 const formWorld = player->GetGameFormWorld();
-        // The module's form flag and the core's form world agree, or no purse is guessed (R5)
+        // The module's form flag and the core's form world agree, or no purse is guessed (R5).  Fix batch (W4-REVIEW S4): for every take with money, the
+        // same side too, before the stock handler is let run (its ModifyMoney pays into the money field the flag names)
         if (isInForm != (formWorld == MW_WORLD_MIDGARD))
         {
             LOG_ERROR("module.ROWOW", "HandleMailTakeMoney: player {} ({}) mail {}: the Ragnarok form flag is {} but the core's form world is {}; nothing taken",
@@ -141,6 +140,8 @@ namespace
             SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, "Try again in a moment.");
             return true;
         }
+        if (isZeny == isInForm)
+            return false; // The purse in the money field: the stock handler
         // Zeny in another world's form (W4-DESIGN-CHECK S1): that form's money field is not the zeny, and its module may not be the one to answer (the
         // hook's order is the modules' names).  Refused here, never left to the stock handler, which would pay the zeny into that form's money
         if (isInForm == false && formWorld != MW_CLASS_WORLD_NONE)
@@ -179,7 +180,7 @@ namespace
             // Zeny out of any form: the character's zeny row (D585 as amended, I-1), whatever identity is in use (the empty identity too).  Nothing changes
             // on a refusal (M1: not shared yet with an identity made; the cap)
             identity = ROWOW->GetIdentity(player);
-            purseBefore = identity->IsZenyShared == true ? identity->Zeny : 0;
+            purseBefore = ROWOW->GetOutOfFormZeny(player, *identity); // (fix batch S1: the base the credit works from)
             if (char const* refusal = ROWOW->GetZenyAfterChange(player, *identity, int64(amount), zeny))
             {
                 SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, refusal);
@@ -211,6 +212,7 @@ namespace
         player->m_mailsUpdated = true;
         player->SendMailResult(mailID, MAIL_MONEY_TAKEN, MAIL_OK); // The client clears the mail's money
         CharacterDatabase.CommitTransaction(trans); // Not waited for, as the stock handler's
+        // TODO (research 21 3.3, item 21.1): once MarkCurrenciesChanged is on this branch, call it after a zeny credit here (CreditMailZeny)
 
         // The money frame shows the other purse, so one line says where it went (I-4), and one log line per reroute (S3b)
         if (isInForm == true)
@@ -236,6 +238,9 @@ namespace
         uint32 mailID = 0;
         uint32 itemGUIDLow = 0;
         packetCopy >> mailboxGUID >> mailID >> itemGUIDLow;
+        // Fix batch (W4-REVIEW N5): no mailbox in reach, the stock handler's silence, not the RM3 line
+        if (session->CanOpenMailBox(mailboxGUID) == false)
+            return false;
         Mail* mail = player->GetMail(mailID);
         if (mail == nullptr)
             return false; // The handler answers it
@@ -4691,7 +4696,9 @@ public:
 
 // RO mail (Nathan 2026-11-13): a mail a player sends in the form is marked as the form's, so its money stays zeny.  A returned mail keeps its mark (the
 // core's return paths); a COD payment can't come from the form (OnPlayerCanSendMail, HandleMailTake).  MW-DEV chunk W4 (D585): its money lands in the zeny
-// purse wherever it is taken, and a mail's gold in the character's own money (HandleMailTake); its items cross into any world
+// purse wherever it is taken, and a mail's gold in the character's own money (HandleMailTake); its items cross into any world.  A GM's .send money (MAIL_NORMAL,
+// the GM as the sender) sent while the GM is in the form is marked too, so its money is zeny, credited to the zeny row when taken out of the form (W4-DESIGN-CHECK
+// S5, W4-BUILD Q3: the GM's choice, accepted; a console .send is gold)
 class ROWOW_IdentityMailScript : public MailScript
 {
 public:

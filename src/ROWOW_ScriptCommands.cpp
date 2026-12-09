@@ -633,15 +633,19 @@ void ROWOWMod::RegisterNpcScriptCommands()
         Player* player = GetAttachedPlayer(context, "set Zeny");
         if (player == nullptr)
             return;
-        // MW-DEV chunk W4 (T227 b, W4-DESIGN-CHECK S4): in the form exactly as before (the clamp); out of it the zeny purse (I-3), never the gold: a
-        // refused change stops the script, so nothing is given for zeny not paid
+        // MW-DEV chunk W4 (T227 b, W4-DESIGN-CHECK S4): in the form exactly as before (the clamp); out of it the zeny purse (I-3), never the gold.
+        // Fix batch (W4-REVIEW S2): out of the form it clamps as the form does (to 0 and below the cap), so it is never refused for its amount after
+        // the script took items (delitem, then set Zeny).  The one refusal left, M1's state, is decided before the run starts (SetupNpcRunContext); a
+        // refusal here can only follow a change of that state during the run, and stops the script with its reason (fix batch N4)
         if (IsInROForm(player) == true)
         {
             player->SetMoney(uint32(std::clamp<int64>(value.GetNumber(), 0, INT32_MAX)));
             return;
         }
-        if (ModifyZeny(player, value.GetNumber() - int64(GetZeny(player)), "set Zeny") == false)
-            Fail(context, "set Zeny: that zeny can't be set out of the Ragnarok Online world");
+        int64 const target = std::clamp<int64>(value.GetNumber(), 0, int64(MAX_MONEY_AMOUNT) - 1);
+        char const* refusal = nullptr;
+        if (ModifyZeny(player, target - int64(GetZeny(player)), "set Zeny", &refusal) == false)
+            Fail(context, std::string("set Zeny: ") + (refusal != nullptr ? refusal : "refused"));
     });
     engine->SetParameterSetter("StatusPoint", [this](ROWOWScriptContext& context, ROWOWScriptValue const& value)
     {
