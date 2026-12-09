@@ -513,7 +513,8 @@ bool ROWOWMod::HandleContentCommand(ChatHandler* handler, std::string const& mod
 class ROWOW_ContentAccountScript : public AccountScript
 {
 public:
-    ROWOW_ContentAccountScript() : AccountScript("ROWOW_ContentAccountScript", { ACCOUNTHOOK_CAN_ACCOUNT_LOGIN_WITH_CLIENT_DATA_VERSION }) {}
+    ROWOW_ContentAccountScript() : AccountScript("ROWOW_ContentAccountScript", { ACCOUNTHOOK_CAN_ACCOUNT_LOGIN_WITH_CLIENT_DATA_VERSION,
+        ACCOUNTHOOK_ON_BEFORE_ACCOUNT_DELETE }) {}
 
     bool CanAccountLoginWithClientDataVersion(uint32 accountId, AccountTypes /*security*/, uint32 clientDataVersion, uint32& /*expectedClientDataVersion*/) override
     {
@@ -521,6 +522,18 @@ public:
         if (ROWOW->IsEnabled == true)
             ROWOW->RecordClientContent(accountId, clientDataVersion);
         return true;
+    }
+
+    // MW-DEV chunk RO-H1b (TODO T383; mod-everquest's 7a1): an account delete removes the account's own NPC script variables (#name and ##name,
+    // mod_rowow_account_variable).  The core calls this before it kicks and deletes the account's characters; the kick logs out without a save
+    // (LogoutPlayer(false): no OnPlayerSaveCharacterValues, so no SaveIdentityScriptVariables writes them back).  Its Ragnarok bank is the core's
+    // account_bank, which DeleteAccount deletes itself
+    void OnBeforeAccountDelete(uint32 accountId) override
+    {
+        if (ROWOW->IsEnabled == false)
+            return;
+
+        CharacterDatabase.Execute("DELETE FROM `mod_rowow_account_variable` WHERE `account` = {}", accountId);
     }
 };
 
