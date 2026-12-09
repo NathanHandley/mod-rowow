@@ -445,6 +445,11 @@ void ROWOWMod::RequestROSkillView(Player* player, uint32 classKey)
     // The command's, the world thread: the state is made here (design check N-4), so a callback on a map thread never adds to CustomData
     if (player == nullptr || player->GetSession() == nullptr)
         return;
+    if (IsEnabled == false)
+    {
+        SendSkillViewHeader(player, classKey, ROWOW_SKILL_VIEW_OFF); // Module off: nothing of the module's state is made or read
+        return;
+    }
     player->CustomData.GetDefault<ROWOWSkillViewState>("ROWOWSkillViewState");
     StartSkillViewRequest(player, classKey);
 }

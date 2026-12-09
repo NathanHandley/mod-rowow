@@ -2822,6 +2822,7 @@ void ROWOWMod::MakeNewIdentity(Player* player, ROWOWIdentity& identity)
     // arrival, .ro create), so a reset's kept things are handled the same at both
     InitNewIdentity(identity);
     identity.IsNewIdentityPending = true;
+    MarkROProgression(player); // MW-DEV chunk 35-R1b (M6): a row's identity made (not made: count 0 -> its job level 1, skill points 0)
     // An identity made is an adoption trigger for its class (PHASEB-PLAN 5.2): a class whose login attempt found it not made waits for nothing else
     if (identity.ClassID != 0)
         GetClassLinks(player)->RequestAdoption(identity.ClassID);
