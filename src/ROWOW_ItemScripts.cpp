@@ -97,15 +97,11 @@ public:
     bool OnPlayerCanSendMail(Player* player, ObjectGuid /*receiverGuid*/, ObjectGuid /*mailbox*/, std::string& /*subject*/, std::string& /*body*/, uint32 /*money*/, uint32 COD, Item* item) override
     {
         // RO mail (Nathan 2026-11-13, in the form; the stock postage in zeny since research 19 D663): no cash on delivery from the form, as its
-        // payment would cross between zeny and the payer's money; an RO item is only mailed from the form (out of it one can't be in the character's own bags)
+        // payment would cross between zeny and the payer's money.  MW-DEV chunk W4 (research 19 D584, RM6 removed; spec section 6 row 5): an item of any
+        // world is mailed in any world, in the form or out of it (the bags hold every world's items)
         if (ROWOW->IsEnabled == true && ROWOW->IsInROForm(player) == true && COD != 0)
         {
             ChatHandler(player->GetSession()).SendSysMessage("Cash on delivery can't be asked in zeny.");
-            return false;
-        }
-        if (ROWOW->IsEnabled == true && item != nullptr && ROWOW->IsInROForm(player) == true && ROWOW->IsROItemTemplate(item->GetEntry()) == false)
-        {
-            ChatHandler(player->GetSession()).SendSysMessage("You can't mail that as your Ragnarok Online self.");
             return false;
         }
         if (ROWOW->IsEnabled == true && item != nullptr && ROWOW->IsInROForm(player) == true && ROWOW->GetIdentityEquipPosition(*ROWOW->GetIdentity(player), item->GetGUID().GetCounter()) != 0)

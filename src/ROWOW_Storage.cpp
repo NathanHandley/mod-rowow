@@ -61,14 +61,20 @@ InventoryResult ROWOWMod::StorageCanAddItem(Player* player, Item const* item, ui
     // the Character or the Account tab, an item slot or a bag slot (both are world 0 here: a world tab's bag slot is asked as world 0 too).  No page is
     // excepted: the Ragnarok tab's own bags are put in its bag slots by StorageFillBagSlots (Player::StoreItem, never this test) and stay there
     // (StorageIsFixedBag).  What is in a bank already stays (a load never asks this)
+    // MW-DEV chunk W4 (T253): the silent code, so only the module's line shows (OnPlayerCanBankItem: SendAdventurersBagRefusal), not the client's "account
+    // bank" text as well
     if (IsAdventurersBagRefusedInBank(item, world) == true)
-        return EQUIP_ERR_ACCOUNT_BANK_ITEM_NOT_ALLOWED;
+        return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
     if (IsROItemTemplate(item->GetEntry()) == false)
         return world == WORLD_BANK_RAGNAROK ? EQUIP_ERR_WORLD_BANK_ITEM_NOT_ALLOWED : EQUIP_ERR_OK;
     if (GetIdentityEquipPosition(*GetIdentity(player), item->GetGUID().GetCounter()) != 0)
         return EQUIP_ERR_WORLD_BANK_ITEM_WORN;
     if (world == WORLD_BANK_RAGNAROK && (GetROItem(item) == nullptr || ItemDBIsRestricted(item, &ROWOWItem::IsNoStorage) == true))
-        return EQUIP_ERR_ACCOUNT_BANK_ITEM_NOT_ALLOWED;
+    {
+        // MW-DEV chunk W4 (T253; W4-PLAN 5.2): rAthena's storage text, and the silent code (the client's text for 93 names the account bank, and 94's says
+        // the tab takes only Ragnarok Online items, which this is).  The line is OnPlayerCanBankItem's (fix batch N8: this test sends nothing)
+        return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
+    }
     return EQUIP_ERR_OK;
 }
 
@@ -95,11 +101,25 @@ void ROWOWMod::SendAdventurersBagRefusal(Player* player) const
     ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags go only in a Ragnarok class's bag places.");
 }
 
+void ROWOWMod::SendStorageRefusal(Player* player) const
+{
+    // MW-DEV chunk W4 (T253): storage_additem's refusal (msg_txt "This item cannot be stored."), once a second at most: the core asks a bank test more
+    // than once per move
+    if (player == nullptr || player->GetSession() == nullptr)
+        return;
+    ROWOWStorageRefusalNotice* notice = player->CustomData.GetDefault<ROWOWStorageRefusalNotice>("ROWOWStorageRefusalNotice");
+    uint32 const now = getMSTime();
+    if (notice->IsSent == true && getMSTimeDiff(notice->SentAtMS, now) < 1000)
+        return;
+    notice->IsSent = true;
+    notice->SentAtMS = now;
+    ChatHandler(player->GetSession()).SendNotification("This item cannot be stored.");
+}
+
 uint32 ROWOWMod::StorageGetZeny(Player* player)
 {
-    // In the form the character's money is its zeny, and out of it the money is gold
-    ROWOWIdentity* identity = GetIdentity(player);
-    return identity->IsInForm == true ? player->GetMoney() : identity->Zeny;
+    // In the form the character's money is its zeny, and out of it the money is gold (MW-DEV chunk W4: one accessor, T227 b)
+    return GetZeny(player);
 }
 
 std::string ROWOWMod::StorageCurrencyText(Player* player)
@@ -301,6 +321,8 @@ public:
             result = storageResult;
         if (ROWOW->IsAdventurersBagRefusedInBank(item, world) == true) // MW-DEV chunk W3b (D586)
             ROWOW->SendAdventurersBagRefusal(player);
+        else if (world == WORLD_BANK_RAGNAROK && storageResult == InventoryResult(ROWOW_EQUIP_ERR_SILENT)) // MW-DEV chunk W4 (T253; fix batch N8)
+            ROWOW->SendStorageRefusal(player);
     }
 
     void OnPlayerCanBuyBankSlot(Player* player, bool& result) override

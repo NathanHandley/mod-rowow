@@ -1012,7 +1012,7 @@ namespace
         void CastendNoDamageID(Unit* src, Unit* target, uint16 /*skillLevel*/, uint64 /*tick*/, int32& /*flag*/) const override
         {
             if (Player* sd = src->ToPlayer())
-                sd->ModifyMoney(int32(ROWOW->GetROStatus(target)->Level * 100)); // pc_getzeny: the form's money is its zeny
+                ROWOW->ModifyZeny(sd, int32(ROWOW->GetROStatus(target)->Level * 100), "Gold Digger"); // pc_getzeny (MW-DEV chunk W4, T227 b)
         }
     };
 

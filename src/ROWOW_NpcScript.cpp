@@ -680,6 +680,17 @@ void ROWOWMod::SetupNpcRunContext(ROWOWScriptContext& context, Player* player, R
         context.CharacterVariables = &identity->Variables;
         context.PlayerVariables = &identity->PlayerVariables;
         context.AccountVariables = &identity->AccountVariables;
+        // MW-DEV chunk W4 fix batch (W4-REVIEW S2): out of the form, while the character's zeny can't change (DESIGN-CHECK M1: not shared yet, an identity
+        // made), a run with this player attached stops before its first command, so no script takes items and is then refused the zeny it pays (set Zeny
+        // out of the form is otherwise never refused).  By reading no player path runs a script out of the form today (the NPC gates, .ro npc talk,
+        // .ro script and attachrid all need the form): a guard
+        if (IsInROForm(player) == false && IsOutOfFormZenyLocked(player, *identity) == true)
+        {
+            context.Error = "the character's zeny is not shared yet: take it in the Ragnarok Online world first";
+            context.IsStopped = true;
+            LOG_INFO("module.ROWOW", "SetupNpcRunContext: player {} ({}) out of the form with its zeny not shared yet: the run is stopped before it starts",
+                player->GetName(), player->GetGUID().GetCounter());
+        }
     }
 }
 

@@ -18,9 +18,11 @@
 #include "CommandScript.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
+#include "GameTime.h"
 #include "GossipDef.h"
 #include "Item.h"
 #include "Log.h"
+#include "MWClasses.h"
 #include "MWWorlds.h"
 #include "Mail.h"
 #include "MailScript.h"
@@ -28,6 +30,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "RBAC.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellInfo.h"
@@ -79,57 +82,179 @@ namespace
     }
 
     // RO mail (Nathan 2026-11-13: zeny or items attached; the stock postage, paid in zeny in the form, since research 19 D663): a mail sent in the
-    // form carries MAIL_CHECK_MASK_MW_ZENY (ROWOW_IdentityMailScript), so its money is zeny, and comes out only in the form; any other mail's money is the character's own, and comes out only out of it.  An RO item
-    // comes out only in the form (into its carried set), anything else only out of it, and a cash-on-delivery mail's items not in the form (its
-    // zeny would pay the sender's money).  True when it's refused, which the client is told so its mail window lets go
-    bool IsMailTakeRefused(Player* player, WorldPacket const& packet)
+    // form carries MAIL_CHECK_MASK_MW_ZENY (ROWOW_IdentityMailScript), so its money is zeny; any other mail's money is gold, the character's own.
+    // MW-DEV chunk W4 (research 19 D584, D585 as amended by the Integrator, RO-QUEUE row 5 I-1..I-4; W4-PLAN section 3 with Revision 1,
+    // W4-DESIGN-CHECK M1, S1, S3b, N3, N4; Lane Core's LC-1..LC-3): a mail's money lands in the right purse, and an item of any world comes out in any
+    // world.  The refusals send the module's line and the silent mail result (TODO T253: no "Internal mail database error.")
+    void SendMailTakeRefusal(Player* player, uint32 mailID, MailResponseType action, char const* text)
     {
-        if (packet.GetOpcode() != CMSG_MAIL_TAKE_MONEY && packet.GetOpcode() != CMSG_MAIL_TAKE_ITEM)
+        ChatHandler(player->GetSession()).SendNotification(text);
+        player->SendMailResult(mailID, action, MailResponseResult(ROWOW_MAIL_RESULT_SILENT));
+    }
+
+    std::string GetCopperText(uint32 copper)
+    {
+        // "1g 23s 45c", the parts that are not 0
+        std::string text;
+        uint32 const gold = copper / 10000;
+        uint32 const silver = (copper / 100) % 100;
+        uint32 const rest = copper % 100;
+        if (gold != 0)
+            text += Acore::StringFormat("{}g", gold);
+        if (silver != 0)
+            text += Acore::StringFormat("{}{}s", text.empty() == true ? "" : " ", silver);
+        if (rest != 0 || text.empty() == true)
+            text += Acore::StringFormat("{}{}c", text.empty() == true ? "" : " ", rest);
+        return text;
+    }
+
+    // CMSG_MAIL_TAKE_MONEY across the purses: a gold mail in the form goes to the character's own money (Player::ModifyGameFormOwnMoney, saved by
+    // SaveGoldToDB), a zeny mail out of any form to the character's zeny row (ROWOWMod::CreditMailZeny).  The stock handler knows only the money field,
+    // so the module takes these itself and the packet is swallowed (true).  False: not this module's (the stock handler answers, exactly as before).
+    // Mail opcodes are PROCESS_THREADUNSAFE: the world thread, with the maps idle, so nothing else of this player runs between the checks and the commit.
+    // Money safety (W4-PLAN 3.2): every refusal is decided before anything changes; ONE transaction holds the row lock first, the purse's absolute value
+    // and the mail's money 0; the in-memory mail is changed only after the transaction is built (LC-1); every later save writes both again (the mail is
+    // MAIL_STATE_CHANGED; SaveGoldToDB writes the own money, SaveIdentity the zeny), so a failed commit is healed with both sides together
+    bool HandleMailTakeMoney(Player* player, WorldSession* session, WorldPacket const& packet)
+    {
+        WorldPacket packetCopy(packet);
+        ObjectGuid mailboxGUID;
+        uint32 mailID = 0;
+        packetCopy >> mailboxGUID >> mailID; // A short packet throws, as the handler's own read would
+        Mail* mail = player->GetMail(mailID); // The player's own mails only
+        // The stock handler's own answers (no mail, deleted, not delivered yet), and money 0 (a repeated take too: ModifyMoney(0) moves nothing)
+        if (mail == nullptr || mail->money == 0 || mail->state == MAIL_STATE_DELETED || mail->deliver_time > GameTime::GetGameTime().count())
+            return false;
+        bool const isZeny = (mail->checked & MAIL_CHECK_MASK_MW_ZENY) != 0;
+        bool const isInForm = ROWOW->IsInROForm(player);
+        // The stock handler's guard, repeated: no mailbox in reach, nothing is answered (a forged take moves nothing; the stock handler is silent too)
+        if (session->CanOpenMailBox(mailboxGUID) == false)
+            return true;
+        uint8 const formWorld = player->GetGameFormWorld();
+        // The module's form flag and the core's form world agree, or no purse is guessed (R5).  Fix batch (W4-REVIEW S4): for every take with money, the
+        // same side too, before the stock handler is let run (its ModifyMoney pays into the money field the flag names)
+        if (isInForm != (formWorld == MW_WORLD_MIDGARD))
+        {
+            LOG_ERROR("module.ROWOW", "HandleMailTakeMoney: player {} ({}) mail {}: the Ragnarok form flag is {} but the core's form world is {}; nothing taken",
+                player->GetName(), player->GetGUID().GetCounter(), mailID, isInForm == true ? "on" : "off", uint32(formWorld));
+            SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, "Try again in a moment.");
+            return true;
+        }
+        if (isZeny == isInForm)
+            return false; // The purse in the money field: the stock handler
+        // Zeny in another world's form (W4-DESIGN-CHECK S1): that form's money field is not the zeny, and its module may not be the one to answer (the
+        // hook's order is the modules' names).  Refused here, never left to the stock handler, which would pay the zeny into that form's money
+        if (isInForm == false && formWorld != MW_CLASS_WORLD_NONE)
+        {
+            SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, "That zeny can't be taken in this form.");
+            return true;
+        }
+        // A character refused at login is kicked before it is in the world (N4): a guard.  Refused, not left to the stock handler (zeny into gold)
+        if (ROWOW->IsLoginRefused(player) == true)
+        {
+            LOG_ERROR("module.ROWOW", "HandleMailTakeMoney: player {} ({}) mail {}: the character was refused at login; nothing taken", player->GetName(),
+                player->GetGUID().GetCounter(), mailID);
+            SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, "Try again in a moment.");
+            return true;
+        }
+
+        uint32 const amount = mail->money;
+        uint64 purseBefore = 0;
+        uint64 purseAfter = 0;
+        ROWOWIdentity* identity = nullptr;
+        uint32 zeny = 0;
+        if (isInForm == true)
+        {
+            // Gold in the form: the character's own money.  The cap first (the writer answers only with a bool), then the writer (the trial cap); never
+            // ModifyMoney, which is the zeny here
+            purseBefore = player->GetCharacterOwnMoney();
+            if (purseBefore + amount >= uint64(MAX_MONEY_AMOUNT) || player->ModifyGameFormOwnMoney(int32(amount)) == false)
+            {
+                SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, "That's more money than you can hold.");
+                return true;
+            }
+            purseAfter = player->GetCharacterOwnMoney();
+        }
+        else
+        {
+            // Zeny out of any form: the character's zeny row (D585 as amended, I-1), whatever identity is in use (the empty identity too).  Nothing changes
+            // on a refusal (M1: not shared yet with an identity made; the cap)
+            identity = ROWOW->GetIdentity(player);
+            purseBefore = ROWOW->GetOutOfFormZeny(player, *identity); // (fix batch S1: the base the credit works from)
+            if (char const* refusal = ROWOW->GetZenyAfterChange(player, *identity, int64(amount), zeny))
+            {
+                SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, refusal);
+                return true;
+            }
+            purseAfter = zeny;
+        }
+
+        // One transaction: the row lock first (LC-2, as every W2/W3b transaction), the purse, the mail's row with money 0 (what _SaveMail writes for a
+        // changed mail; LC-1)
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        player->AppendCarriedRowLock(trans);
+        if (isInForm == true)
+            player->SaveGoldToDB(trans); // characters.money = the own money (_ApplyGameFormOwnValues); the module's SaveIdentity writes the zeny = the money field
+        else
+            ROWOW->CreditMailZeny(player, *identity, zeny, trans);
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MAIL);
+        stmt->SetData(0, uint8(mail->HasItems() == true ? 1 : 0));
+        stmt->SetData(1, uint32(mail->expire_time));
+        stmt->SetData(2, uint32(mail->deliver_time));
+        stmt->SetData(3, uint32(0));
+        stmt->SetData(4, mail->COD);
+        stmt->SetData(5, uint8(mail->checked));
+        stmt->SetData(6, mail->messageID);
+        trans->Append(stmt);
+        // The in-memory mail as the stock handler leaves it, once the transaction holds its row
+        mail->money = 0;
+        mail->state = MAIL_STATE_CHANGED;
+        player->m_mailsUpdated = true;
+        player->SendMailResult(mailID, MAIL_MONEY_TAKEN, MAIL_OK); // The client clears the mail's money
+        CharacterDatabase.CommitTransaction(trans); // Not waited for, as the stock handler's
+        // TODO (research 21 3.3, item 21.1): once MarkCurrenciesChanged is on this branch, call it after a zeny credit here (CreditMailZeny)
+
+        // The money frame shows the other purse, so one line says where it went (I-4), and one log line per reroute (S3b)
+        if (isInForm == true)
+            ChatHandler(session).PSendSysMessage("{} went to your own money.", GetCopperText(amount));
+        else
+            ChatHandler(session).PSendSysMessage("{} zeny went to your Ragnarok Online purse.", amount);
+        LOG_INFO("module.ROWOW", "HandleMailTakeMoney: player {} ({}) took mail {}'s {} {} into {}: {} -> {}", player->GetName(), player->GetGUID().GetCounter(),
+            mailID, amount, isZeny == true ? "zeny" : "copper", isInForm == true ? "the character's own money" : "the character's zeny row", purseBefore, purseAfter);
+        if (session->HasPermission(rbac::RBAC_PERM_LOG_GM_TRADE))
+            LOG_GM(session->GetAccountId(), "GM {} (Account: {}) took mail money: {} from mailbox", player->GetName(), session->GetAccountId(), amount);
+        return true;
+    }
+
+    // CMSG_MAIL_TAKE_MONEY and CMSG_MAIL_TAKE_ITEM.  True when this module answered it (the packet is swallowed)
+    bool HandleMailTake(Player* player, WorldSession* session, WorldPacket const& packet)
+    {
+        if (packet.GetOpcode() == CMSG_MAIL_TAKE_MONEY)
+            return HandleMailTakeMoney(player, session, packet);
+        if (packet.GetOpcode() != CMSG_MAIL_TAKE_ITEM)
             return false;
         WorldPacket packetCopy(packet);
         ObjectGuid mailboxGUID;
         uint32 mailID = 0;
         uint32 itemGUIDLow = 0;
-        packetCopy >> mailboxGUID >> mailID;
-        if (packet.GetOpcode() == CMSG_MAIL_TAKE_ITEM)
-            packetCopy >> itemGUIDLow;
+        packetCopy >> mailboxGUID >> mailID >> itemGUIDLow;
+        // Fix batch (W4-REVIEW N5): no mailbox in reach, the stock handler's silence, not the RM3 line
+        if (session->CanOpenMailBox(mailboxGUID) == false)
+            return false;
         Mail* mail = player->GetMail(mailID);
         if (mail == nullptr)
             return false; // The handler answers it
-        bool isInForm = ROWOW->IsInROForm(player);
-        char const* refusal = nullptr;
-        if (packet.GetOpcode() == CMSG_MAIL_TAKE_MONEY)
-        {
-            bool isZeny = (mail->checked & MAIL_CHECK_MASK_MW_ZENY) != 0;
-            if (isZeny == true && isInForm == false)
-                refusal = "That's zeny: it can only be taken in the Ragnarok Online world.";
-            else if (isZeny == false && isInForm == true)
-                refusal = "That money can't be taken as your Ragnarok Online self.";
-            if (refusal != nullptr)
-            {
-                ChatHandler(player->GetSession()).SendNotification(refusal);
-                player->SendMailResult(mailID, MAIL_MONEY_TAKEN, MAIL_ERR_INTERNAL_ERROR);
-                return true;
-            }
-            return false;
-        }
         uint32 itemTemplateID = 0;
         for (MailItemInfo const& mailItem : mail->items)
             if (mailItem.item_guid == itemGUIDLow)
                 itemTemplateID = mailItem.item_template;
         if (itemTemplateID == 0)
             return false; // The handler answers it
-        bool isROItem = ROWOW->IsROItemTemplate(itemTemplateID);
-        if (isROItem == true && isInForm == false)
-            refusal = "Ragnarok Online items can only be taken from the mail in the Ragnarok Online world.";
-        else if (isROItem == false && isInForm == true)
-            refusal = "You can't take that as your Ragnarok Online self.";
-        else if (isInForm == true && mail->COD != 0)
-            refusal = "Cash on delivery can't be paid in zeny.";
-        if (refusal == nullptr)
+        // (research 19 D584, RM1, RM2 removed): an item of any world comes out in any world, where any stored item goes (the selected inventory, else the
+        // overflow).  Only RM3 stays: a cash-on-delivery mail's items not in the form (its zeny would pay the sender's money)
+        if (ROWOW->IsInROForm(player) == false || mail->COD == 0)
             return false;
-        ChatHandler(player->GetSession()).SendNotification(refusal);
-        player->SendMailResult(mailID, MAIL_ITEM_TAKEN, MAIL_ERR_INTERNAL_ERROR);
+        SendMailTakeRefusal(player, mailID, MAIL_ITEM_TAKEN, "Cash on delivery can't be paid in zeny.");
         return true;
     }
 
@@ -786,8 +911,8 @@ public:
         // The Ragnarok bank tab's Adventurer's Bags, for every character
         if (IsStorageBagMoveRefused(player, packet) == true)
             return false;
-        // RO mail's zeny and RO items only in the form, the character's money and its own things only out of it, for every character
-        if (IsMailTakeRefused(player, packet) == true)
+        // RO mail's money lands in the right purse, for every character (MW-DEV chunk W4: items of any world come out in any world, but a COD mail's in the form)
+        if (HandleMailTake(player, session, packet) == true)
             return false;
         // An identity's look isn't a buff to cancel (it has no icon to click; this is for a macro or a made-up packet)
         if (packet.GetOpcode() == CMSG_CANCEL_AURA)
@@ -923,7 +1048,8 @@ public:
             case CMSG_OPEN_ITEM:
             {
                 // A WoW item that opens can hold gold, and its loot window would pay that into the zeny purse.  No RO item opens this way, they run
-                // scripts.  The client holds the item locked until it hears about it
+                // scripts.  The client holds the item locked until it hears about it.  MW-DEV chunk W4 (T253, I-6): the silent code, as EQUIP_ERR_NONE (59)
+                // shows "cannot be disenchanted" on this client; SendNotInROFormMessage is the line
                 WorldPacket packetCopy(packet);
                 uint8 bag = 0;
                 uint8 slot = 0;
@@ -931,7 +1057,7 @@ public:
                 SendNotInROFormMessage(player);
                 if (Item* item = player->GetItemByPos(bag, slot))
                 {
-                    player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+                    player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr);
                     player->SendLootRelease(item->GetGUID());
                 }
                 return false;
@@ -952,8 +1078,8 @@ public:
                 return false;
             }
             // Money that would cross between zeny and the character's money, or pay for the character's things with zeny (plan section 8 item 13).
-            // Mail is the form's own (IsMailTakeRefused, OnPlayerCanSendMail), but a mail's text made into a letter is a WoW item
-            case CMSG_MAIL_CREATE_TEXT_ITEM:
+            // MW-DEV chunk W4 (RM9 removed): a mail's text made into a letter is let through, a WoW item stored where any item goes (the stock handler
+            // marks the mail copied before it stores the letter)
             case CMSG_AUCTION_SELL_ITEM:
             case CMSG_AUCTION_PLACE_BID:
             case CMSG_AUCTION_REMOVE_ITEM:
@@ -4568,8 +4694,11 @@ public:
     }
 };
 
-// RO mail (Nathan 2026-11-13): a mail a player sends in the form is marked as the form's, so its money stays zeny (IsMailTakeRefused).  A returned
-// mail keeps its mark (the core's return paths); a COD payment can't come from the form (OnPlayerCanSendMail, IsMailTakeRefused)
+// RO mail (Nathan 2026-11-13): a mail a player sends in the form is marked as the form's, so its money stays zeny.  A returned mail keeps its mark (the
+// core's return paths); a COD payment can't come from the form (OnPlayerCanSendMail, HandleMailTake).  MW-DEV chunk W4 (D585): its money lands in the zeny
+// purse wherever it is taken, and a mail's gold in the character's own money (HandleMailTake); its items cross into any world.  A GM's .send money (MAIL_NORMAL,
+// the GM as the sender) sent while the GM is in the form is marked too, so its money is zeny, credited to the zeny row when taken out of the form (W4-DESIGN-CHECK
+// S5, W4-BUILD Q3: the GM's choice, accepted; a console .send is gold)
 class ROWOW_IdentityMailScript : public MailScript
 {
 public:

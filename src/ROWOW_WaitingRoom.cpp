@@ -265,7 +265,7 @@ int32 ROWOWMod::ChatJoinChatSub(Player* player, uint32 roomID, std::string const
             return ROWOW_ENTERROOM_TOO_LOW_LEVEL;
         if (int32(identity->BaseLevel) > room.MaxLevel)
             return ROWOW_ENTERROOM_TOO_HIGH_LEVEL;
-        if (int64(player->GetMoney()) < room.Zeny)
+        if (int64(GetZeny(player)) < room.Zeny) // (MW-DEV chunk W4, T227 b)
             return ROWOW_ENTERROOM_NO_ZENY;
         if (room.KickList.find(player->GetGUID()) != room.KickList.end())
             return ROWOW_ENTERROOM_KICKED;
@@ -509,9 +509,9 @@ void ROWOWMod::WarpWaitingPlayer(ObjectGuid const& playerGUID, int64 zeny, std::
         return;
     if (zeny > 0)
     {
-        if (int64(player->GetMoney()) < zeny)
+        if (int64(GetZeny(player)) < zeny) // (MW-DEV chunk W4, T227 b; in the form here, checked above)
             return;
-        player->ModifyMoney(-int32(zeny));
+        ModifyZeny(player, -int32(zeny), "a waiting room's fee");
     }
     ChatLeaveChat(player, false); // Out of the room's list already: this ends what the room held it to
     WarpPlayerToCell(player, mapName, x, y);
@@ -819,7 +819,7 @@ void ROWOWMod::RegisterWaitingRoomCommands()
                 {
                     // No zeny to cover the fee: it stays, and so does everyone after it
                     Player* player = ObjectAccessor::FindPlayer(user.PlayerGUID);
-                    if (player == nullptr || int64(player->GetMoney()) < zeny)
+                    if (player == nullptr || int64(GetZeny(player)) < zeny) // (MW-DEV chunk W4, T227 b)
                         break;
                 }
                 room.Users.erase(room.Users.begin());

@@ -90,7 +90,7 @@ namespace
             // Zeny Steal Amount
             int32 amount = int32(urand(uint32(8 * targetLevel), uint32(10 * targetLevel)));
             amount += (skillLevel * targetLevel) / 10;
-            sd->ModifyMoney(amount);
+            ROWOW->ModifyZeny(sd, amount, "Steal Coin"); // (MW-DEV chunk W4, T227 b)
             // This triggers a 0 damage event and might make the monster switch target to caster (battle_damage of 0: the monster takes it as
             // an attack)
             src->AtTargetAttacked(target, true);

@@ -131,6 +131,13 @@ struct ROWOWItemVisual
 #define ROWOW_CELL_FLOOR_SEARCH_BELOW               2.0f    // How far under it a floor may be; with none in between, the GAT's height itself
 #define ROWOW_CELL_FLOOR_SEARCH_STEPS               4       // Surfaces looked at, from the top, for the one nearest the RO ground
 #define ROWOW_JOB_NAMES_PER_MESSAGE                 20      // Jobs one ROWOWJOBNAMES message names (kept well under a chat message's length)
+// MW-DEV chunk W4 (TODO T253, Lane Core LC-3): a mail result the client shows no text for (MergedWorldClient WoW/Source/Ui/MailInfo.cpp,
+// Packet_SMSG_SEND_MAIL_RESULT: 20 clears the pending command and, for an item take, the auto-loot, and signals MAIL_FAILED; not a MailResponseResult).
+// The module's mail refusals send it with their own line, so no "Internal mail database error." follows.  The packet's item guid and count are unread for it
+#define ROWOW_MAIL_RESULT_SILENT                    20
+// MW-DEV chunk W4 (TODO T253, Lane Core LC-5): an inventory result the client shows no text for (MergedWorldClient Bag_C.cpp maps 83 to ERR_MAX_VALUE; the
+// core's InventoryResult marks 83 "no output", Item.h).  The module's own line says why; the client still lets go of the item
+#define ROWOW_EQUIP_ERR_SILENT                      83
 // RO's teleport looks (PlayTeleportLooks) and Safe Step (FindSafeStepSpot)
 #define ROWOW_TELEPORT_LOOK_DELAY_IN_MS             300     // After the trigger (or the arrival) is there, so the clients around know it before its effect
 #define ROWOW_TELEPORT_LOOK_TRIGGER_DURATION_IN_MS  3000    // The vanish effect's unseen trigger lasts past the effect's 1.5 seconds
@@ -2567,6 +2574,12 @@ struct ROWOWBagRefusalNotice : public DataMap::Base
     uint32 SentAtMS = 0;
     bool IsSent = false;
 };
+// MW-DEV chunk W4 (T253): the Ragnarok tab's "This item cannot be stored.", once a second at most, as ROWOWBagRefusalNotice (its own key)
+struct ROWOWStorageRefusalNotice : public DataMap::Base
+{
+    uint32 SentAtMS = 0;
+    bool IsSent = false;
+};
 
 // MW-DEV chunk R2 (research 15e 5.1, 6.1; R2-PLAN C2): what each made identity of the character is, for the readers that used the save slots' lines (the
 // Midgard achievements, Riding, the look's job history and fallback, the shared hair, the options and the lock letter, the page's slot list, and
@@ -2915,6 +2928,33 @@ public:
     // MW-DEV chunk R2's fix batch (R2-REVIEW S1, 15e 5.1): the option writers' and SaveSharedHair's upsert of mod_rowow_identity_character (never the slot):
     // updateClause on an existing row, a whole row (what the character shares now) when it has none
     void SaveIdentityCharacterColumns(ROWOWIdentity& identity, char const* updateClause);
+    // MW-DEV chunk W4 (research 19 D585 as amended, research 21 1.2; W4-PLAN section 4, W4-DESIGN-CHECK M1, M2, S2, S3): the character's zeny row
+    // (mod_rowow_identity_character.zeny), the one zeny purse of the character, whatever identity is in use (the empty identity 0 too).
+    // GetIdentityCharacterRowInsert: the INSERT of a whole row (what the character shares now), as SaveIdentityCharacterColumns makes a first row, with zeny
+    std::string GetIdentityCharacterRowInsert(ROWOWIdentity const& identity, uint32 zeny) const;
+    // The zeny-only upsert into the caller's transaction: an absolute value from memory (in the form the money field, which is the zeny there; out of it
+    // identity.Zeny), a first row as GetIdentityCharacterRowInsert.  Only once the zeny is shared (callers check IsZenyShared)
+    void AppendCharacterZeny(Player* player, ROWOWIdentity const& identity, CharacterDatabaseTransaction trans) const;
+    // Out of the form: the zeny after delta, nothing changed.  Not shared yet: StartZeny + delta only when no identity is made at all; with a made identity
+    // refused (its own zeny may be in its identity row: DESIGN-CHECK M1).  nullptr and *zeny set, or the refusal's text (also below 0, or at or above
+    // MAX_MONEY_AMOUNT)
+    char const* GetZenyAfterChange(Player* player, ROWOWIdentity const& identity, int64 delta, uint32& zeny);
+    // MW-DEV chunk W4 fix batch (W4-REVIEW S1): out of the form, the zeny as the next change sees it, so every read agrees with GetZenyAfterChange: shared,
+    // identity.Zeny; not shared, the identity in use made: its own identity.Zeny; not shared, no identity made: StartZeny (I-2); not shared, another
+    // identity made: 0 (the zeny is that identity's, read at its swap in; changes refused, M1)
+    uint32 GetOutOfFormZeny(Player* player, ROWOWIdentity const& identity);
+    // MW-DEV chunk W4 fix batch (W4-REVIEW S2): the state in which an out-of-form zeny change is refused whatever its amount (DESIGN-CHECK M1)
+    bool IsOutOfFormZenyLocked(Player* player, ROWOWIdentity const& identity);
+    // The mail take out of the form (HandleMailTake): identity.Zeny = zeny (from GetZenyAfterChange), shared, and its upsert into trans (with the mail's
+    // money 0 in the same transaction)
+    void CreditMailZeny(Player* player, ROWOWIdentity& identity, uint32 zeny, CharacterDatabaseTransaction trans);
+    // MW-DEV chunk W4 (TODO T227 b; W4-PLAN section 6, W4-DESIGN-CHECK M2, S4; Integrator I-3): RO zeny never reads or writes WoW gold.  In the form
+    // the money field is the zeny: GetZeny is GetMoney() and ModifyZeny is exactly ModifyMoney(delta) (its clamp to 0, its error, OnPlayerMoneyChanged),
+    // and neither loads anything.  Out of the form: the character's zeny (identity.Zeny); ModifyZeny changes memory only (the next save writes it with
+    // the items it paid for: SaveIdentity), false and nothing changed below 0, at or above MAX_MONEY_AMOUNT, or not shared yet with an identity made
+    // (GetZenyAfterChange); one log line naming why.  Each player by its own form (vending and the buying store move zeny between two players)
+    uint32 GetZeny(Player* player);
+    bool ModifyZeny(Player* player, int64 delta, char const* why, char const** refusal = nullptr); // (fix batch N4: *refusal the reason when false)
     // Everything queued for the character before this is written (a save, the commit of an identity put away), so its identities' rows read after it
     // are current: ONE waited commit behind what was queued before it (MW-DEV chunk R3, R3-DESIGN-CHECK M2: a ROWOWMod member, was ROWOW_ClassHandler.cpp's
     // own; SwapIdentityInUse flushes before every load of a made identity, S1).  It assumes CharacterDatabase.WorkerThreads = 1 (this env's and the dist
@@ -4440,7 +4480,8 @@ public:
     InventoryResult StorageCanAddItem(Player* player, Item const* item, uint8 world); // storage_additem's checks, on a bank tab
     bool IsAdventurersBagRefusedInBank(Item const* item, uint8 world) const; // MW-DEV W3b (D586): an Adventurer's Bag, at world 0 (Character, Account tab)
     void SendAdventurersBagRefusal(Player* player) const; // MW-DEV W3b (D586, fix batch N1/N2): the refusal's text, once a second at most
-    uint32 StorageGetZeny(Player* player);              // In the form or out of it
+    void SendStorageRefusal(Player* player) const; // MW-DEV W4 (T253): the Ragnarok tab's "This item cannot be stored.", once a second at most
+    uint32 StorageGetZeny(Player* player);              // In the form or out of it (MW-DEV chunk W4: GetZeny)
     std::string StorageCurrencyText(Player* player);    // The Ragnarok tab's corner
     int32 StorageGuildStorageOpen(Player* player); // storage_guild_storageopen: ROWOW_GSTORAGE_*; the guild bank window opens at the next world update
     void StorageClose(Player* player); // Leaving the map: the storage ends (storage_storageclose, storage_guild_storageclose)

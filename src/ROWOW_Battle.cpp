@@ -1704,9 +1704,10 @@ ROWOWDamage ROWOWMod::BattleCalcMiscAttack(Unit* src, Unit* target, uint16 skill
     // Throwing Zeny pays what it deals
     if (skillID == ROWOW_SKILL_NJ_ZENYNAGE && sd != nullptr)
     {
-        if (md.Damage > int64(sd->GetMoney()))
-            md.Damage = sd->GetMoney();
-        sd->ModifyMoney(-int32(md.Damage));
+        // (MW-DEV chunk W4, T227 b: the zeny accessors)
+        if (md.Damage > int64(GetZeny(sd)))
+            md.Damage = GetZeny(sd);
+        ModifyZeny(sd, -int64(int32(md.Damage)), "Throwing Zeny");
     }
 
     md.Damage = BattleCalcDamage(src, target, md, md.Damage, skillID, skillLevel);
