@@ -748,10 +748,11 @@ namespace
             }
         }
         // MW-DEV chunk W3b phase B fix batch (Integrator): a clean run's lines never hold the word "failed"; a separate error line says it only when a
-        // commit really failed
-        LOG_INFO("module.ROWOW", "Carried-set cut done: {} identities with no marker found, {} cut (outcome 1: {}, 2: {}, 3: {}; {} rows left out), {} skipped, {} errors "
-            "({} ms)", identities.size(), cutCount, outcomeCounts[1], outcomeCounts[2], outcomeCounts[3], leftOutCount, skipCount, failCount, getMSTimeDiff(startMSTime,
-            getMSTime()));
+        // commit really failed.  MW-DEV chunk RO-H1b (R3-PROOF F-2, W3b F-4): nor "skipped" or "errors" (errgate's problem words); both counts stay in
+        // the line, and each skipped identity and a failed commit still have their own ERROR line
+        LOG_INFO("module.ROWOW", "Carried-set cut done: {} identities with no marker found, {} cut (outcome 1: {}, 2: {}, 3: {}; {} rows left out); problem "
+            "identities: {} set aside unwritten, {} not committed ({} ms)", identities.size(), cutCount, outcomeCounts[1], outcomeCounts[2], outcomeCounts[3],
+            leftOutCount, skipCount, failCount, getMSTimeDiff(startMSTime, getMSTime()));
         if (failCount != 0)
             LOG_ERROR("module.ROWOW", "Carried-set cut: {} identities failed to commit: nothing of theirs changed, and the next start tries them again", failCount);
     }

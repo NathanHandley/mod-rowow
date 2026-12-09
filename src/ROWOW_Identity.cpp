@@ -2336,8 +2336,9 @@ void ROWOWMod::EnterROForm(Player* player)
         }
         if (linkIter->second.IdentityID != identity->IdentityID)
         {
+            // MW-DEV chunk RO-H1b (R3-PROOF F-2): an INFO line holds none of errgate's problem words ("refused" was one)
             if (links->IsFormEntryPending == false)
-                LOG_INFO("module.ROWOW", "EnterROForm refused: {} ({}) on map {}: the form waits for the identity of its Primary {} {} ({}; identity {} is in use): the "
+                LOG_INFO("module.ROWOW", "EnterROForm waits: {} ({}) on map {}: the form is for the identity of its Primary {} {} ({}; identity {} is in use): the "
                     "session update puts it in use", player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, primary.cls.id)),
                     linkIter->second.IdentityID, identity->IdentityID);
             links->IsIdentitySelectPending = true;
@@ -2356,7 +2357,8 @@ void ROWOWMod::EnterROForm(Player* player)
         if (identity->FormRefusalLogTick == 0 || now - identity->FormRefusalLogTick >= ROWOW_FORM_REFUSAL_LOG_TIME_IN_MS)
         {
             identity->FormRefusalLogTick = std::max<uint64>(now, 1);
-            LOG_INFO("module.ROWOW", "EnterROForm refused: {} ({}) on map {}: the identity in use is {} (the form plays a Ragnarok class's identity)", player->GetName(),
+            // MW-DEV chunk RO-H1b (R3-PROOF F-2): "waits", not "refused" (errgate's problem words); the meaning is the same: no form for this identity
+            LOG_INFO("module.ROWOW", "EnterROForm waits: {} ({}) on map {}: the identity in use is {} (the form plays a Ragnarok class's identity)", player->GetName(),
                 player->GetGUID().GetCounter(), player->GetMapId(), identity->IdentityID == 0 ? std::string("the empty one") : fmt::format("{}, linked to no class",
                 identity->IdentityID));
         }
