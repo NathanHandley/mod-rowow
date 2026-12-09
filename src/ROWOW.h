@@ -380,6 +380,13 @@ struct ROWOWDataTable
 #define ROWOW_SPELL_WORLD_RETURN                    200015  // The world travel spell as the RO world's spell book shows it, World Return
 #define ROWOW_WORLD_TRAVEL_REQUEST_TIME_IN_MS       15000   // How long the Ragnarok page's Enter button lets the world travel spell start and finish
 #define ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS           10000   // MW-DEV chunk R3 (R3-REVIEW S4): how often the session update tries a pending form entry again
+// MW-DEV chunk 31-B23 (B23-PLAN 9; design check S3): GainLentExp's answer
+enum ROWOWLentExpResult : uint8
+{
+    ROWOW_LENT_EXP_CREDITED     = 0, // The body's lent part, made and attached: credited in memory (saved with the character)
+    ROWOW_LENT_EXP_HELD         = 1, // The body's own ID, or its lent part detached or not made: nothing credited, and nothing may be written for it
+    ROWOW_LENT_EXP_NOT_LOADED   = 2, // Neither: the identity is not in memory (37-E6 may write its row)
+};
 // MW-DEV chunk 31-B23 (B23-PLAN 5.1): where UpdateLentIdentity runs.  The arrival and the swap only derive (the caller's own flow sends: no send inside
 // a login or a swap, R7a); the session update refreshes the form and sends the trees.  The swap has flushed already
 #define ROWOW_LENT_LOAD_ARRIVAL                     1       // L1: OnPlayerSendInitialPacketsBeforeAddToMap, before EnterROForm
@@ -3313,6 +3320,16 @@ public:
     void PCCalcExp(Player* player, uint64& baseExp, uint64& jobExp, Unit const* src) const; // pc_calcexp
     bool PCCheckBaseLevelUp(Player* player); // pc_checkbaselevelup
     bool PCCheckJobLevelUp(Player* player); // pc_checkjoblevelup
+    // MW-DEV chunk 31-B23 (B23-PLAN 9, C10; design check S3, S5): the lent part's growth, memory only (any thread that runs the player: E6's kill credit
+    // is the map thread).  GainLentExp credits the lent part named by its identity ID: CREDITED when it is the body's part, made and attached (no
+    // pending or select term: the right part loaded is credited); HELD (nothing written, and the caller must not write either) for the body's own ID,
+    // the body's part detached or not made, or a refused login; NOT_LOADED for any other ID (only then may 37-E6 write that identity's row by SQL).
+    // B23 credits nothing itself (GM .ro lent exp stands in for 37-E6).  The level-ups on a target: the body's (the old forms wrap them) or its lent
+    // part's (the loop and the cap; job: skill points, the tree, the status, the lent tree, its summary, the line; base: status points, its class
+    // record, its summary; never HP, SP, stats or the body)
+    ROWOWLentExpResult GainLentExp(Player* player, ObjectGuid::LowType identityID, uint64 baseExp, uint64 jobExp);
+    bool PCCheckBaseLevelUp(Player* player, ROWOWIdentity& target);
+    bool PCCheckJobLevelUp(Player* player, ROWOWIdentity& target);
     void PCDeadPenalty(Player* player); // The exp penalty part of pc_dead
     void PCLostExp(Player* player, uint64 baseExp, uint64 jobExp); // pc_lostexp
 

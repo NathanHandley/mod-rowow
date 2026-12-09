@@ -1351,6 +1351,47 @@ void ROWOWMod::PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* sr
         MarkROProgression(player); // MW-DEV chunk 35-R1b (M1): job exp, and the level-ups' job level and skill point (base exp is marked by the core too)
 }
 
+ROWOWLentExpResult ROWOWMod::GainLentExp(Player* player, ObjectGuid::LowType identityID, uint64 baseExp, uint64 jobExp)
+{
+    // MW-DEV chunk 31-B23 (B23-PLAN 9, C10; design check S3, the E6 rule): pc_gainexp's two halves on the lent part, memory only, in or out of the form.
+    // By identity ID, with no pending term (a part loaded and attached with the right ID is credited, even in the tick after its load).  The body's own
+    // ID, or its part detached or not made, is HELD: the caller writes nothing (a second writer would be overwritten by the part's next narrow UPDATE)
+    ROWOWIdentity* body = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+    if (IsEnabled == false || body == nullptr || identityID == 0)
+        return ROWOW_LENT_EXP_NOT_LOADED;
+    ROWOWLoginRefusal const* refusal = player->CustomData.Get<ROWOWLoginRefusal>("ROWOWLoginRefusal");
+    bool const isLoginAccepted = refusal != nullptr && refusal->IsChecked == true && refusal->IsRefused == false;
+    if (identityID == body->IdentityID || (body->Lent != nullptr && body->Lent->IdentityID == identityID && (IsLentAttached(*body) == false || isLoginAccepted == false)))
+        return ROWOW_LENT_EXP_HELD;
+    if (body->Lent == nullptr || body->Lent->IdentityID != identityID)
+        return ROWOW_LENT_EXP_NOT_LOADED;
+    ROWOWIdentity& lent = *body->Lent;
+    // The max level's cap, as PCGainExp's
+    if (PCIsMaxBaseLevel(lent) == true)
+        baseExp = lent.BaseExp >= ROWOW_MAX_LEVEL_BASE_EXP ? 0 : std::min<uint64>(baseExp, ROWOW_MAX_LEVEL_BASE_EXP - lent.BaseExp);
+    if (PCIsMaxJobLevel(lent) == true)
+        jobExp = lent.JobExp >= ROWOW_MAX_LEVEL_JOB_EXP ? 0 : std::min<uint64>(jobExp, ROWOW_MAX_LEVEL_JOB_EXP - lent.JobExp);
+    if (baseExp != 0)
+    {
+        lent.BaseExp = uint32(std::min<uint64>(uint64(lent.BaseExp) + baseExp, std::numeric_limits<uint32>::max()));
+        lent.IsLentBaseChanged = true;
+        if (PCCheckBaseLevelUp(player, lent) == false)
+            ReportClassProgress(player, lent); // Its base exp is its class record's (the Secondary's)
+    }
+    if (jobExp != 0)
+    {
+        lent.JobExp = uint32(std::min<uint64>(uint64(lent.JobExp) + jobExp, std::numeric_limits<uint32>::max()));
+        lent.IsLentJobChanged = true;
+        PCCheckJobLevelUp(player, lent);
+    }
+    if (baseExp != 0 || jobExp != 0)
+    {
+        UpdateLentSummary(player, lent); // (It marks the Progression summary: 0x57C's jobXp.  No ROWOWSTATUS for exp alone: field 2 is the body's)
+        MarkROProgression(player);
+    }
+    return ROWOW_LENT_EXP_CREDITED;
+}
+
 void ROWOWMod::SendROExpGainToClient(Player* player, uint64 baseExp, uint64 jobExp, Unit* src)
 {
     // What the player gained (its own share of a party's, after its bonuses and the max level's cap), one line each for base and job exp, sent as the
@@ -1374,8 +1415,15 @@ void ROWOWMod::SendROExpGainToClient(Player* player, uint64 baseExp, uint64 jobE
 
 bool ROWOWMod::PCCheckBaseLevelUp(Player* player)
 {
-    // pc_checkbaselevelup
-    ROWOWIdentity* identity = GetIdentity(player);
+    // pc_checkbaselevelup (MW-DEV chunk 31-B23: the body's, the target form below)
+    return PCCheckBaseLevelUp(player, *GetIdentity(player));
+}
+
+bool ROWOWMod::PCCheckBaseLevelUp(Player* player, ROWOWIdentity& target)
+{
+    // pc_checkbaselevelup.  MW-DEV chunk 31-B23 (B23-PLAN 9, C10): the target is the body or its lent part (the loop and the status points the same; the
+    // lent part's tail below: no heal, angel, effect or pet, never the body)
+    ROWOWIdentity* identity = &target;
     uint64 next = PCNextBaseExp(*identity);
     if (next == 0 || identity->BaseExp < next || PCIsMaxBaseLevel(*identity) == true)
         return false;
@@ -1404,6 +1452,17 @@ bool ROWOWMod::PCCheckBaseLevelUp(Player* player)
         }
     } while ((next = PCNextBaseExp(*identity)) > 0 && identity->BaseExp >= next);
 
+    if (identity->IsLent == true)
+    {
+        // MW-DEV chunk 31-B23: its row's base level, base exp and status points (the narrow UPDATE), its Ragnarok class record (the Secondary's), its summary
+        // (Worldwalker reads the summaries) and the Progression row
+        identity->IsLentBaseChanged = true;
+        UpdateLentSummary(player, *identity);
+        ReportClassProgress(player, *identity);
+        GrantMidgardAchievements(player);
+        MarkROProgression(player);
+        return true;
+    }
     // status_calc_pc and status_percent_heal(sd, 100, 100), then the level up effect
     RefreshROForm(player);
     if (player->IsAlive() == true)
@@ -1421,8 +1480,14 @@ bool ROWOWMod::PCCheckBaseLevelUp(Player* player)
 
 bool ROWOWMod::PCCheckJobLevelUp(Player* player)
 {
-    // pc_checkjoblevelup
-    ROWOWIdentity* identity = GetIdentity(player);
+    // pc_checkjoblevelup (MW-DEV chunk 31-B23: the body's, the target form below)
+    return PCCheckJobLevelUp(player, *GetIdentity(player));
+}
+
+bool ROWOWMod::PCCheckJobLevelUp(Player* player, ROWOWIdentity& target)
+{
+    // pc_checkjoblevelup.  MW-DEV chunk 31-B23 (B23-PLAN 9): the target is the body or its lent part
+    ROWOWIdentity* identity = &target;
     uint64 next = PCNextJobExp(*identity);
     if (next == 0 || identity->JobExp < next || PCIsMaxJobLevel(*identity) == true)
         return false;
@@ -1445,6 +1510,26 @@ bool ROWOWMod::PCCheckJobLevelUp(Player* player)
         }
     } while ((next = PCNextJobExp(*identity)) > 0 && identity->JobExp >= next);
 
+    if (identity->IsLent == true)
+    {
+        // MW-DEV chunk 31-B23 (B23-PLAN 9, Q13): its job level, exp and skill points (the narrow UPDATE); the lent tree may open skills (the merged levels,
+        // the status with them, the lent tree to the client); its summary; the effect in the form, and QI5's line
+        identity->IsLentJobChanged = true;
+        ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+        if (body != nullptr && body->Lent.get() == identity)
+        {
+            RefreshLentSkills(*body);
+            RefreshROForm(player);
+            SendLentTreesToClient(player, *body, false);
+            if (body->IsInForm == true && player->IsInWorld() == true)
+                CastLevelUpEffect(player, ROWOW_SPELL_JOB_LEVEL_UP);
+        }
+        UpdateLentSummary(player, *identity);
+        GrantMidgardAchievements(player);
+        ROWOWJob const* job = GetJob(identity->JobID);
+        ChatHandler(player->GetSession()).PSendSysMessage("Your {} job level is now {}.", job != nullptr ? job->Name : "?", identity->JobLevel);
+        return true;
+    }
     RefreshROForm(player);
     CastLevelUpEffect(player, ROWOW_SPELL_JOB_LEVEL_UP);
     GrantMidgardAchievements(player); // Midgard Worldwalker: a Transcendent second job's Job level 70

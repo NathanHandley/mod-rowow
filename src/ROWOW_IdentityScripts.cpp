@@ -1324,6 +1324,7 @@ public:
         static ChatCommandTable lentCommandTable =
         {
             { "info", HandleROLentInfoCommand, SEC_GAMEMASTER, Console::No },
+            { "exp",  HandleROLentExpCommand,  SEC_GAMEMASTER, Console::No },
         };
 
         // MW-DEV chunk R1 (research 15e 4.4): the placement of the selected player's (or your own) Ragnarok identities; online only
@@ -4001,6 +4002,26 @@ public:
         ROWOW->AddLentInfoLines(player, lines, true);
         for (std::string const& line : lines)
             handler->SendSysMessage(line);
+        return true;
+    }
+
+    // MW-DEV chunk 31-B23 (B23-PLAN 9, 11; C10): GM .ro lent exp <base> <job>, exp credited to the selected player's (or your own) lent part, as 37-E6
+    // will (GainLentExp), in or out of the form.  For proofs
+    static bool HandleROLentExpCommand(ChatHandler* handler, uint32 baseExp, uint32 jobExp)
+    {
+        if (IsModuleOffRefused(handler) == true)
+            return false;
+        Player* player = handler->getSelectedPlayerOrSelf();
+        ROWOWIdentity const* body = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+        ObjectGuid::LowType const lentID = body != nullptr && body->Lent != nullptr ? body->Lent->IdentityID : 0;
+        if (lentID == 0)
+        {
+            handler->SendErrorMessage("{} has no lent Ragnarok Online character.", player != nullptr ? player->GetName() : std::string("?"));
+            return false;
+        }
+        ROWOWLentExpResult const result = ROWOW->GainLentExp(player, lentID, baseExp, jobExp);
+        handler->PSendSysMessage("Lent identity {}: {} base and {} job exp {}.", lentID, baseExp, jobExp, result == ROWOW_LENT_EXP_CREDITED ? "credited" :
+            (result == ROWOW_LENT_EXP_HELD ? "held (detached or not made: nothing written)" : "not loaded"));
         return true;
     }
 
