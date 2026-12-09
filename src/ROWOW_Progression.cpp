@@ -43,6 +43,7 @@
 #include "ROWOW.h"
 #include "ROWOW_Script.h"
 
+#include <cctype>
 #include <limits>
 #include <memory>
 
@@ -263,7 +264,19 @@ namespace
         if (isStillValid == false)
             SendSkillViewHeader(player, read->ClassKey, ROWOW_SKILL_VIEW_BUSY); // Changed under the read: ask again (the in-use path answers then)
         else if (read->IdentityRow == nullptr)
-            SendSkillViewHeader(player, read->ClassKey, ROWOW_SKILL_VIEW_NOT_MADE); // No row: not made (a failed read cannot be told apart: S-4, see below)
+        {
+            // No row.  A made identity has a summary exactly while its row exists (only the identity in use is ever reset), so with its summary still
+            // here the read failed (S-4: a failed query and an empty one both come back null): "busy", never "not made" for a made identity
+            ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries");
+            if (summaries != nullptr && summaries->ByID.find(read->IdentityID) != summaries->ByID.end())
+            {
+                LOG_ERROR("module.ROWOW", "ROWOWMod .ro skills {}: {} ({})'s read of made identity {} came back with no row; nothing shown, the client asks again",
+                    read->ClassKey, player->GetName(), player->GetGUID().GetCounter(), read->IdentityID);
+                SendSkillViewHeader(player, read->ClassKey, ROWOW_SKILL_VIEW_BUSY);
+            }
+            else
+                SendSkillViewHeader(player, read->ClassKey, ROWOW_SKILL_VIEW_NOT_MADE);
+        }
         else if (read->SkillRows == nullptr || read->VariableRows == nullptr)
         {
             // Both are anchored on the identity's row (a LEFT JOIN from it): with that row there, each gives at least one row unless its query failed.
