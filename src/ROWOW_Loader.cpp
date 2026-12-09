@@ -34,6 +34,7 @@ void AddROWOWFamilyScripts();
 void AddROWOWContentScripts();
 void AddROWOWDisabledMapScripts();
 void AddROWOWClassScripts(); // MW-DEV stage 10 chunk 10.3 (ROWOW_ClassHandler.cpp)
+void AddROWOWCarriedSetCutScripts(); // MW-DEV chunk W3b phase B (S12: the .pdump refusal, ROWOW_CarriedSetCut.cpp)
 
 void Addmod_rowowScripts()
 {
@@ -57,4 +58,5 @@ void Addmod_rowowScripts()
     AddROWOWContentScripts();
     AddROWOWDisabledMapScripts();
     AddROWOWClassScripts();
+    AddROWOWCarriedSetCutScripts();
 }

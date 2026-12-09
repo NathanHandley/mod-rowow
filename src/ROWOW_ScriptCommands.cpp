@@ -2629,16 +2629,14 @@ void ROWOWMod::RegisterNpcScriptCommands()
         ObjectGuid::LowType creatorGUID = 0;
         if (GetArgument(arguments, firstField + 3, 0) == 254)
             creatorGUID = ObjectGuid::LowType(uint32(GetArgument(arguments, firstField + 5, 0)) | (uint32(GetArgument(arguments, firstField + 6, 0)) << 16));
-        for (uint8 bag = 0; bag <= 4; bag++)
+        // MW-DEV chunk W3b (research 19 X6): every carried inventory, the selected one first (GetCarriedItems), as countitem and delitem count and take
+        // (the core's GetItemCount and DestroyItemCount); countitem2 counts and delitem2 takes exactly these objects
+        for (Item* item : GetCarriedItems(player))
         {
-            for (uint32 slot = 1; slot <= MAX_BAG_SIZE; slot++)
-            {
-                Item* item = GetItemByClientPosition(player, bag, slot);
-                if (item != nullptr && item->GetEntry() == itemTemplateIDIter->second && IsItemIdentified(item) == (GetArgument(arguments, firstField, 1) != 0) &&
-                    int64(GetItemRefine(item)) == GetArgument(arguments, firstField + 1, 0) && IsItemBroken(item) == (GetArgument(arguments, firstField + 2, 0) != 0) &&
-                    item->GetGuidValue(ITEM_FIELD_CREATOR).GetCounter() == creatorGUID)
-                    items.push_back(item);
-            }
+            if (item->GetEntry() == itemTemplateIDIter->second && IsItemIdentified(item) == (GetArgument(arguments, firstField, 1) != 0) &&
+                int64(GetItemRefine(item)) == GetArgument(arguments, firstField + 1, 0) && IsItemBroken(item) == (GetArgument(arguments, firstField + 2, 0) != 0) &&
+                item->GetGuidValue(ITEM_FIELD_CREATOR).GetCounter() == creatorGUID)
+                items.push_back(item);
         }
         return items;
     };

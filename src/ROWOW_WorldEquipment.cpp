@@ -109,17 +109,29 @@ Item* ROWOWMod::GetWornOrCarriedItem(Player* player, ObjectGuid::LowType itemGUI
     return player->GetItemByGuid(ObjectGuid::Create<HighGuid::Item>(itemGUID));
 }
 
-uint32 ROWOWMod::GetFreeCarriedPlaces(Player* player) const
+uint32 ROWOWMod::GetFreeCarriedPlaces(Player* player, ItemTemplate const* proto) const
 {
-    // The free places in the backpack and the carried bags (what an item taken off can go to)
-    uint32 freePlaces = 0;
-    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END; slot++)
-        if (player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) == nullptr)
-            freePlaces++;
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; bagSlot++)
-        if (Bag* bag = player->GetBagByPos(bagSlot))
-            freePlaces += bag->GetFreeSlots();
-    return freePlaces;
+    // The free places an item taken off can go to.  MW-DEV chunk W3b (research 19 X6): the take-off stores in the selected inventory, then "anywhere" down
+    // the overflow order (Player::TakeOffWorldEquipmentItem), so the count is the core's for the same item (Player::GetFreeInventorySpace(proto)), never
+    // the stock slots alone
+    return player->GetFreeInventorySpace(proto);
+}
+
+std::vector<Item*> ROWOWMod::GetCarriedItems(Player const* player) const
+{
+    // MW-DEV chunk W3b (research 19 X6, W3b review N1): the core's walk (Player::ForEachCarriedItem), the selected inventory first, then the held ones
+    std::vector<Item*> items;
+    auto visit = [player, &items](Item* item, uint8 /*inventory*/)
+    {
+        if (item == nullptr || player->IsHeldCarriedBag(item) == true)
+            return;
+        if (item->GetBagSlot() == INVENTORY_SLOT_BAG_0 && item->GetSlot() >= INVENTORY_SLOT_BAG_START && item->GetSlot() < INVENTORY_SLOT_BAG_END)
+            return; // A stock bag place's bag
+        items.push_back(item);
+    };
+    player->ForEachCarriedItem(uint8(1u << player->GetSelectedCarriedInventory()), visit);
+    player->ForEachCarriedItem(player->GetHeldCarriedInventoryMask(), visit);
+    return items;
 }
 
 void ROWOWMod::RebuildWornEquipment(Player* player, ROWOWIdentity& identity) const
@@ -143,7 +155,10 @@ void ROWOWMod::ActivateIdentityEquipment(Player* player, ROWOWIdentity& identity
 {
     // The identity's set goes in use (the set of the identity before it is put away), then what mod_rowow_identity_equipment had worn from before
     // world equipment is put in it (once: the rows go with the next save of the inventory).  The core loads the sets with the inventory; an
-    // identity loaded before that waits (GetIdentity does this at its next call)
+    // identity loaded before that waits (GetIdentity does this at its next call).  MW-DEV chunk W3b (fix batch S0): never for a character refused at
+    // login (no set put in use, no legacy worn row moved: it is kicked with its rows as they were)
+    if (IsLoginRefused(player) == true)
+        return;
     if (player->IsWorldEquipmentLoaded() == false)
     {
         identity.IsWorldEquipmentActivationPending = true;
@@ -160,52 +175,60 @@ void ROWOWMod::ActivateIdentityEquipment(Player* player, ROWOWIdentity& identity
     InventoryResult result = player->ActivateWorldEquipmentSet(ROWOW_MAP_WORLD, identity.IdentityID);
     if (result != EQUIP_ERR_OK)
         LOG_ERROR("module.ROWOW", "ActivateIdentityEquipment: {}'s identity {} equipment couldn't be put in use ({})", player->GetName(), identity.IdentityID, uint32(result));
-
-    // Migration: each item where it is (the bags, or the put away carried set) into its slot, unless that's taken.  Nothing is ever displaced
-    // MW-DEV chunk W3a (research 19 section 3.5): a cut identity has no put away list (its set waits in the pending table), so an item found nowhere
-    // keeps its legacy rows: chunk W3b's class inventory can still move it
-    bool isLegacyItemNotFound = false;
-    for (auto const& legacyRow : identity.LegacyEquipmentRows)
-    {
-        uint8 slot = GetWornSlot(legacyRow.first);
-        ObjectGuid itemGUID = ObjectGuid::Create<HighGuid::Item>(legacyRow.second);
-        if (slot >= ROWOW_WORN_SLOT_COUNT || player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, slot) != nullptr || GetWornItem(player, legacyRow.second) != nullptr)
-            continue;
-        InventoryResult migrateResult = EQUIP_ERR_ITEM_NOT_FOUND;
-        if (Item* item = player->GetItemByGuid(itemGUID))
-            migrateResult = player->WearWorldEquipmentItem(ROWOW_MAP_WORLD, slot, item);
-        else
-        {
-            for (auto stowedIter = identity.StowedItems.begin(); stowedIter != identity.StowedItems.end(); ++stowedIter)
-            {
-                if (stowedIter->StowedItem == nullptr || stowedIter->StowedItem->GetGUID() != itemGUID)
-                    continue;
-                Item* item = stowedIter->StowedItem;
-                migrateResult = player->PutWorldEquipmentItem(ROWOW_MAP_WORLD, slot, item);
-                if (migrateResult == EQUIP_ERR_OK)
-                {
-                    // Out of the put away set's rows with the next save of the inventory, which writes its world equipment row in the same transaction
-                    identity.StowedItems.erase(stowedIter);
-                    identity.AreStowedItemsChanged = true;
-                }
-                break;
-            }
-        }
-        LOG_INFO("module.ROWOW", "ActivateIdentityEquipment: {}'s identity {}: worn item {} (position {:#x}) {}", player->GetName(), identity.IdentityID,
-            legacyRow.second, legacyRow.first, migrateResult == EQUIP_ERR_OK ? "moved to its equipment slot" : fmt::format("left where it is ({})", uint32(migrateResult)));
-        if (migrateResult == EQUIP_ERR_ITEM_NOT_FOUND)
-            isLegacyItemNotFound = true;
-    }
-    if (identity.LegacyEquipmentRows.empty() == false)
-    {
-        identity.LegacyEquipmentRows.clear();
-        if (identity.IsCarriedSetCut == true && isLegacyItemNotFound == true)
-            LOG_INFO("module.ROWOW", "ActivateIdentityEquipment: {}'s identity {} is cut from the old carried sets and a legacy worn item is not in the bags: its legacy "
-                "rows are kept", player->GetName(), identity.IdentityID);
-        else
-            identity.IsLegacyEquipmentDeletePending = true;
-    }
+    MigrateLegacyEquipmentRows(player, identity);
     RebuildWornEquipment(player, identity);
+}
+
+bool ROWOWMod::MigrateLegacyEquipmentRows(Player* player, ROWOWIdentity& identity)
+{
+    // Migration: each item where it is (the bags) into its slot, unless that's taken.  Nothing is ever displaced.  MW-DEV chunk W3b: no identity has a
+    // put away list any more (a cut identity's set waits in the pending table, an unmarked one's in its old rows), so an item found nowhere keeps its
+    // legacy rows, for every identity: its class inventory can still bring it.  MW-DEV chunk W3b phase B (G24, S13, PHASEB-PLAN 5.6; Lane Core C-4
+    // default): WearWorldEquipmentSetItem takes an item only from a stock carried position, so one found in a HELD inventory (ForEachCarriedItem(0xF)) is
+    // not worn either; both kinds stay in memory (this runs again after an adoption of the identity in use: RunAdoption) and their rows stay.  An entry
+    // whose slot is taken, whose item is worn already, or whose item is found but refused, leaves memory (as before).  The rows' DELETE (every row of the
+    // identity) is asked only when no entry is left.  True when an item was put on
+    if (identity.LegacyEquipmentRows.empty() == true)
+        return false;
+    bool isMoved = false;
+    for (auto legacyIter = identity.LegacyEquipmentRows.begin(); legacyIter != identity.LegacyEquipmentRows.end();)
+    {
+        uint32 const equipPosition = legacyIter->first;
+        ObjectGuid::LowType const itemLowGUID = legacyIter->second;
+        uint8 slot = GetWornSlot(equipPosition);
+        ObjectGuid itemGUID = ObjectGuid::Create<HighGuid::Item>(itemLowGUID);
+        if (slot >= ROWOW_WORN_SLOT_COUNT || player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, slot) != nullptr || GetWornItem(player, itemLowGUID) != nullptr)
+        {
+            legacyIter = identity.LegacyEquipmentRows.erase(legacyIter);
+            continue;
+        }
+        // Held (an inventory that is not selected: Player::GetItemByGuid finds such an item too, and the wear would refuse it) is kept, as not found is
+        bool isHeld = false;
+        player->ForEachCarriedItem(player->GetHeldCarriedInventoryMask(), [&isHeld, itemLowGUID](Item* carriedItem, uint8 /*inventory*/)
+        {
+            if (carriedItem->GetGUID().GetCounter() != itemLowGUID)
+                return true;
+            isHeld = true;
+            return false;
+        });
+        InventoryResult migrateResult = EQUIP_ERR_ITEM_NOT_FOUND;
+        if (isHeld == false)
+            if (Item* item = player->GetItemByGuid(itemGUID))
+                migrateResult = player->WearWorldEquipmentItem(ROWOW_MAP_WORLD, slot, item);
+        LOG_INFO("module.ROWOW", "MigrateLegacyEquipmentRows: {}'s identity {}: worn item {} (position {:#x}) {}", player->GetName(), identity.IdentityID, itemLowGUID,
+            equipPosition, migrateResult == EQUIP_ERR_OK ? std::string("moved to its equipment slot") : (migrateResult == EQUIP_ERR_ITEM_NOT_FOUND ? (isHeld == true ?
+            std::string("is in a carried inventory that is not selected: kept until it is in the selected one") : std::string("is not in the bags (its set may still "
+            "wait to be adopted): kept")) : fmt::format("left where it is ({})", uint32(migrateResult))));
+        if (migrateResult == EQUIP_ERR_OK)
+            isMoved = true;
+        if (migrateResult == EQUIP_ERR_ITEM_NOT_FOUND)
+            ++legacyIter;
+        else
+            legacyIter = identity.LegacyEquipmentRows.erase(legacyIter);
+    }
+    if (identity.LegacyEquipmentRows.empty() == true)
+        identity.IsLegacyEquipmentDeletePending = true;
+    return isMoved;
 }
 
 void ROWOWMod::MailWornItem(Player* player, uint8 slot)
@@ -230,10 +253,12 @@ void ROWOWMod::MailWornItem(Player* player, uint8 slot)
 
 InventoryResult ROWOWMod::MoveWornItemOff(Player* player, uint8 slot, bool isAsked, uint8 bag, uint8 bagSlot)
 {
-    // The one destination rule for an item coming off: a place in the RO bags when they're on the character, else (only when it's forced) the mail
+    // The one destination rule for an item coming off: a place in the bags (the one asked, else anywhere: the selected inventory, then the overflow
+    // order), else (only when it's forced) the mail.  MW-DEV chunk W3b (D587): asked only while the gear is wearable; forced (a job change, an equip
+    // that displaced it) always tries the bags first (the bags no longer change with a form or a page)
     if (player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, slot) == nullptr)
         return EQUIP_ERR_OK;
-    if (IsROSetCarried(player) == true)
+    if (isAsked == false || IsROGearWearable(player) == true)
     {
         InventoryResult result = player->TakeOffWorldEquipmentItem(ROWOW_MAP_WORLD, slot, bag, bagSlot);
         if (result == EQUIP_ERR_OK || isAsked == true)
@@ -328,12 +353,13 @@ bool ROWOWMod::TopUpWornAmmo(Player* player, Item* ammo)
         topUpFrom(ammo);
         return isTopped;
     }
-    for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END && wornAmmo->GetCount() < maxCount; slot++)
-        topUpFrom(player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END && wornAmmo->GetCount() < maxCount; bagSlot++)
-        if (Bag* bag = player->GetBagByPos(bagSlot))
-            for (uint32 slot = 0; slot < bag->GetBagSize() && wornAmmo->GetCount() < maxCount; slot++)
-                topUpFrom(bag->GetItemByPos(uint8(slot)));
+    // MW-DEV chunk W3b (research 19 X6): every carried inventory, the selected one first (GetCarriedItems); each take is by the object found
+    for (Item* item : GetCarriedItems(player))
+    {
+        if (wornAmmo->GetCount() >= maxCount)
+            break;
+        topUpFrom(item);
+    }
     return isTopped;
 }
 
@@ -341,7 +367,7 @@ InventoryResult ROWOWMod::WearWornSlotFromClient(Player* player, Item* item, uin
 {
     // A bag item dropped on an equipment slot: .ro wear's checks, then PCEquipItem in the slot's position.  The item may go to another slot than the
     // one it was dropped on (a two-handed weapon dropped on the shield's)
-    if (IsROSetCarried(player) == false)
+    if (IsROGearWearable(player) == false)
         return EQUIP_ERR_CANT_DO_RIGHT_NOW;
     ROWOWItem const* roItem = GetROItem(item);
     if (roItem == nullptr || roItem->Locations == 0 || slot >= ROWOW_WORN_SLOT_COUNT)
@@ -369,7 +395,7 @@ InventoryResult ROWOWMod::TakeOffWornSlotFromClient(Player* player, uint8 slot, 
 {
     // A worn item dropped in the bags: there, or anywhere in a bag dropped on its button.  Dropped on an item, that item is worn in the slot instead
     // (WoW's exchange), or the two can't be swapped
-    if (IsROSetCarried(player) == false)
+    if (IsROGearWearable(player) == false)
         return EQUIP_ERR_CANT_DO_RIGHT_NOW;
     if (IsItemUseBlockedByNpc(player) == true)
     {
@@ -400,7 +426,7 @@ InventoryResult ROWOWMod::MoveWornSlotFromClient(Player* player, uint8 fromSlot,
     // A worn item dropped on another slot: only where RO lets it choose (the accessories' two places; either hand, for a weapon its job holds in
     // either).  An item in the other place changes places with it, under the same rule
     ROWOWIdentity* identity = GetIdentity(player);
-    if (IsROSetCarried(player) == false)
+    if (IsROGearWearable(player) == false)
         return EQUIP_ERR_CANT_DO_RIGHT_NOW;
     if (IsItemUseBlockedByNpc(player) == true || (identity->IsInForm == true && PCCantAct(player) == true))
         return EQUIP_ERR_CANT_DO_RIGHT_NOW;

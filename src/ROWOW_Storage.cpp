@@ -26,6 +26,7 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "Timer.h"
 #include "WorldSession.h"
 
 #include "ROWOW.h"
@@ -56,6 +57,12 @@ InventoryResult ROWOWMod::StorageCanAddItem(Player* player, Item const* item, ui
     // The character's own bank and the Account tab (both WORLD_BANK_ACCOUNT here) hold any world's items, so itemdb_canstore is the Ragnarok tab's
     // alone (MWDevNotes research 19 D664).  On every tab worn equipment stays out: it sits in the bags with its place in the identity, in the form or
     // not, until it's taken off
+    // MW-DEV chunk W3b (D586, T252 b; W3b review M2; Nathan's decision O-107 a, T316): an Adventurer's Bag never goes into
+    // the Character or the Account tab, an item slot or a bag slot (both are world 0 here: a world tab's bag slot is asked as world 0 too).  No page is
+    // excepted: the Ragnarok tab's own bags are put in its bag slots by StorageFillBagSlots (Player::StoreItem, never this test) and stay there
+    // (StorageIsFixedBag).  What is in a bank already stays (a load never asks this)
+    if (IsAdventurersBagRefusedInBank(item, world) == true)
+        return EQUIP_ERR_ACCOUNT_BANK_ITEM_NOT_ALLOWED;
     if (IsROItemTemplate(item->GetEntry()) == false)
         return world == WORLD_BANK_RAGNAROK ? EQUIP_ERR_WORLD_BANK_ITEM_NOT_ALLOWED : EQUIP_ERR_OK;
     if (GetIdentityEquipPosition(*GetIdentity(player), item->GetGUID().GetCounter()) != 0)
@@ -63,6 +70,29 @@ InventoryResult ROWOWMod::StorageCanAddItem(Player* player, Item const* item, ui
     if (world == WORLD_BANK_RAGNAROK && (GetROItem(item) == nullptr || ItemDBIsRestricted(item, &ROWOWItem::IsNoStorage) == true))
         return EQUIP_ERR_ACCOUNT_BANK_ITEM_NOT_ALLOWED;
     return EQUIP_ERR_OK;
+}
+
+bool ROWOWMod::IsAdventurersBagRefusedInBank(Item const* item, uint8 world) const
+{
+    // MW-DEV chunk W3b (D586, T252 b, review M2): world 0 is the Character tab and the Account tab, their item slots and bag slots, and a world tab's bag
+    // slot.  Nathan's decision (O-107 a, TODO T316, 2026-12-08): an Adventurer's Bag goes nowhere in the Character and Account tabs (W2.11 D4 not needed)
+    return item != nullptr && StartBagItemTemplateID != 0 && item->GetEntry() == StartBagItemTemplateID && world == WORLD_BANK_ACCOUNT;
+}
+
+void ROWOWMod::SendAdventurersBagRefusal(Player* player) const
+{
+    // MW-DEV chunk W3b (D586).  Fix batch N1: no player can put one in the Ragnarok tab either (its item slots refuse every bag, its bag slots are asked as
+    // world 0), so the text names only the class's bag places.  N2: the core asks a bank or an equip test more than once per move, so it is sent once a
+    // second at most
+    if (player == nullptr || player->GetSession() == nullptr)
+        return;
+    ROWOWBagRefusalNotice* notice = player->CustomData.GetDefault<ROWOWBagRefusalNotice>("ROWOWBagRefusalNotice");
+    uint32 const now = getMSTime();
+    if (notice->IsSent == true && getMSTimeDiff(notice->SentAtMS, now) < 1000)
+        return;
+    notice->IsSent = true;
+    notice->SentAtMS = now;
+    ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags go only in a Ragnarok class's bag places.");
 }
 
 uint32 ROWOWMod::StorageGetZeny(Player* player)
@@ -231,8 +261,9 @@ public:
 
     void OnPlayerLogin(Player* player) override
     {
-        // The account's Ragnarok tab, loaded with the character: its bought bag slots each get an Adventurer's Bag they lack
-        if (ROWOW->IsEnabled == false)
+        // The account's Ragnarok tab, loaded with the character: its bought bag slots each get an Adventurer's Bag they lack.  (MW-DEV chunk W3b fix batch
+        // S0: not for a character refused at login, which stores nothing)
+        if (ROWOW->IsEnabled == false || ROWOW->IsLoginRefused(player) == true)
             return;
         ROWOW->StorageFillBagSlots(player);
     }
@@ -268,6 +299,8 @@ public:
         InventoryResult storageResult = ROWOW->StorageCanAddItem(player, item, world);
         if (world == WORLD_BANK_RAGNAROK || storageResult != EQUIP_ERR_OK)
             result = storageResult;
+        if (ROWOW->IsAdventurersBagRefusedInBank(item, world) == true) // MW-DEV chunk W3b (D586)
+            ROWOW->SendAdventurersBagRefusal(player);
     }
 
     void OnPlayerCanBuyBankSlot(Player* player, bool& result) override

@@ -15,6 +15,7 @@
 //  along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include "Bag.h"
+#include "CharacterCache.h"
 #include "Chat.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
@@ -22,16 +23,21 @@
 #include "Log.h"
 #include "MWStandby.h"
 #include "MWWorlds.h"
+#include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "QueryResult.h"
+#include "ScriptMgr.h"
+#include "StringConvert.h"
 #include "StringFormat.h"
 #include "Timer.h"
 #include "World.h"
+#include "WorldSession.h"
 
 #include "ROWOW.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <cstring>
 #include <map>
@@ -40,9 +46,10 @@
 #include <string>
 #include <vector>
 
-// MW-DEV chunk W3a (MWDevNotes research 19 sections 3.4 and 3.5, D588; W3a-PLAN.md D-W3a-1 to D-W3a-11): the carried-set cut, dark.
+// MW-DEV chunk W3a (MWDevNotes research 19 sections 3.4 and 3.5, D588; W3a-PLAN.md D-W3a-1 to D-W3a-11): the carried-set cut.
 //
-// Step 1 of the migration: at a start with ROWOW.CarriedSetCut on, with no session, every identity with no marker row
+// Step 1 of the migration: at every start (MW-DEV chunk W3b, plan 5.1: always on, ROWOW.CarriedSetCut retired), with no session, every identity with no
+// marker row
 // (mod_rowow_identity_carried_migration) has its old carried set taken out of the old tables, in ONE transaction of its own:
 // - carried_set 1 (its set put away): each valid put away row is copied into mod_rowow_identity_carried_pending (INSERT ... SELECT);
 // - carried_set 0 (never set apart): nothing moves (its things are in the main bags); put away rows it still has are copied as for 1 (outcome 3);
@@ -54,17 +61,25 @@
 // again at the next start.  An identity that cannot be cut safely is skipped whole (no marker, nothing written, an error line, and .ro carried check
 // names it); a put away row that is not valid (no item, another owner's item, an item in another place) is left out and logged (outcome 2).
 //
-// The MARKER, never the switch, gates the readers and writers (ROWOW_Identity.cpp, ROWOW_ClassHandler.cpp, ROWOW_WorldEquipment.cpp,
-// ROWOW_Illusion.cpp), so a switch turned off after a cut never brings the old rows back.  With no marker row at all every gate is a no-op and runs no
-// query (HasCarriedSetCutMarkers: read on first use, whatever ROWOW.Enabled says, because the purge of deleted characters runs before OnStartup, and read
-// again after the cut writes; markers are only ever written by the cut).
+// The MARKER gates the readers and writers (ROWOW_Identity.cpp, ROWOW_ClassHandler.cpp, ROWOW_WorldEquipment.cpp).  With no marker row at all every
+// gate is a no-op and runs no query (HasCarriedSetCutMarkers: read on first use, whatever ROWOW.Enabled says, because the purge of deleted characters
+// runs before OnStartup, and read again after the cut writes).  Markers are written by the cut and (W3b, plan 5.2) by a new identity's saves, which tell
+// the cached state at once (NoteCarriedSetCutMarkerWritten, W3b review M3).
 //
 // A character is cut whole or not at all (review S2): every identity of it with no marker is planned first, and if any of them cannot be cut, none is;
 // the ones that can go in ONE transaction.
 //
-// Until chunk W3b (the class inventories) a character with a cut identity swaps no carried set: it plays from its main bags, a new identity gets no start
-// bags or items, and Ragnarok gear cannot be worn (IsROSetCarried is false).  So the switch is for data proofs only in W3a.  Never start an older binary
-// on a cut database: it would read the old rows again (a character saved in the form would have its own items twice).  The way back is the backup.
+// MW-DEV chunk W3b (research 19 option B): the carried sets are gone (no swap, no view), and the cut is step 1 of the migration, always on (5.1).
+// Never start an older binary on a cut database: it would read the old rows again (a character saved in the form would have its own items twice).  The
+// way back is the backup.
+//
+// MW-DEV chunk W3b phase B (S12, go-live blocker; PHASEB-PLAN 9, Integrator I-2, Lane Core's MUST and case P-S12b): PlayerDump knows no mod_rowow_*
+// table, so a character with a set still waiting for adoption would dump without it.  .pdump write and .pdump copy are refused for a character with
+// pending rows of an identity whose marker has adopted_at 0 ("its Ragnarok Online bags are not adopted yet"), by the stock
+// AllCommandScript::OnTryExecuteCommand (ROWOW_PlayerDumpCommandScript below): chat, the console and SOAP all pass it (ChatCommand.cpp).  The target is
+// read from the command's own arguments, never from the session (a console or SOAP command has none).  Left-out rows of an adopted identity do not
+// block (they would block for ever).  After adoption the set is in mw_character_inventory, which dumps.  A tool that calls PlayerDumpWriter itself is not
+// covered (DevOps: none does)
 
 namespace
 {
@@ -740,9 +755,13 @@ namespace
                 outcomeCounts[plan.Outcome]++;
             }
         }
-        LOG_INFO("module.ROWOW", "Carried-set cut: {} identities found with no marker: {} cut (outcome 1: {}, 2: {}, 3: {}; {} rows left out), {} skipped, {} failed to commit "
+        // MW-DEV chunk W3b phase B fix batch (Integrator): a clean run's lines never hold the word "failed"; a separate error line says it only when a
+        // commit really failed
+        LOG_INFO("module.ROWOW", "Carried-set cut done: {} identities with no marker found, {} cut (outcome 1: {}, 2: {}, 3: {}; {} rows left out), {} skipped, {} errors "
             "({} ms)", identities.size(), cutCount, outcomeCounts[1], outcomeCounts[2], outcomeCounts[3], leftOutCount, skipCount, failCount, getMSTimeDiff(startMSTime,
             getMSTime()));
+        if (failCount != 0)
+            LOG_ERROR("module.ROWOW", "Carried-set cut: {} identities failed to commit: nothing of theirs changed, and the next start tries them again", failCount);
     }
 
     void SendLine(ChatHandler* handler, std::string const& line)
@@ -781,110 +800,306 @@ bool ROWOWMod::HasCarriedSetCutMarkers() const
     return CarriedSetCutTablesState == true && CarriedSetCutMarkersState == true;
 }
 
+void ROWOWMod::NoteCarriedSetCutMarkerWritten() const
+{
+    // MW-DEV chunk W3b (review M3): SaveIdentity appended a new identity's marker.  From now the gates ask the database (a query that finds nothing until
+    // the transaction commits answers "not cut", which for a new identity is the same: it has no old rows).  The state is read first when it was not yet,
+    // so a later first read cannot put it back to "no markers" before the commit
+    std::lock_guard<std::mutex> guard(CarriedSetCutStateMutex);
+    if (IsCarriedSetCutStateRead == false)
+        ReadCarriedSetCutStateLocked();
+    if (CarriedSetCutTablesState == true)
+        CarriedSetCutMarkersState = true;
+}
+
 void ROWOWMod::RunCarriedSetCut()
 {
     // OnStartup, after LoadLastIdentityID: Main.cpp starts the network before OnStartup, but sessions are only added and logins handled in the world loop,
     // after it; a standby process waits inside SetInitialWorldSettings, before it.  So no character is loaded while this runs (the world thread).  Only
-    // the cut needs ROWOW.Enabled: the gates' state is read whatever it says (review S1)
+    // the cut needs ROWOW.Enabled: the gates' state is read whatever it says (review S1).  MW-DEV chunk W3b (plan 5.1): the cut runs at every start (the
+    // switch ROWOW.CarriedSetCut is retired); after the first start that cut everything it plans nothing (one read finds no unmarked identity)
     if (IsEnabled == false)
         return;
     if (AreCarriedSetCutTablesReady() == false)
     {
-        // Review N2: an error only when the cut was asked for
-        if (ConfigIsCarriedSetCutEnabled == true)
-            LOG_ERROR("module.ROWOW", "ROWOWMod::RunCarriedSetCut found no {} or {} table (the module's character database updates), so no identity is cut although "
-                "ROWOW.CarriedSetCut is on", MIGRATION_TABLE, PENDING_TABLE);
-        else
-            LOG_INFO("module.ROWOW", "ROWOWMod::RunCarriedSetCut found no {} or {} table (the module's character database updates): nothing is cut", MIGRATION_TABLE,
-                PENDING_TABLE);
+        LOG_ERROR("module.ROWOW", "ROWOWMod::RunCarriedSetCut found no {} or {} table (the module's character database updates), so no identity is cut: an "
+            "identity's old carried set is not read either, and a character with an unmarked identity in state 2 cannot log in", MIGRATION_TABLE, PENDING_TABLE);
         return;
     }
-    if (ConfigIsCarriedSetCutEnabled == true)
+    if (sMWStandby->BesideOutgoing() == true || sMWStandby->Deferring() == true)
     {
-        LOG_ERROR("module.ROWOW", "W3a: the carried-set cut is on but class inventories (W3b) are not: a cut identity's Ragnarok set waits in "
-            "mod_rowow_identity_carried_pending, and its character swaps no carried set and cannot wear Ragnarok gear; for data proofs only");
-        if (sMWStandby->BesideOutgoing() == true || sMWStandby->Deferring() == true)
-            LOG_ERROR("module.ROWOW", "Carried-set cut: skipped at this start: another process of the realm still has players (a rollover window), and the cut rewrites "
-                "character rows (SHARED.md section 9): a stop-and-start activation runs it");
-        else
-            CutCarriedSets(ReadCarriedCutContext());
+        // MW-DEV chunk W3b (fix batch S1): refused LOUDLY, never silently.  W3b's activation is a stop-and-start (MW-DEVOPS); a rollover start does not
+        // cut, so every character with an identity still in state 2 and unmarked (saved in Midgard on the old binary) is refused at login until a
+        // stop-and-start: the count is logged here, and each refusal's line says this start did not cut
+        CarriedSetCutSkipReason = "a rollover start: another process of the realm still had players";
+        uint64 refusableCount = 0;
+        if (QueryResult result = CharacterDatabase.Query("SELECT COUNT(*) FROM `mod_rowow_identity` `i` WHERE (`i`.`carried_set` = {} AND NOT EXISTS (SELECT 1 FROM "
+            "`mod_rowow_identity_carried_migration` `m` WHERE `m`.`identity` = `i`.`guid`)) OR `i`.`carried_set` NOT IN ({}, {}, {})", uint32(ROWOW_CARRIED_SET_RO),
+            uint32(ROWOW_CARRIED_SET_NONE), uint32(ROWOW_CARRIED_SET_WOW), uint32(ROWOW_CARRIED_SET_RO)))
+            refusableCount = result->Fetch()[0].Get<uint64>();
+        LOG_ERROR("module.ROWOW", "Carried-set cut: SKIPPED at this start: another process of the realm still has players (a rollover window), and the cut rewrites "
+            "character rows (SHARED.md section 9).  {} identities are unmarked in state 2 (or an unknown state): their characters are REFUSED at login until the "
+            "server is stopped with no other process running and started again (W3b's activation must be a stop-and-start)", refusableCount);
     }
+    else
+        CutCarriedSets(ReadCarriedCutContext());
     {
         // The cut wrote markers: the gates read the state again (before any session)
         std::lock_guard<std::mutex> guard(CarriedSetCutStateMutex);
         ReadCarriedSetCutStateLocked();
     }
-    LOG_INFO("module.ROWOW", "Carried-set cut: {} (ROWOW.CarriedSetCut {})", HasCarriedSetCutMarkers() == true ? "identities are cut: the markers gate the old carried rows" :
-        "no identity is cut", ConfigIsCarriedSetCutEnabled == true ? 1 : 0);
+    LOG_INFO("module.ROWOW", "Carried-set cut: {}", HasCarriedSetCutMarkers() == true ? "identities are cut: the markers gate the old carried rows" :
+        "no identity is cut");
 }
 
 bool ROWOWMod::IsIdentityCarriedSetCut(ObjectGuid::LowType identityID) const
 {
-    // Any thread (a load, a save, the mail's update, the purge): a plain read.  No query at all while no marker exists (markers are only written by the cut)
+    // Any thread (a load, a save, the mail's update, the purge): a plain read.  No query at all while no marker exists (HasCarriedSetCutMarkers)
     if (identityID == 0 || HasCarriedSetCutMarkers() == false)
         return false;
     return bool(CharacterDatabase.Query("SELECT 1 FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", identityID));
 }
 
-bool ROWOWMod::IsCharacterCarriedSetCut(ObjectGuid::LowType guid) const
-{
-    if (guid == 0 || HasCarriedSetCutMarkers() == false)
-        return false;
-    return bool(CharacterDatabase.Query("SELECT 1 FROM `mod_rowow_identity_carried_migration` WHERE `guid` = {} LIMIT 1", guid));
-}
-
 void ROWOWMod::ReadCarriedSetCutMarkers(Player* player, ROWOWIdentity& identity) const
 {
-    // LoadIdentityRows, before its row (review M1 a: a reset deletes the row and keeps the marker).  The identity's own marker and any of the character's.
-    // RecordedCarriedSet: the marker's state_found until the row is read (S8: a reset's new identity writes the record back).  A marker with this ID but
-    // another character's guid (review S6: an ID given out again before LoadLastIdentityID counted markers) is logged and STILL gates: the put away rows
-    // are keyed by the ID alone, so a load would take that record as a live set (fail closed; whose pending rows they are is W3b's adoption's question)
+    // LoadIdentityRows, before its row (review M1 a: a reset deletes the row and keeps the marker).  The identity's own marker.  RecordedCarriedSet: the
+    // marker's state_found until the row is read (S8: a reset's new identity writes the record back).  A marker with this ID but another character's guid
+    // (review S6: an ID given out again before LoadLastIdentityID counted markers) is logged and STILL gates: the put away rows are keyed by the ID alone
+    // (fail closed; W3b: no carried set is loaded from them in any case).  MW-DEV chunk W3b: the character's other markers are no longer asked (the
+    // per-character swap gate went with the swap)
     identity.IsCarriedSetCut = false;
-    identity.IsCharacterCarriedSetCut = false;
     identity.RecordedCarriedSet = ROWOW_CARRIED_SET_NONE;
     if (HasCarriedSetCutMarkers() == false)
         return;
     uint32 const guid = player->GetGUID().GetCounter();
-    if (QueryResult result = CharacterDatabase.Query("SELECT `identity`, `guid`, `state_found` FROM `mod_rowow_identity_carried_migration` WHERE `guid` = {} OR `identity` = {}",
-        guid, identity.IdentityID))
+    if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `state_found` FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", identity.IdentityID))
+    {
+        Field* fields = result->Fetch();
+        if (fields[0].Get<uint32>() != guid)
+            LOG_ERROR("module.ROWOW", "ROWOWMod::ReadCarriedSetCutMarkers: identity {} of {} ({}) has a carried-set cut marker naming character {}: treated as cut all "
+                "the same (an identity ID given out twice?)", identity.IdentityID, player->GetName(), guid, fields[0].Get<uint32>());
+        identity.IsCarriedSetCut = true;
+        identity.RecordedCarriedSet = fields[1].Get<uint8>();
+    }
+}
+
+uint32 ROWOWMod::GetLoginRefusingCarriedIdentity(ObjectGuid::LowType guid, uint8& carriedSet) const
+{
+    // MW-DEV chunk W3b (plan 5.3, review S4): the cut skipped an identity (W3a's reasons: .ro carried list names it) and the next start has not cut it
+    // yet.  In state 2 the stock places held its Ragnarok set and its put away rows the character's own bags, which nothing reads any more (the swap is
+    // gone): the character would play without its own bags, and its saves would make the next cut's state 2 wrong.  An unknown carried_set is refused
+    // too, marked or not (fail closed, plan 5.3 as written).  States 0 and 1 log in (their old rows wait, unread, for the next cut).  Every identity of
+    // the character, as the planner lists them (ReadCutCharacterIdentityIDs: its guid, save slots, class links, placement rows, markers), in ONE query (fix
+    // batch S2: no information_schema read per login; the slot, link and placement tables are the module's own, read unguarded elsewhere, and the
+    // marker table is asked only when AreCarriedSetCutTablesReady, which is cached).  A database without the cut's tables: none is marked
+    carriedSet = ROWOW_CARRIED_SET_NONE;
+    if (guid == 0)
+        return 0;
+    bool const hasMarkerTable = AreCarriedSetCutTablesReady();
+    std::string const markerIDsSql = hasMarkerTable == true ? Acore::StringFormat(" UNION SELECT `identity` FROM `mod_rowow_identity_carried_migration` WHERE "
+        "`guid` = {}", guid) : "";
+    std::string const unmarkedSql = hasMarkerTable == true ? " AND NOT EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_migration` `m` WHERE "
+        "`m`.`identity` = `i`.`guid`)" : "";
+    if (QueryResult result = CharacterDatabase.Query("SELECT `i`.`guid`, `i`.`carried_set` FROM `mod_rowow_identity` `i` WHERE `i`.`guid` IN (SELECT {0} UNION "
+        "SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {0} UNION SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {0} UNION "
+        "SELECT `identity` FROM `mod_rowow_identity_placement` WHERE `guid` = {0}{1}) AND ((`i`.`carried_set` = {2}{3}) OR `i`.`carried_set` NOT IN ({4}, {5}, {2})) "
+        "ORDER BY `i`.`guid` LIMIT 1", guid, markerIDsSql, uint32(ROWOW_CARRIED_SET_RO), unmarkedSql, uint32(ROWOW_CARRIED_SET_NONE),
+        uint32(ROWOW_CARRIED_SET_WOW)))
+    {
+        carriedSet = result->Fetch()[1].Get<uint8>();
+        return result->Fetch()[0].Get<uint32>();
+    }
+    return 0;
+}
+
+bool ROWOWMod::IsLoginRefused(Player* player) const
+{
+    // MW-DEV chunk W3b (fix batch S0).  The first call for the Player object decides, from the database (kept per login: a startup cache is not safe,
+    // review S2: an outgoing process in a rollover window still saves carried_set 2).  GetIdentity calls it before its first load, so no identity row is
+    // read, no equipment set is put in use and no legacy worn row is moved for a refused character; the hooks that do the module's work ask it too
+    if (IsEnabled == false || player == nullptr)
+        return false;
+    ROWOWLoginRefusal* refusal = player->CustomData.GetDefault<ROWOWLoginRefusal>("ROWOWLoginRefusal");
+    if (refusal->IsChecked == true)
+        return refusal->IsRefused;
+    refusal->IsChecked = true;
+    refusal->IdentityID = GetLoginRefusingCarriedIdentity(player->GetGUID().GetCounter(), refusal->CarriedSet);
+    refusal->IsRefused = refusal->IdentityID != 0;
+    if (refusal->IsRefused == true)
+        LOG_ERROR("module.ROWOW", "{} ({}) is refused at login: its Ragnarok identity {} has no carried-set cut marker and carried_set {} (its own bags would be "
+            "unreachable), so nothing of the module runs for it and it is kicked: {}", player->GetName(), player->GetGUID().GetCounter(), refusal->IdentityID,
+            uint32(refusal->CarriedSet), CarriedSetCutSkipReason.empty() == true ? std::string("a Game Master repairs it (.ro carried list) and the next start cuts it") :
+            "THIS START DID NOT CUT (" + CarriedSetCutSkipReason + "): stop the server with no other process of the realm running and start it again; that "
+            "start cuts it");
+    return refusal->IsRefused;
+}
+
+void ROWOWMod::KickRefusedLogin(Player* player) const
+{
+    // Once.  The arrival hook (OnPlayerSendInitialPacketsBeforeAddToMap) is the first one with the session ready for a line; the kick closes the socket and
+    // the session's next update logs the character out (its save writes no identity row: SaveIdentity asks IsLoginRefused)
+    ROWOWLoginRefusal* refusal = player != nullptr ? player->CustomData.Get<ROWOWLoginRefusal>("ROWOWLoginRefusal") : nullptr;
+    if (refusal == nullptr || refusal->IsRefused == false || refusal->IsKicked == true || player->GetSession() == nullptr)
+        return;
+    refusal->IsKicked = true;
+    ChatHandler(player->GetSession()).SendSysMessage("Your character's Ragnarok Online bags need a Game Master before you can play.");
+    player->GetSession()->KickPlayer("ROWOW: an identity the carried-set cut could not mark");
+}
+
+bool ROWOWMod::IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const
+{
+    // MW-DEV chunk W3b phase B (W2.7, PHASEB-PLAN 9; core W2a MWClassWorldHandler::IsItemHeldByModule).  The legacy import asks this for an item its own
+    // SQL found in no core place: a pending row (any identity's: the table's key is the item) holds it, and so does a put away row of an identity the
+    // cut has not marked (its set is still read from there by the next start's cut).  A cut identity's put away rows are a record, not a place.  One
+    // blocking read; no module memory (the switch runs on the player's map thread).  No cut tables: nothing is held
+    if (itemGuid == 0 || AreCarriedSetCutTablesReady() == false)
+        return false;
+    if (QueryResult result = CharacterDatabase.Query("SELECT 'pending' AS `kind`, `identity` FROM `mod_rowow_identity_carried_pending` WHERE `item` = {} UNION ALL SELECT "
+        "'stowed' AS `kind`, `s`.`guid` AS `identity` FROM `mod_rowow_identity_stowed_item` `s` WHERE `s`.`item_guid` = {} AND NOT EXISTS (SELECT 1 FROM "
+        "`mod_rowow_identity_carried_migration` `m` WHERE `m`.`identity` = `s`.`guid`) LIMIT 1", itemGuid, itemGuid))
+    {
+        bool const isPending = result->Fetch()[0].Get<std::string>() == "pending";
+        uint32 const identityID = result->Fetch()[1].Get<uint32>();
+        where = isPending == true ? Acore::StringFormat("a Ragnarok identity's set waiting for its class: identity {}", identityID) :
+            Acore::StringFormat("an uncut Ragnarok put-away set: identity {}", identityID);
+        LOG_INFO("module.ROWOW", "IsItemHeldByModule: character {}'s item {} is held by mod-rowow ({}): the legacy import leaves it", characterGuid, itemGuid, where);
+        return true;
+    }
+    return false;
+}
+
+bool ROWOWMod::ReadAdoptableSet(ObjectGuid::LowType guid, ObjectGuid::LowType identityID, ROWOWAdoptableSet& set) const
+{
+    // MW-DEV chunk W3b phase B (research 19 3.4 step 2; PHASEB-PLAN 5.3 step 2; W3b-BUILD 9.4's rule).  The adoption's validity read, after its flush (the
+    // session update: the world thread, the maps idle).  The places counted are a superset of the core's own ten (CHAR_SEL_MW_IMPORT_ITEM_CHECK, Lane
+    // Core C-6) plus the module's tables, so no listed item can meet the core's per-item ERRORs in Prepare.  The pending table is not a place here (its
+    // key is the item: only this row names it) and neither is a pre-rewrite EverQuest profile row (it does not hold the item: such an item is adopted, one
+    // line names the overlap).  A put away row counts only for an identity with no marker (a cut identity's are a record)
+    set = ROWOWAdoptableSet();
+    if (AreCarriedSetCutTablesReady() == false)
+        return false;
+    if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `class_id`, `adopted_at` FROM `mod_rowow_identity_carried_migration` WHERE `identity` = {}", identityID))
+    {
+        set.HasMarker = true;
+        set.MarkerGUID = result->Fetch()[0].Get<uint32>();
+        set.ClassID = result->Fetch()[1].Get<uint16>();
+        set.AdoptedAt = result->Fetch()[2].Get<uint32>();
+    }
+    if (set.HasMarker == false || set.AdoptedAt != 0)
+        return true;
+    if (set.MarkerGUID != guid)
+        LOG_ERROR("module.ROWOW", "ReadAdoptableSet: identity {}'s marker names character {}, not {}: its pending items are tested against {} as their owner", identityID,
+            set.MarkerGUID, guid, guid);
+    ROWOWCarriedCutContext const context = ReadCarriedCutContext();
+    if (QueryResult result = CharacterDatabase.Query("SELECT `p`.`item`, `p`.`bag`, `p`.`slot`, IF(`ii`.`guid` IS NULL, 0, 1) AS `has_item`, IFNULL(`ii`.`owner_guid`, 0) AS "
+        "`owner`, IFNULL(`ii`.`itemEntry`, 0) AS `entry`, {} AS `other_places`, {} AS `profile_rows` FROM `mod_rowow_identity_carried_pending` `p` LEFT JOIN `item_instance` `ii` "
+        "ON `ii`.`guid` = `p`.`item` WHERE `p`.`identity` = {} ORDER BY `p`.`bag`, `p`.`slot`, `p`.`item`", context.GetPlaceCountSql("`p`.`item`", { PENDING_TABLE,
+        EVERQUEST_PROFILE_TABLE }), context.GetProfileCountSql("`p`.`item`"), identityID))
     {
         do
         {
             Field* fields = result->Fetch();
-            if (fields[1].Get<uint32>() != guid)
-                LOG_ERROR("module.ROWOW", "ROWOWMod::ReadCarriedSetCutMarkers: identity {} of {} ({}) has a carried-set cut marker naming character {}: treated as cut all "
-                    "the same (an identity ID given out twice?)", identity.IdentityID, player->GetName(), guid, fields[1].Get<uint32>());
-            identity.IsCharacterCarriedSetCut = true;
-            if (fields[0].Get<uint32>() == identity.IdentityID)
-            {
-                identity.IsCarriedSetCut = true;
-                identity.RecordedCarriedSet = fields[2].Get<uint8>();
-            }
+            ROWOWAdoptableRow row;
+            row.Item = fields[0].Get<uint32>();
+            row.Bag = fields[1].Get<uint8>();
+            row.Slot = fields[2].Get<uint8>();
+            row.Entry = uint32(fields[5].Get<uint64>()); // Read as W3a's cut reads them (IF, IFNULL: BIGINT)
+            uint64 const otherPlaces = fields[6].Get<uint64>();
+            row.IsInEverQuestProfile = fields[7].Get<uint64>() != 0;
+            if (fields[3].Get<uint64>() == 0)
+                row.Problem = "has no item_instance row";
+            else if (uint32(fields[4].Get<uint64>()) != guid)
+                row.Problem = Acore::StringFormat("is another character's (owner {})", fields[4].Get<uint64>());
+            else if (otherPlaces != 0)
+                row.Problem = Acore::StringFormat("is in {} other place(s)", otherPlaces);
+            else if (sObjectMgr->GetItemTemplate(row.Entry) == nullptr)
+                row.Problem = Acore::StringFormat("has no item template (entry {})", row.Entry);
+            set.Rows.push_back(row);
         } while (result->NextRow());
     }
+    return true;
 }
 
-uint32 ROWOWMod::GetCarriedItemInCutRecord(Player* player) const
+bool ROWOWMod::GetPlayerDumpRefusingCharacter(std::vector<ObjectGuid::LowType> const& characterGuids, ObjectGuid::LowType& refusedGuid) const
 {
-    // What TakeCarriedSet would take (the bags' items, the bags, the backpack), against every cut identity's record rows: the put away table's key is the
-    // item guid, so stowing one of them again would fail the whole save.  The first such item, or 0
-    if (HasCarriedSetCutMarkers() == false)
-        return 0;
-    std::vector<uint32> itemIDs;
-    for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END; bagSlot++)
-        if (Bag* bag = player->GetBagByPos(bagSlot))
-            for (uint32 slot = 0; slot < bag->GetBagSize(); slot++)
-                if (Item* item = bag->GetItemByPos(uint8(slot)))
-                    itemIDs.push_back(item->GetGUID().GetCounter());
-    for (uint8 slot = INVENTORY_SLOT_BAG_START; slot < INVENTORY_SLOT_ITEM_END; slot++)
-        if (Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot))
-            itemIDs.push_back(item->GetGUID().GetCounter());
-    if (itemIDs.empty() == true)
-        return 0;
-    if (QueryResult result = CharacterDatabase.Query("SELECT `s`.`item_guid` FROM `mod_rowow_identity_stowed_item` `s` JOIN `mod_rowow_identity_carried_migration` `m` ON "
-        "`m`.`identity` = `s`.`guid` WHERE `s`.`item_guid` IN ({}) LIMIT 1", JoinIDs(itemIDs)))
-        return result->Fetch()[0].Get<uint32>();
-    return 0;
+    // MW-DEV chunk W3b phase B (S12): true when the dump is refused.  refusedGuid: the first of these characters with pending rows of an identity not
+    // adopted yet (marker adopted_at 0); 0 with true: the read failed.  One blocking read (the command's thread).  No cut tables: none.  MW-DEV chunk W3b
+    // phase B fix batch (review N3): fails closed.  An aggregate with no GROUP BY always gives one row, so no row means a database error
+    refusedGuid = 0;
+    std::vector<uint32> ids;
+    for (ObjectGuid::LowType guid : characterGuids)
+        if (guid != 0)
+            ids.push_back(guid);
+    if (ids.empty() == true || AreCarriedSetCutTablesReady() == false)
+        return false;
+    QueryResult result = CharacterDatabase.Query("SELECT COUNT(*) AS `n`, MIN(`m`.`guid`) AS `first` FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`guid` IN ({}) "
+        "AND `m`.`adopted_at` = 0 AND EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_pending` `p` WHERE `p`.`identity` = `m`.`identity`)", JoinIDs(ids));
+    if (!result)
+        return true;
+    Field* fields = result->Fetch();
+    if (fields[0].Get<uint64>() == 0)
+        return false;
+    refusedGuid = fields[1].Get<uint32>();
+    return true;
+}
+
+void ROWOWMod::AppendCarriedSetItemsPurge(ObjectGuid::LowType identityID, ObjectGuid::LowType characterGUID, bool isCut, CharacterDatabaseTransaction trans) const
+{
+    // MW-DEV chunk W3b (review M1).  A character delete's purge of an identity's set.  A cut identity's set is its pending rows; adoption leaves an
+    // invalid one there for good (an item in another place since: an EverQuest class's first import, a mail), so the purge must not take that item from
+    // where it is.  An unmarked identity's set is its put away rows (W3a's uncut branch), which may name an item in a bag too (the cut's Q5 and Q8): the
+    // same test.  An item is deleted only when it is the character's and no other place holds it: GetPlaceCountSql over every place table but the
+    // set's own (fix batch N5: the put away table's key is item_guid, so no other identity's row can name the item: excepting the whole table excepts
+    // only this identity's rows).  The kept ones lose their set row (logged by item guid, for a GM).
+    // THE EVERQUEST PROFILE RULE (fix batch S3; one rule for the cut, the delete and the adoption).  A pre-rewrite EverQuest profile row does not hold
+    // the item it names (W3a: mod-everquest reads it on this branch only, and the core's import checks each item itself):
+    //  - the cut moves such an item like any other (the overlap is logged and counted: .ro carried check pending.eq_profile_overlap);
+    //  - a purge never deletes it (GetPlaceCountSql counts the table); its row goes and the kept item is logged as an ERROR (a Game Master may recover
+    //    it by its guid);
+    //  - MW-DEV chunk W3b phase B: adoption's validity test excepts the profile table as the cut does (ReadAdoptableSet: GetPlaceCountSql(...,
+    //    { PENDING_TABLE, EVERQUEST_PROFILE_TABLE })), so such an item IS adopted, with one log line naming the overlap.
+    // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.2): .ro identity reset no longer purges anything (it keeps the bags and items), so the reset's
+    // half of this (a pending row kept with a profile-only item) is gone
+    ROWOWCarriedCutContext const context = ReadCarriedCutContext();
+    char const* const setTable = isCut == true ? PENDING_TABLE : STOWED_TABLE;
+    if (context.Has(setTable) == false)
+        return;
+    char const* const setItemColumn = isCut == true ? "item" : "item_guid";
+    char const* const setIdentityColumn = isCut == true ? "identity" : "guid";
+    auto placeCountSql = [&context, setTable](std::string const& itemExpression)
+    {
+        return "(" + context.GetPlaceCountSql(itemExpression, { setTable }) + ")";
+    };
+    if (QueryResult result = CharacterDatabase.Query("SELECT `s`.`{}`, IF(`i`.`guid` IS NULL, 0, 1) AS `has_item`, IFNULL(`i`.`owner_guid`, 0) AS `owner`, {} AS "
+        "`other_places`, {} AS `profile_rows` FROM `{}` `s` LEFT JOIN `item_instance` `i` ON `i`.`guid` = `s`.`{}` WHERE `s`.`{}` = {} ORDER BY `s`.`{}`", setItemColumn,
+        placeCountSql(Acore::StringFormat("`s`.`{}`", setItemColumn)), context.GetProfileCountSql(Acore::StringFormat("`s`.`{}`", setItemColumn)), setTable,
+        setItemColumn, setIdentityColumn, identityID, setItemColumn))
+    {
+        do
+        {
+            Field* fields = result->Fetch();
+            uint32 const itemID = fields[0].Get<uint32>();
+            bool const hasNoItemRow = fields[1].Get<uint64>() == 0;
+            uint32 const ownerGUID = uint32(fields[2].Get<uint64>()); // Read as W3a's cut reads them (IF, IFNULL: BIGINT)
+            uint64 const placeCount = fields[3].Get<uint64>();
+            uint64 const profileRows = fields[4].Get<uint64>();
+            if (hasNoItemRow == true)
+                LOG_INFO("module.ROWOW", "Carried-set purge of identity {} (character {}): its {} row of item {} names no item: the row goes", identityID, characterGUID,
+                    setTable, itemID);
+            else if (ownerGUID != characterGUID)
+                LOG_INFO("module.ROWOW", "Carried-set purge of identity {} (character {}): item {} is kept (character {}'s): only its {} row goes", identityID,
+                    characterGUID, itemID, ownerGUID, setTable);
+            else if (placeCount != 0 && placeCount == profileRows)
+                LOG_ERROR("module.ROWOW", "Carried-set purge of identity {} (character {}): item {} is kept, but only an EverQuest profile row names it besides, and "
+                    "its {} row goes: a Game Master may give it back by its guid", identityID, characterGUID, itemID, setTable);
+            else if (placeCount != 0)
+                LOG_INFO("module.ROWOW", "Carried-set purge of identity {} (character {}): item {} is kept (in {} other place(s)): only its {} row goes", identityID,
+                    characterGUID, itemID, placeCount, setTable);
+        } while (result->NextRow());
+    }
+    trans->Append("DELETE `instance` FROM `item_instance` `instance` JOIN `{}` `setrow` ON `setrow`.`{}` = `instance`.`guid` WHERE `setrow`.`{}` = {} AND "
+        "`instance`.`owner_guid` = {} AND {} = 0", setTable, setItemColumn, setIdentityColumn, identityID, characterGUID, placeCountSql("`instance`.`guid`"));
+    trans->Append("DELETE FROM `{}` WHERE `{}` = {}", setTable, setIdentityColumn, identityID);
 }
 
 bool ROWOWMod::HandleCarriedListCommand(ChatHandler* handler, std::string const& characterText)
@@ -921,8 +1136,8 @@ bool ROWOWMod::HandleCarriedListCommand(ChatHandler* handler, std::string const&
     if (context.Has("mw_character") == true)
         if (QueryResult result = CharacterDatabase.Query("SELECT `active_inventory` FROM `mw_character` WHERE `guid` = {}", guid))
             activeInventory = result->Fetch()[0].Get<uint8>();
-    SendLine(handler, Acore::StringFormat("character={} name={} in_use={} active_inventory={} switch={} markers={}", guid, name, FindIdentityInUse(context, guid),
-        activeInventory, ConfigIsCarriedSetCutEnabled == true ? 1 : 0, HasCarriedSetCutMarkers() == true ? 1 : 0));
+    SendLine(handler, Acore::StringFormat("character={} name={} in_use={} active_inventory={} markers={}", guid, name, FindIdentityInUse(context, guid),
+        activeInventory, HasCarriedSetCutMarkers() == true ? 1 : 0));
     std::vector<std::pair<uint32, uint8>> unmarkedIdentities;
     for (uint32 identityID : ReadCutCharacterIdentityIDs(context, guid))
     {
@@ -948,9 +1163,52 @@ bool ROWOWMod::HandleCarriedListCommand(ChatHandler* handler, std::string const&
         }
         SendLine(handler, Acore::StringFormat("identity={} row={} carried_set={} in_form={} stowed_rows={} pending_rows={} marker={}", identityID, hasRow == true ? 1 : 0,
             uint32(carriedSet), uint32(inForm), stowedRows, pendingRows, markerText));
+        // MW-DEV chunk W3b phase B (W3b-PLAN section 6): the linked class, its class inventory's rows (world 1, the class's record keys) and how many
+        // Adventurer's Bags sit at its bag places
+        if (context.Has("mod_rowow_class_identity") == true && context.Has("mw_character_class") == true && context.Has("mw_character_inventory") == true)
+        {
+            if (QueryResult result = CharacterDatabase.Query("SELECT `link`.`class_id`, (SELECT COUNT(*) FROM `mw_character_inventory` `ci` WHERE `ci`.`guid` = `link`.`guid` AND "
+                "`ci`.`world` = {0} AND `ci`.`class_key` IN (SELECT `cc`.`class_key` FROM `mw_character_class` `cc` WHERE `cc`.`guid` = `link`.`guid` AND `cc`.`world` = {0} AND "
+                "`cc`.`class_id` = `link`.`class_id`)) AS `class_rows`, (SELECT COUNT(*) FROM `mw_character_inventory` `ci` JOIN `item_instance` `ii` ON `ii`.`guid` = `ci`.`item` "
+                "WHERE `ci`.`guid` = `link`.`guid` AND `ci`.`world` = {0} AND `ci`.`bag` = 0 AND `ci`.`slot` BETWEEN 19 AND 22 AND `ii`.`itemEntry` = {1} AND `ci`.`class_key` IN "
+                "(SELECT `cc`.`class_key` FROM `mw_character_class` `cc` WHERE `cc`.`guid` = `link`.`guid` AND `cc`.`world` = {0} AND `cc`.`class_id` = `link`.`class_id`)) AS "
+                "`start_bags` FROM `mod_rowow_class_identity` `link` WHERE `link`.`guid` = {2} AND `link`.`identity` = {3}", uint32(MW_WORLD_MIDGARD), StartBagItemTemplateID,
+                guid, identityID))
+                SendLine(handler, Acore::StringFormat("identity={} class={} class_rows={} adventurers_bags_at_bag_places={}", identityID,
+                    result->Fetch()[0].Get<uint16>(), result->Fetch()[1].Get<uint64>(), result->Fetch()[2].Get<uint64>()));
+            else
+                SendLine(handler, Acore::StringFormat("identity={} class=none", identityID));
+        }
         if (markerText == "none" && hasRow == true)
             unmarkedIdentities.push_back({ identityID, carriedSet });
     }
+    // MW-DEV chunk W3b phase B (W3b-PLAN section 6, PHASEB-PLAN B22): an online character's adoption state, read from its memory (a console or chat
+    // command: the world thread, the maps idle, as GM .mwclass info reads it)
+    if (Player* online = ObjectAccessor::FindPlayerByLowGUID(guid))
+    {
+        if (ROWOWClassLinks const* links = online->CustomData.Get<ROWOWClassLinks>("ROWOWClassLinks"))
+        {
+            auto joinClassIDs = [](std::set<uint16> const& classIDs)
+            {
+                std::string text;
+                for (uint16 classID : classIDs)
+                    text += Acore::StringFormat("{}{}", text.empty() == true ? "" : ",", classID);
+                return text.empty() == true ? std::string("none") : text;
+            };
+            std::string backOffText;
+            uint32 const nowMS = getMSTime();
+            for (auto const& retryPair : links->AdoptionRetryAtMS)
+                backOffText += Acore::StringFormat("{}{}:{}ms", backOffText.empty() == true ? "" : ",", retryPair.first, int32(retryPair.second - nowMS) > 0 ?
+                    retryPair.second - nowMS : 0);
+            ROWOWIdentity const* identity = online->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+            SendLine(handler, Acore::StringFormat("online=1 adoption_pending={} adoption_back_off={} adoption_stopped={} adopted={} refill_pending={} start_store_pending={} "
+                "start_store_items={}", joinClassIDs(links->AdoptionClassIDs), backOffText.empty() == true ? std::string("none") : backOffText,
+                joinClassIDs(links->AdoptionStoppedClassIDs), joinClassIDs(links->AdoptedClassIDs), links->IsRefillPending == true ? 1 : 0,
+                identity != nullptr && identity->IsStartStorePending == true ? 1 : 0, identity != nullptr ? identity->StartStoreItems.size() : 0));
+        }
+    }
+    else
+        SendLine(handler, "online=0");
     // What the cut would do now, with the character's identities planned together (all or none, review S2)
     for (std::vector<ROWOWCarriedCutPlan> const& group : PlanCarriedSetCuts(context, unmarkedIdentities))
     {
@@ -983,8 +1241,7 @@ bool ROWOWMod::HandleCarriedCheckCommand(ChatHandler* handler)
     }
     ROWOWCarriedCutContext context = ReadCarriedCutContext();
     uint32 const startMSTime = getMSTime();
-    SendLine(handler, Acore::StringFormat("carried.tables_ready=1 switch={} markers={}", ConfigIsCarriedSetCutEnabled == true ? 1 : 0,
-        HasCarriedSetCutMarkers() == true ? 1 : 0));
+    SendLine(handler, Acore::StringFormat("carried.tables_ready=1 markers={}", HasCarriedSetCutMarkers() == true ? 1 : 0));
     SendLine(handler, "carried.note=whole-table reads on the world thread: run on a copy or a quiet realm");
     if (QueryResult result = CharacterDatabase.Query("SELECT `carried_set`, `in_form`, COUNT(*) AS `n` FROM `mod_rowow_identity` GROUP BY `carried_set`, `in_form` ORDER BY "
         "`carried_set`, `in_form`"))
@@ -1116,4 +1373,104 @@ bool ROWOWMod::HandleCarriedCheckCommand(ChatHandler* handler)
         wouldOutcomes[3], wouldSkip));
     SendLine(handler, Acore::StringFormat("carried.check_ms={}", getMSTimeDiff(startMSTime, getMSTime())));
     return true;
+}
+
+// MW-DEV chunk W3b phase B (S12; Integrator I-2; Lane Core's MUST: P-S12b): .pdump write and .pdump copy refused for a character whose Ragnarok set waits
+// for adoption.  The core asks this after it parsed the command and before it runs it, for chat, the console and SOAP alike.  The console and SOAP
+// have no session: the session is never read.  MW-DEV chunk W3b phase B fix batch (review S1): every invoker is checked, whatever its security (the
+// command's level comes from the command table, which a realm may lower).  The command matches as the core matches it (each word a prefix of a
+// command's name, case ignored: "pd wr" is .pdump write).  The target is read from the arguments as PlayerIdentifier reads them (a name, a guid, or a
+// player link); every argument is tried (write's file name, copy's account and new name included), so a word that names another character with an
+// unadopted set refuses too: it fails closed.  Fix batch (review M1): a guid is parsed as the core parses it (StringTo base 0: decimal, 0x hex, 0b
+// binary), and the same word is tried as a name too.  Fix batch (review N3): a failed read refuses.  Nothing else is changed
+class ROWOW_PlayerDumpCommandScript : public AllCommandScript
+{
+public:
+    ROWOW_PlayerDumpCommandScript() : AllCommandScript("ROWOW_PlayerDumpCommandScript", { ALLCOMMANDHOOK_ON_TRY_EXECUTE_COMMAND }) {}
+
+    bool OnTryExecuteCommand(ChatHandler& handler, std::string_view cmdStr) override
+    {
+        if (ROWOW->IsEnabled == false)
+            return true;
+        std::vector<std::string> words;
+        std::string word;
+        for (char c : cmdStr)
+        {
+            if (c == ' ')
+            {
+                if (word.empty() == false)
+                    words.push_back(word);
+                word.clear();
+            }
+            else
+                word += c;
+        }
+        if (word.empty() == false)
+            words.push_back(word);
+        if (words.size() < 3)
+            return true;
+        if (words[0].empty() == false && words[0][0] == '.')
+            words[0].erase(0, 1);
+        auto isPrefixOf = [](std::string const& text, char const* name)
+        {
+            if (text.empty() == true || text.size() > strlen(name))
+                return false;
+            for (size_t i = 0; i < text.size(); i++)
+                if (std::tolower(static_cast<unsigned char>(text[i])) != name[i])
+                    return false;
+            return true;
+        };
+        if (isPrefixOf(words[0], "pdump") == false || (isPrefixOf(words[1], "write") == false && isPrefixOf(words[1], "copy") == false))
+            return true;
+        std::vector<ObjectGuid::LowType> guids;
+        std::vector<std::string> names;
+        for (size_t index = 2; index < words.size(); index++)
+        {
+            std::string argument = words[index];
+            // A player link: |Hplayer:Name|h[Name]|h
+            if (size_t linkIndex = argument.find("Hplayer:"); linkIndex != std::string::npos)
+            {
+                argument = argument.substr(linkIndex + 8);
+                if (size_t barIndex = argument.find('|'); barIndex != std::string::npos)
+                    argument = argument.substr(0, barIndex);
+            }
+            // As ChatCommandArgs.h reads a numeric PlayerIdentifier (StringTo<T>(token, 0)); then as a name as well
+            if (Optional<ObjectGuid::LowType> value = Acore::StringTo<ObjectGuid::LowType>(argument, 0))
+            {
+                guids.push_back(*value);
+                names.push_back(argument);
+            }
+            if (normalizePlayerName(argument) == false)
+                continue;
+            if (ObjectGuid guid = sCharacterCache->GetCharacterGuidByName(argument))
+            {
+                guids.push_back(guid.GetCounter());
+                names.push_back(argument);
+            }
+        }
+        ObjectGuid::LowType refusedGuid = 0;
+        if (ROWOW->GetPlayerDumpRefusingCharacter(guids, refusedGuid) == false)
+            return true;
+        if (refusedGuid == 0)
+        {
+            handler.SendSysMessage("Refused: the Ragnarok Online adoption state could not be read (a database error), so the player dump is not run. Try again.");
+            LOG_ERROR("module.ROWOW", "A player dump was refused: the Ragnarok Online adoption state could not be read ({}: {})", handler.IsConsole() == true ?
+                "the console or SOAP" : "in game", std::string(cmdStr));
+            return false;
+        }
+        std::string refusedName = std::to_string(refusedGuid);
+        for (size_t index = 0; index < guids.size(); index++)
+            if (guids[index] == refusedGuid)
+                refusedName = names[index];
+        handler.SendSysMessage(Acore::StringFormat("Refused: {}'s Ragnarok Online bags are not adopted yet (a player dump would leave them out). Log the character in "
+            "once so its class adopts them, then dump it.", refusedName));
+        LOG_INFO("module.ROWOW", "A player dump of character {} ({}) was refused: its Ragnarok Online bags are not adopted yet ({}: {})", refusedName, refusedGuid,
+            handler.IsConsole() == true ? "the console or SOAP" : "in game", std::string(cmdStr));
+        return false;
+    }
+};
+
+void AddROWOWCarriedSetCutScripts()
+{
+    new ROWOW_PlayerDumpCommandScript();
 }
