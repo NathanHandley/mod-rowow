@@ -1207,8 +1207,18 @@ public:
         // ".identity mode" tells the override's mode (a line, and ROWOWIDENT again); ".identity mode <always/combat>" (or its start, or 0/1) sets it.
         // "mode" is read whole, before the world names, so "m" and "mid" are still Midgard (no world's name starts with "mode")
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsEnabled == false)
+        if (player == nullptr)
             return false;
+        // MW-DEV chunk RO-H1b follow-up (H1B-PROOF F-2): with the module off the client's bare ".identity" at every login ends silently, and a pick or
+        // mode gets one line, never the core's USAGE lines
+        if (ROWOW->IsEnabled == false)
+        {
+            if (worldText.has_value() == false)
+                return true;
+            handler->SendSysMessage("Ragnarok Online is off on this realm.");
+            handler->SetSentErrorMessage(true);
+            return false;
+        }
         if (worldText.has_value() == false)
         {
             ROWOW->SendWorldIdentityToClient(player, true);
