@@ -79,9 +79,9 @@ namespace
     }
 
     // RO mail (Nathan 2026-11-13: zeny or items attached; the stock postage, paid in zeny in the form, since research 19 D663): a mail sent in the
-    // form carries MAIL_CHECK_MASK_MW_ZENY (ROWOW_IdentityMailScript), so its money is zeny, and comes out only in the form; any other mail's money is the character's own, and comes out only out of it.  An RO item
-    // comes out only in the form (into its carried set), anything else only out of it, and a cash-on-delivery mail's items not in the form (its
-    // zeny would pay the sender's money).  True when it's refused, which the client is told so its mail window lets go
+    // form carries MAIL_CHECK_MASK_MW_ZENY (ROWOW_IdentityMailScript), so its money is zeny, and comes out only in the form; any other mail's money is the character's own, and comes out only out of it.  MW-DEV
+    // chunk W4: an item of any world comes out in any world; a cash-on-delivery mail's items not in the form (its zeny would pay the sender's money).
+    // True when it's refused, which the client is told so its mail window lets go
     bool IsMailTakeRefused(Player* player, WorldPacket const& packet)
     {
         if (packet.GetOpcode() != CMSG_MAIL_TAKE_MONEY && packet.GetOpcode() != CMSG_MAIL_TAKE_ITEM)
@@ -119,12 +119,9 @@ namespace
                 itemTemplateID = mailItem.item_template;
         if (itemTemplateID == 0)
             return false; // The handler answers it
-        bool isROItem = ROWOW->IsROItemTemplate(itemTemplateID);
-        if (isROItem == true && isInForm == false)
-            refusal = "Ragnarok Online items can only be taken from the mail in the Ragnarok Online world.";
-        else if (isROItem == false && isInForm == true)
-            refusal = "You can't take that as your Ragnarok Online self.";
-        else if (isInForm == true && mail->COD != 0)
+        // MW-DEV chunk W4 (research 19 D584, RM1, RM2 removed): an item of any world comes out in any world, where any stored item goes (the selected
+        // inventory, else the overflow).  Only RM3 stays
+        if (isInForm == true && mail->COD != 0)
             refusal = "Cash on delivery can't be paid in zeny.";
         if (refusal == nullptr)
             return false;
@@ -786,7 +783,7 @@ public:
         // The Ragnarok bank tab's Adventurer's Bags, for every character
         if (IsStorageBagMoveRefused(player, packet) == true)
             return false;
-        // RO mail's zeny and RO items only in the form, the character's money and its own things only out of it, for every character
+        // RO mail's money, for every character (MW-DEV chunk W4: items of any world come out in any world, but a COD mail's in the form)
         if (IsMailTakeRefused(player, packet) == true)
             return false;
         // An identity's look isn't a buff to cancel (it has no icon to click; this is for a macro or a made-up packet)
@@ -952,8 +949,8 @@ public:
                 return false;
             }
             // Money that would cross between zeny and the character's money, or pay for the character's things with zeny (plan section 8 item 13).
-            // Mail is the form's own (IsMailTakeRefused, OnPlayerCanSendMail), but a mail's text made into a letter is a WoW item
-            case CMSG_MAIL_CREATE_TEXT_ITEM:
+            // MW-DEV chunk W4 (RM9 removed): a mail's text made into a letter is let through, a WoW item stored where any item goes (the stock handler
+            // marks the mail copied before it stores the letter)
             case CMSG_AUCTION_SELL_ITEM:
             case CMSG_AUCTION_PLACE_BID:
             case CMSG_AUCTION_REMOVE_ITEM:
