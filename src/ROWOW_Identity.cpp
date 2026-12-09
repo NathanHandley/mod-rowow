@@ -3245,6 +3245,7 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
     SendEquipmentToClient(player, *identity, true);
     SendItemCardsToClient(player, *identity, true);
     SendHairToClient(player);
+    SendROStatusToClient(player); // MW-DEV chunk R7a (the R7a-PLAN 2.3 writer list): made out of the form (the Ragnarok page), its first status with its start gear
     return true;
 }
 
