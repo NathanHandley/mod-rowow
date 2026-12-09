@@ -949,6 +949,7 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
     if (identity->IsInForm == false)
     {
         SendEquipmentToClient(player, *identity, false); // The Ragnarok page's slots
+        SendROStatusToClient(player); // MW-DEV chunk R7a (R7a-PLAN A3): the out-of-form status with it on (once: the take-offs above send nothing, flag 2)
         return true;
     }
     RefreshROForm(player);
@@ -1036,7 +1037,12 @@ bool ROWOWMod::PCUnequipItem(Player* player, uint32 equipPosition, int32 flag, u
     if (identity->IsInForm == false)
     {
         if ((flag & 2) == 0)
+        {
             SendEquipmentToClient(player, *identity, false); // The Ragnarok page's slots (an equip taking it off sends them itself)
+            // MW-DEV chunk R7a (R7a-PLAN A3; design check S3): the out-of-form status without it, only here (flag 2: an equip or a script's take-off
+            // loop sends once itself, PCEquipItem's or RefreshROForm's)
+            SendROStatusToClient(player);
+        }
         return true;
     }
     if ((flag & 1) != 0)

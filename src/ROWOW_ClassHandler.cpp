@@ -2066,6 +2066,10 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
         if (identity.IsPageShown == true)
             SendRagnarokPageToClient(player);
         RefreshWorldIdentityLook(player);
+        // MW-DEV chunk R7a (design check S4): its worn items left; out of the form the status without them (nothing when its class is no longer the
+        // active seat's, CanSendROStatusOutOfForm)
+        if (identity.IsInForm == false)
+            SendROStatusToClient(player);
     }
     player->FinishClassEquipmentMail(plan);
     LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed: its identity {} ({}) had its {} worn items mailed (its bags are its class inventory's, mailed by "
@@ -2351,7 +2355,10 @@ ROWOWMod::ROWOWAdoptionResult ROWOWMod::RunAdoption(Player* player, ROWOWIdentit
         if (identity.IsInForm == true)
             RefreshROForm(player);
         else
+        {
             SendEquipmentToClient(player, identity, true);
+            SendROStatusToClient(player); // MW-DEV chunk R7a (design check S4): the migrated worn rows count in the out-of-form status
+        }
     }
     // S8: a class closed by the roles or the alignment and in no slot (adopted by its rows): its inventory leaves now, as a closed class's does
     if (mode == MW_ADOPT_MODE_ROWS && IsROClassInSlot(player, classID) == false && player->HasClassMatrixAttributes() == true)

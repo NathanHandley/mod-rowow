@@ -661,6 +661,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
         {
             context.Identity->SkillPoints = uint32(std::max<int64>(0, value.GetNumber()));
             SendSkillsToClient(player, *context.Identity, true);
+            SendROStatusToClient(player); // MW-DEV chunk R7a (the R7a-PLAN 2.3 writer list): the status's skill points too, in and out of the form
         }
     });
     engine->SetParameterSetter("Hp", [](ROWOWScriptContext& context, ROWOWScriptValue const& value)

@@ -283,6 +283,11 @@ void ROWOWMod::StatusCalcPCAutoBonuses(Player* player, ROWOWIdentity const& iden
     // pc_delautobonus with restore: each running autobonus's script counts in the status as long as all its items are still worn
     if (identity.ActiveAutoBonuses.empty() == true)
         return;
+    // MW-DEV chunk R7a (R7a-DESIGN-CHECK M3): out of the form none counts.  A running autobonus is a status (R7a-PLAN D2), and the list is not cleared at
+    // the form's leave (UpdateAutoBonuses erases expired ones in the form only), so an out-of-form status would count a proc forever.  Kept as it is:
+    // a quick re-entry still has a proc that is still running (rAthena keeps it through a map change)
+    if (identity.IsInForm == false)
+        return;
     uint32 equipPositions = 0;
     for (auto const& itemGUIDByEquipPosition : identity.ItemGUIDsByEquipPosition)
         equipPositions |= itemGUIDByEquipPosition.first;
@@ -290,8 +295,11 @@ void ROWOWMod::StatusCalcPCAutoBonuses(Player* player, ROWOWIdentity const& iden
     context.AttachedPlayer = player;
     context.Identity = const_cast<ROWOWIdentity*>(&identity);
     context.BonusStatus = &status;
+    uint64 const tick = GetTick();
     for (ROWOWActiveAutoBonus const& active : identity.ActiveAutoBonuses)
     {
+        if (active.EndTime <= tick)
+            continue; // MW-DEV chunk R7a (design check M3 a): run out, not erased yet (UpdateAutoBonuses' next pass does)
         if ((equipPositions & active.Pos) != active.Pos)
             continue; // Not all required items equipped anymore
         std::shared_ptr<ROWOWScript> script = GetAutoBonusScript(active.BonusScript);

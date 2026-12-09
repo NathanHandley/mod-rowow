@@ -3513,7 +3513,10 @@ void ROWOWMod::RefreshROForm(Player* player)
     // PCJobChange, the resets, the level-ups, .ro skillpoints, .ro level, .mwclass level)
     MarkROProgression(player);
     if (identity->IsInForm == false)
+    {
+        SendROStatusToClient(player); // MW-DEV chunk R7a (R7a-PLAN A1): the out-of-form status with the change (memory only; nothing when not sendable)
         return;
+    }
     PCCheckItem(player, *identity);
     RefreshIdentitySkills(player, *identity);
     RefreshROFormValues(player, *identity);

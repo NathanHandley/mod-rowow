@@ -2382,6 +2382,10 @@ struct ROWOWIdentity : public DataMap::Base
 
     ROWOWStatus BaseStatus; // base_status: from the job, stats, gear and skills (status_calc_pc_sub)
     ROWOWStatus Status; // battle_status: the base status with the statuses' changes (status_calc_bl_main); what the RO rules read
+    // MW-DEV chunk R7a (R7a-DESIGN-CHECK S7): when SendROStatusToClient last worked the status out OUT of the form (GetTick, 0 for never or since the
+    // form's own send).  A request (.ro status, .ro sync) within a second of it sends Status as it is; a change site always works it out again.  Memory only
+    uint64 OutOfFormStatusComputedAt = 0;
+    bool IsOutOfFormStatusComputing = false; // MW-DEV chunk R7a: SendROStatusToClient's out-of-form compute is running (a script's send inside it sends nothing)
     std::vector<ROWOWSavedStatusChange> SavedStatusChanges; // The statuses kept while out of the form (sc_data), and as last saved
     bool AreStatusChangesChanged = false;
     uint32 RegenHPTimer = 0; // Time since the last natural HP and SP regen tick
@@ -3325,8 +3329,15 @@ public:
     float GetAutoAttackExtraRange(Player* player, Unit const* victim) const; // How much further than melee range the form's weapon reaches
     static uint32 GetWeaponHitSoundSpellID(uint8 weaponType); // The spell that plays RO's hit sound of a weapon type on its caster
 
-    // Tells the client's RO interface the identity's levels, exp, stats and status (the RO_Identity addon, ROWOWSTATUS prefix)
-    void SendROStatusToClient(Player* player);
+    // Tells the client's RO interface the identity's levels, exp, stats and status (the RO_Identity addon, ROWOWSTATUS prefix).  MW-DEV chunk R7a
+    // (research 15e W.2, D641; R7a-PLAN 2.2): out of the form too, worked out at the send, for the identity in use when it is the linked identity of the
+    // active seated Ragnarok class (CanSendROStatusOutOfForm); then a trailing field 11, that seat's class key (GetROStatusClassKey).  Memory only: never
+    // GetIdentity (no lazy load, no database).  isRequest: .ro status and .ro sync, which reuse an out-of-form status worked out less than 1 s before
+    void SendROStatusToClient(Player* player, bool isRequest = false);
+    bool CanSendROStatusOutOfForm(Player* player, ROWOWIdentity const& identity) const;
+    // The active seated Ragnarok class's key (the Primary's, else the Secondary's: GetActiveROClassID's seat) when its class is the identity's ClassID,
+    // else 0.  The record's key, never assumed equal to the class id (35-R1b)
+    static uint32 GetROStatusClassKey(Player const* player, ROWOWIdentity const& identity);
 
     // The world travel spell: into the RO world (to where the identity last left it, or the start point), or back to where the
     // character came from

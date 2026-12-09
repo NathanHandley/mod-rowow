@@ -1368,6 +1368,7 @@ public:
         static ChatCommandTable roCommandTable =
         {
             { "sync",     HandleROSyncCommand,   SEC_PLAYER,     Console::No },
+            { "status",   HandleROStatusCommand, SEC_PLAYER,     Console::No }, // MW-DEV chunk R7a: SEC_PLAYER (a player account must reach it)
             { "hair",     HandleROHairCommand,   SEC_PLAYER,     Console::No },
             { "approachpath", HandleROApproachPathCommand, SEC_PLAYER, Console::No },
             { "view",     HandleROViewCommand,   SEC_PLAYER,     Console::No },
@@ -1507,6 +1508,22 @@ public:
         return commandTable;
     }
 
+    static bool HandleROStatusCommand(ChatHandler* handler)
+    {
+        // MW-DEV chunk R7a (R7a-PLAN Answers, Lane UI Q5; R7a-DESIGN-CHECK M1, M2): the addon-free status request.  FrameXML sends it once per login (on the
+        // core's addon command channel: SendAddonMessage("AzerothCore", "i<4-char counter>ro status", "WHISPER", <self>), only when no ROWOWSTATUS came
+        // first.  Its only reply of its own is the ROWOWSTATUS addon message (SendROStatusToClient), and only when there is one to send; every realm gets it,
+        // so it is SILENT on every other path: true always (false would print the .ro help), no refusal helper, no line, the module checked first.  On the
+        // addon channel the core still answers "a" and "o" under the AzerothCore prefix, never in chat.  Read-only and idempotent: memory only (never
+        // GetIdentity, no database), and twice gives the same message
+        WorldSession* session = handler->GetSession();
+        Player* player = session != nullptr ? session->GetPlayer() : nullptr;
+        if (player == nullptr || ROWOW->IsEnabled == false)
+            return true;
+        ROWOW->SendROStatusToClient(player, true); // Sends nothing for no identity in memory, the empty one, an unmade one or an unseated class
+        return true;
+    }
+
     static bool HandleROSyncCommand(ChatHandler* handler)
     {
         // The RO_Identity addon asks for the form state once it's loaded (after a login or a reload of the interface)
@@ -1514,7 +1531,7 @@ public:
         if (player == nullptr)
             return false;
         ROWOW->SendROFormStateToClient(player);
-        ROWOW->SendROStatusToClient(player);
+        ROWOW->SendROStatusToClient(player, true); // MW-DEV chunk R7a: a request (out of the form, one compute a second at most)
         ROWOW->SendHairToClient(player);
         ROWOW->SendSavePlaceToClient(player, true); // The tooltips' "Your save is in" (ROWOW_ReturnTether.cpp; a command is the world thread)
         ROWOW->SendReturnTetherToClient(player, true); // ... and the return tether's place, on its aura's tooltip
@@ -4199,7 +4216,10 @@ public:
         if (identity->IsInForm == true)
             ROWOW->RefreshROForm(player);
         else
-            ROWOW->CalculateIdentityStatus(player, *identity);
+        {
+            ROWOW->CalculateIdentityStatus(player, *identity); // (What is printed below, sendable or not)
+            ROWOW->SendROStatusToClient(player); // MW-DEV chunk R7a (R7a-PLAN A4): the out-of-form status with the new stats
+        }
         ROWOWStatus const& status = identity->Status;
         handler->PSendSysMessage("{}: STR {} AGI {} VIT {} INT {} DEX {} LUK {}, HP {} SP {}, ATK {} + {}, MATK {} ~ {}, DEF {} + {}, MDEF {} + {}, HIT {}, FLEE {} + {}, "
             "CRIT {}, ASPD {} (amotion {})", player->GetName(), status.Stats[0], status.Stats[1], status.Stats[2], status.Stats[3], status.Stats[4], status.Stats[5],

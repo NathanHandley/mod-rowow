@@ -1981,15 +1981,77 @@ void ROWOWMod::UpdateRestingRestorationPart(Player* player, uint32 diff, bool is
     }
 }
 
-void ROWOWMod::SendROStatusToClient(Player* player)
+uint32 ROWOWMod::GetROStatusClassKey(Player const* player, ROWOWIdentity const& identity)
+{
+    // MW-DEV chunk R7a (R7a-DESIGN-CHECK S1, S2): the seat GetActiveROClassID names (the Primary when it is a Ragnarok class, else the Secondary), and its
+    // record key only when that seat's class is the identity's.  A Midgard pair whose order changed waits for the session update's swap: until then the
+    // identity in use is the other seat's, so 0 (out of the form nothing is sent; in the form field 11 is 0)
+    if (player == nullptr || identity.ClassID == 0)
+        return 0;
+    for (MWActiveClass const* slot : { &player->GetPrimaryClass(), &player->GetSecondaryClass() })
+        if (slot->IsSet() && slot->cls.world == MW_WORLD_MIDGARD)
+            return slot->cls.id == identity.ClassID ? slot->key : 0;
+    return 0;
+}
+
+bool ROWOWMod::CanSendROStatusOutOfForm(Player* player, ROWOWIdentity const& identity) const
+{
+    // MW-DEV chunk R7a (R7a-PLAN 2.2; R7a-DESIGN-CHECK M2, S2): memory only, never GetIdentity, GetClassLinks or IsLoginRefused (each may read the
+    // database).  The identity in use is made and read (AreRowsLoaded: IsLoaded is set before the rows are), not the empty one, its worn set is in use, and
+    // it is the linked identity of the ACTIVE seated Ragnarok class.  No IsIdentitySelectPending term: UseClassIdentity's own send (inside the swap, before
+    // UpdateClassIdentity clears the flag) is the one a swap produces
+    if (IsEnabled == false || player == nullptr || identity.IsLoaded == false || identity.AreRowsLoaded == false || identity.Exists == false ||
+        identity.IdentityID == 0 || identity.ClassID == 0 || identity.IsWorldEquipmentActivationPending == true)
+        return false;
+    if (player->GetClassSet().loaded == false || GetClassLinksInMemory(player) == nullptr)
+        return false;
+    // A refused login: nothing of the module runs for it.  Not decided yet: nothing either (35-R1b's rule)
+    ROWOWLoginRefusal const* refusal = player->CustomData.Get<ROWOWLoginRefusal>("ROWOWLoginRefusal");
+    if (refusal == nullptr || refusal->IsChecked == false || refusal->IsRefused == true)
+        return false;
+    if (GetActiveROClassID(player) != identity.ClassID || GetROStatusClassKey(player, identity) == 0)
+        return false;
+    return GetClassLinkInMemory(player, identity.ClassID) == identity.IdentityID;
+}
+
+void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
 {
     // "ROWOWSTATUS\t<job>\t<base level>,<base exp>,<next base exp>,<job level>,<job exp>,<next job exp>,<status points>,<skill points>\t
     // <STR>,..,<LUK>\t<bonus STR>,..\t<raise cost STR>,..\t<the status window's right side>", the window's values as rAthena's
     // pre-renewal clif_couplestatus (the bonus is the battle status's stat over the base stat: job bonus, gear and statuses) and
     // pc_leftside_* / pc_rightside_* show them
-    ROWOWIdentity* identity = GetIdentity(player);
-    if (identity->IsInForm == false)
+    // MW-DEV chunk R7a (R7a-DESIGN-CHECK M2): memory only, from the first line.  Before, GetIdentity here was a lazy load (the refusal's read, the identity's
+    // rows, its worn set put in use) even with the module off; now an identity not in memory is sent nothing
+    if (IsEnabled == false || player == nullptr)
         return;
+    ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    if (identity == nullptr || identity->IsLoaded == false)
+        return;
+    if (identity->IsInForm == true)
+        identity->OutOfFormStatusComputedAt = 0; // The form's status (with its statuses) is never reused out of it
+    else
+    {
+        // MW-DEV chunk R7a (research 15e W.2, D641; R7a-PLAN 2.2): out of the form, the Ragnarok character's own numbers with its worn Ragnarok gear,
+        // worked out here (no change site can leave them stale).  Read-only: CalculateIdentityStatus writes only derived memory (BaseStatus, Status),
+        // which every unit-side reader takes only in the form (the max HP/SP hooks, SetAttackTime, StatusCalcBL's SC gate), and the form's entry works
+        // out again.  Declared differences from the form (R7a-PLAN D2): no Ragnarok status (cleared at the leave), no running autobonus
+        // (StatusCalcPCAutoBonuses, design check M3), no Peco (PCIsRiding is form-only: design check S5)
+        if (identity->IsOutOfFormStatusComputing == true || CanSendROStatusOutOfForm(player, *identity) == false)
+            return;
+        uint64 const now = GetTick();
+        // Design check S7: a request (.ro status, .ro sync) within 1 s of the last out-of-form compute sends that one again (a spam is one compute a
+        // second); a change site always works it out
+        if (isRequest == false || identity->OutOfFormStatusComputedAt == 0 || now < identity->OutOfFormStatusComputedAt ||
+            now - identity->OutOfFormStatusComputedAt >= 1000)
+        {
+            identity->IsOutOfFormStatusComputing = true; // A worn item's script whose setter sends (set StatusPoint) sends nothing inside it
+            CalculateIdentityStatus(player, *identity);
+            identity->IsOutOfFormStatusComputing = false;
+            identity->OutOfFormStatusComputedAt = std::max<uint64>(1, now);
+        }
+    }
+    // MW-DEV chunk R7a (design check S1): field 11, the active seat's class key (0 in the form when it isn't this identity's class)
+    uint32 const classKey = GetROStatusClassKey(player, *identity);
     ROWOWJob const* job = GetJob(identity->JobID);
     ROWOWStatus const& status = identity->Status;
     std::string stats;
@@ -2008,13 +2070,14 @@ void ROWOWMod::SendROStatusToClient(Player* player)
     // addon gives the client (roAttackRange) for walking into range of an attack.  Then "\t<Vulture's Eye level>\t<Snake Eye level>", the cells
     // they add to the skills RO marks AlterRangeVulture and AlterRangeSnakeEye (skill_get_range2), which the addon gives the client (roVultureRange,
     // roSnakeEyeRange) for those skills' range (Nathan 2026-11-14: Vulture's Eye reached further with attacks but not Double Strafe)
-    std::string addonMessage = fmt::format("ROWOWSTATUS\t{}\t{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{},{},{},{},{},{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{}",
+    // MW-DEV chunk R7a: then "\t<classKey>" (field 11; it stays LAST: a later field is appended after it)
+    std::string addonMessage = fmt::format("ROWOWSTATUS\t{}\t{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{},{},{},{},{},{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{}\t{}",
         job != nullptr ? job->Name : "?", identity->BaseLevel, identity->BaseExp, PCNextBaseExp(*identity), identity->JobLevel, identity->JobExp, PCNextJobExp(*identity),
         identity->StatusPoints, identity->SkillPoints, stats, bonusStats, raiseCosts,
         status.BaseAttack + status.WeaponAttack + status.LeftWeaponAttack, status.WeaponRefineAttack + status.LeftWeaponRefineAttack, status.MagicAttackMin,
         status.MagicAttackMax, status.Def, status.Def2, status.MDef, status.MDef2 - (status.Stats[ROWOW_STAT_VIT] / 2), status.Hit, status.Flee, status.Flee2 / 10,
         status.Critical / 10, (2000 - status.AttackMotion) / 10, isDevilBlind == true ? 1 : 0, std::max<int32>(1, status.Range),
-        PCCheckSkill(*identity, ROWOW_SKILL_AC_VULTURE), PCCheckSkill(*identity, ROWOW_SKILL_GS_SNAKEEYE));
+        PCCheckSkill(*identity, ROWOW_SKILL_AC_VULTURE), PCCheckSkill(*identity, ROWOW_SKILL_GS_SNAKEEYE), classKey);
     WorldPacket data;
     ChatHandler::BuildChatPacket(data, CHAT_MSG_SYSTEM, LANG_ADDON, nullptr, nullptr, addonMessage);
     player->SendDirectMessage(&data);
