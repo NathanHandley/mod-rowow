@@ -826,7 +826,9 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
 {
     // pc_equipitem.  Out of the form, on the character window's Ragnarok page, the item is only put in its place: its scripts, its status and the
     // statuses it needs wait for the RO world, where the form's status is worked out with what it wears (RefreshROForm).  The item leaves the bags
-    // for its equipment slot (ROWOW_WorldEquipment.cpp); resultOut says why it didn't (EQUIP_ERR_NONE when a message said so)
+    // for its equipment slot (ROWOW_WorldEquipment.cpp); resultOut says why it didn't.  MW-DEV chunk T430 (W4 Q2): ROWOW_EQUIP_ERR_SILENT (83) when a
+    // message said so (it was EQUIP_ERR_NONE, 59, which a drag sends on to the client, where it shows "cannot be disenchanted"); EQUIP_ERR_NONE stays
+    // only for the refusal with no message (already worn)
     auto refuse = [resultOut](InventoryResult result)
     {
         if (resultOut != nullptr)
@@ -846,16 +848,16 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
             SendItemMessage(player, roItem->AmmoType == ROWOW_AMMO_TYPE_ARROW ? "You need a bow equipped to equip arrows." : "This ammunition doesn't fit the weapon equipped.");
         else
             SendItemMessage(player, result == ROWOW_EQUIP_ACK_FAIL_LEVEL ? "You can't equip this item at your current level." : "You can't put this item on.");
-        return refuse(EQUIP_ERR_NONE);
+        return refuse(InventoryResult(ROWOW_EQUIP_ERR_SILENT)); // MW-DEV chunk T430 (W4 Q2)
     }
     if ((pos & reqPos) == 0)
         return refuse(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT);
     if (GetIdentityEquipPosition(*identity, item->GetGUID().GetCounter()) != 0)
-        return refuse(EQUIP_ERR_NONE);
+        return refuse(EQUIP_ERR_NONE); // MW-DEV chunk T430 (W4 Q2): no message here, so not the silent code (T430-BUILD.md open question)
     if (identity->CanEquipTick > GetTick())
     {
         SendItemMessage(player, "You can't put this item on.");
-        return refuse(EQUIP_ERR_NONE);
+        return refuse(InventoryResult(ROWOW_EQUIP_ERR_SILENT)); // MW-DEV chunk T430 (W4 Q2)
     }
 
     // pc_isequip's statuses: a stripped place can't be dressed again until its strip ends.  (Not in PCIsEquip, which PCCheckItem asks too:
@@ -868,7 +870,7 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
             ((roItem->Locations & ROWOW_EQUIP_POSITION_HEAD_TOP) != 0 && sc->HasSCE(ROWOW_SC_STRIPHELM) == true))
         {
             SendItemMessage(player, "You can't put this item on.");
-            return refuse(EQUIP_ERR_NONE);
+            return refuse(InventoryResult(ROWOW_EQUIP_ERR_SILENT)); // MW-DEV chunk T430 (W4 Q2)
         }
     }
 
@@ -895,7 +897,7 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
             if (TopUpWornAmmo(player, item) == false)
             {
                 SendItemMessage(player, "The ammunition worn is a full stack already.");
-                return refuse(EQUIP_ERR_NONE);
+                return refuse(InventoryResult(ROWOW_EQUIP_ERR_SILENT)); // MW-DEV chunk T430 (W4 Q2)
             }
             identity->IsEquipmentChanged = true;
             SendEquipmentToClient(player, *identity, false);
@@ -1006,7 +1008,7 @@ bool ROWOWMod::PCUnequipItem(Player* player, uint32 equipPosition, int32 flag, u
         {
             SendItemMessage(player, "There's no room in your bags to take it off.");
             if (resultOut != nullptr)
-                *resultOut = EQUIP_ERR_NONE;
+                *resultOut = InventoryResult(ROWOW_EQUIP_ERR_SILENT); // MW-DEV chunk T430 (W4 Q2): the line is sent, so the client shows no other
             return false;
         }
         InventoryResult result = MoveWornItemOff(player, GetWornSlot(pos), true, bag, bagSlot);

@@ -354,6 +354,7 @@ namespace
                 return;
             ROWOW->LinkClassIdentity(player, *ROWOW->GetIdentity(player), cls.id, slot == MW_CLASS_SLOT_PRIMARY ? "taken as the Primary" : "taken as the Secondary");
             ROWOW->GetClassLinks(player)->IsIdentitySelectPending = true;
+            ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M10): CanSpendROSkillsNow reads it
         }
 
         // Nothing is taken away: the identity stays linked and stored (research 15 section 3.4)
@@ -446,6 +447,7 @@ namespace
                 return;
             ROWOWClassLinks* links = ROWOW->GetClassLinks(player);
             links->IsIdentitySelectPending = true;
+            ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
             for (MWActiveClass const* slot : { &player->GetPrimaryClass(), &player->GetSecondaryClass(), &player->GetBonusClass() })
                 if (slot->IsSet() && slot->cls.world == MW_WORLD_MIDGARD && links->LinksByClassID.count(slot->cls.id) != 0)
                     links->RequestAdoption(slot->cls.id);
@@ -881,6 +883,7 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     link.IdentityID = identityID;
     link.LinkedAt = linkedAt;
     link.Source = source;
+    MarkROProgression(player); // MW-DEV chunk 35-R1b (M8): the row's source (FillROProgressionSummary reads the link)
     links->RequestAdoption(classID); // MW-DEV chunk W3b phase B: an adoption trigger
     if (identity.IdentityID == identityID)
         identity.ClassID = classID;
@@ -1488,6 +1491,7 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
             link.IdentityID = member.IdentityID;
             link.LinkedAt = row.UpdatedAt;
             link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
+            MarkROProgression(player); // MW-DEV chunk 35-R1b fix batch (REVIEW N-1, M8): the placement's link, a row's source (its own, not only the core's SetClassProgress mark)
             if (member.IdentityID == identity->IdentityID)
                 identity->ClassID = member.ClassID;
         }
@@ -1643,6 +1647,8 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
         auto linkIter = links->LinksByClassID.find(classID);
         if (linkIter == links->LinksByClassID.end())
         {
+            if (links->IsIdentitySelectPending == true) // MW-DEV chunk 35-R1b fix batch (REVIEW N-2): a mark only when the flag changes (a retry runs every update)
+                MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
             links->IsIdentitySelectPending = false; // Not linked (its commit failed): the next login's repair links it
             return;
         }
@@ -1659,6 +1665,9 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
         return; // (R3-REVIEW S4: a retry only ever does the Midgard entry; no other identity change without a select pending)
     if (wantedID == identity->IdentityID) // (R3: a swap to 0 is one too; the early return was "wantedID == 0 ||" before)
     {
+        // MW-DEV chunk 35-R1b fix batch (REVIEW N-2): a mark only when the flag changes; a form entry retry (combat on a Ragnarok map) runs this every update
+        if (links->IsIdentitySelectPending == true)
+            MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
         links->IsIdentitySelectPending = false;
         identity->ClassID = GetIdentityClassID(player, identity->IdentityID);
         // (Swapped in elsewhere since the refusal; or R3-REVIEW S4, the retry: the core refused the form after the swap.  Not every tick: EnterROForm
@@ -1679,6 +1688,7 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     if (UseClassIdentity(player, wantedID, isMidgardEntry) == true)
     {
         links->IsIdentitySelectPending = false;
+        MarkROProgression(player); // MW-DEV chunk 35-R1b (M10; the swap marked too, M6)
         if (isMidgardEntry == true)
         {
             links->FormEntryRetryTick = GetTick(); // (R3-REVIEW S4: a refusal now is tried again after ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS)
@@ -1747,6 +1757,7 @@ void ROWOWMod::ClearFormEntryPending(Player* player, char const* why) const
     if (links == nullptr || links->IsFormEntryPending == false)
         return;
     links->IsFormEntryPending = false;
+    MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
     LOG_INFO("module.ROWOW", "{} ({}): the form's entry no longer waits for the Primary's identity ({})", player->GetName(), player->GetGUID().GetCounter(), why);
 }
 
@@ -2779,6 +2790,7 @@ bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType ide
     link.IdentityID = identityID;
     link.LinkedAt = row.UpdatedAt;
     link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
+    MarkROProgression(player); // MW-DEV chunk 35-R1b (M8)
     links->RequestAdoption(classID); // MW-DEV chunk W3b phase B: an adoption trigger
     LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement link: identity {} ({} {}, base {} exp {}) is Ragnarok class {} {}'s (record level {}; outcome 8)",
         player->GetName(), guid, accountID, identityID, facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.BaseExp, classID, GetROClassName(classID),
@@ -2860,6 +2872,7 @@ bool ROWOWMod::UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint3
         return false;
     }
     links->LinksByClassID.erase(classID);
+    MarkROProgression(player); // MW-DEV chunk 35-R1b (M8)
     links->ClosedClassIDsToMail.erase(classID);
     links->AdoptedClassIDs.erase(classID);
     links->AdoptionClassIDs.erase(classID);
@@ -3010,6 +3023,7 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     link.IdentityID = identityID;
     link.LinkedAt = now;
     link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
+    MarkROProgression(player); // MW-DEV chunk 35-R1b (M8)
     links->ClosedClassIDsToMail.erase(classID);
     links->AdoptedClassIDs.erase(classID);
     links->RequestAdoption(classID); // The new identity's set is adopted by the session update (ROWS: the class is in no slot)

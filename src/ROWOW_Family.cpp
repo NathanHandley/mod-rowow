@@ -567,6 +567,7 @@ bool ROWOWMod::PCAdoption(Player* p1, Player* p2, Player* baby)
     }
     babyIdentity->JobLevel = jobLevel;
     babyIdentity->JobExp = jobExp;
+    MarkROProgression(baby); // MW-DEV chunk 35-R1b (M9): the baby's job, job level and job exp
 
     Player* father = ROWOWGetOwnGender(p1) == GENDER_MALE ? p1 : p2;
     Player* mother = father == p1 ? p2 : p1;

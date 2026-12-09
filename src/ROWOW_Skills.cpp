@@ -1301,14 +1301,18 @@ void ROWOWMod::RefreshIdentitySkills(Player* player, ROWOWIdentity& identity)
     GrantIdentitySkillSpells(player, identity);
 }
 
-void ROWOWMod::SendSkillsToClient(Player* player, ROWOWIdentity& identity, bool isForced)
+void ROWOWMod::SendSkillsToClient(Player* player, ROWOWIdentity& identity, bool isForced, char const* prefix)
 {
     // ROWOWSKILLS: the skill window's tree, in parts the client puts back together.  "B\t<skill points>\t<job>:<job name>,...\t<skill points used>:<used
     // before the first job's skills open>:<used before the second job's>" (its tabs, and skillup_limit's points, 0 for none), then the skills of
     // the job's tree and any others learned, "S\t<skill>:<level>:<max level>:<1 when it can be learned or raised now>:<1 Plagiarism's copy, 2 equipment's off the
     // tree, 3 equipment's on it, or nothing>:<1 when skill points can raise it at all (no quest, wedding or spirit skill)>:<the skills and levels it needs first,
     // <skill>-<level>/...>[:<the level learned, for equipment's>],...", then "E".  The window plans skill points on the needed skills before a skill as RO's
-    // does; the spellbook puts an equipment skill's levels past those learned under its Card Effects tab
+    // does; the spellbook puts an equipment skill's levels past those learned under its Card Effects tab.  MW-DEV chunk 35-R1b (35R1b-PLAN 2.3): the
+    // same parts under another prefix for a read-only tree (ROWOW_SKILL_VIEW_PREFIX, a scratch identity's: its SentSkillsMessage is thrown away with it).
+    // Design check N5: ROWOWSKILLVIEW is 3 characters longer than ROWOWSKILLS, so an S part is at most 200 + 17 characters, under the client's limit
+    std::string const prefixText = prefix != nullptr ? prefix : "ROWOWSKILLS";
+    bool const isLiveTree = prefixText == "ROWOWSKILLS";
     std::vector<std::string> messages;
     std::string jobIDsText;
     for (uint16 jobID : GetSkillTreeJobIDs(identity.JobID))
@@ -1319,7 +1323,7 @@ void ROWOWMod::SendSkillsToClient(Player* player, ROWOWIdentity& identity, bool 
     int32 firstJobSkillPoints = 0;
     int32 secondJobSkillPoints = 0;
     GetSkillUpLimitPoints(identity, firstJobSkillPoints, secondJobSkillPoints);
-    messages.push_back(fmt::format("ROWOWSKILLS\tB\t{}\t{}\t{}:{}:{}", identity.SkillPoints, jobIDsText, PCCalcSkillPoint(identity), firstJobSkillPoints,
+    messages.push_back(fmt::format("{}\tB\t{}\t{}\t{}:{}:{}", prefixText, identity.SkillPoints, jobIDsText, PCCalcSkillPoint(identity), firstJobSkillPoints,
         secondJobSkillPoints));
     std::set<uint16> skillIDs;
     auto treeIter = SkillTreesByJobID.find(identity.JobID);
@@ -1359,20 +1363,24 @@ void ROWOWMod::SendSkillsToClient(Player* player, ROWOWIdentity& identity, bool 
                 treeEntry != nullptr ? 3 : 2, levelIter != identity.SkillLevelsByID.end() ? levelIter->second : 0); // Equipment's: 3 for a skill of the job's tree, which shows there unraised
         if (skillsText.empty() == false && skillsText.size() + 1 + skillText.size() > SkillMessageChunkLength)
         {
-            messages.push_back("ROWOWSKILLS\tS\t" + skillsText);
+            messages.push_back(prefixText + "\tS\t" + skillsText);
             skillsText.clear();
         }
         skillsText += (skillsText.empty() == true ? "" : ",") + skillText;
     }
     if (skillsText.empty() == false)
-        messages.push_back("ROWOWSKILLS\tS\t" + skillsText);
-    messages.push_back("ROWOWSKILLS\tE");
+        messages.push_back(prefixText + "\tS\t" + skillsText);
+    messages.push_back(prefixText + "\tE");
 
     std::string allMessages;
     for (std::string const& message : messages)
         allMessages += message + "\n";
     if (isForced == false && allMessages == identity.SentSkillsMessage)
         return;
+    // MW-DEV chunk 35-R1b (M4, design check N1): after the de-duplication (an unchanged tree means unchanged skill points).  The writers that send
+    // the tree without a refresh: the scripts' set SkillPoint, GM .ro skill, .ro skillplan's resend.  Never for a read-only tree
+    if (isLiveTree == true)
+        MarkROProgression(player);
     identity.SentSkillsMessage = allMessages;
     for (std::string const& message : messages)
         SendAddonMessage(player, message);

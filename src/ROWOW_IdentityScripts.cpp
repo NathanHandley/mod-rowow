@@ -343,7 +343,8 @@ namespace
             ROWOW->IsStorageBagMoveRefused(player, move.SourceBag, move.SourceSlot, move.DestinationBag, move.DestinationSlot) == false)
             return false;
         ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags stay in the Ragnarok tab's bag slots.");
-        player->SendEquipError(EQUIP_ERR_NONE, player->GetItemByPos(move.SourceBag, move.SourceSlot), nullptr);
+        // MW-DEV chunk T430 (W4 Q2): the silent code, as EQUIP_ERR_NONE (59) shows "cannot be disenchanted" on this client; the notification is the line
+        player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), player->GetItemByPos(move.SourceBag, move.SourceSlot), nullptr);
         return true;
     }
 
@@ -386,14 +387,19 @@ namespace
             ROWOWItem const* roItem = ROWOW->GetROItem(item);
             if (roItem != nullptr && roItem->Locations != 0)
             {
-                player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+                // MW-DEV chunk T430 follow-up (Integrator, T456 Q1): out of the form one line (T461; O-275 answered by Nathan, T480); in the form RO_Identity wears it
+                // with .ro wear right after, so no line there.  The silent code either way (59 shows "cannot be disenchanted" on this client)
+                if (ROWOW->IsInROForm(player) == false)
+                    ChatHandler(player->GetSession()).SendNotification("Wear it as your Ragnarok Online identity.");
+                player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr);
                 return true;
             }
         }
         if (ROWOW->IsStartBagMoveRefused(player, move.SourceBag, move.SourceSlot, move.DestinationBag, move.DestinationSlot) == false)
             return false;
         ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags can't be taken off.");
-        player->SendEquipError(EQUIP_ERR_NONE, player->GetItemByPos(move.SourceBag, move.SourceSlot), nullptr);
+        // MW-DEV chunk T430 (W4 Q2): the silent code, as EQUIP_ERR_NONE (59) shows "cannot be disenchanted" on this client; the notification is the line
+        player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), player->GetItemByPos(move.SourceBag, move.SourceSlot), nullptr);
         return true;
     }
 }
@@ -618,6 +624,7 @@ public:
         ROWOW->RunIdentityPlacement(player);
         ROWOWClassLinks* links = ROWOW->GetClassLinks(player);
         links->IsIdentitySelectPending = true;
+        ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
         for (auto const& linkPair : links->LinksByClassID)
             links->RequestAdoption(linkPair.first);
         links->IsRefillPending = true;
@@ -981,7 +988,8 @@ public:
                 if (item == nullptr || ROWOW->GetIdentityEquipPosition(*ROWOW->GetIdentity(player), item->GetGUID().GetCounter()) == 0)
                     return true;
                 ChatHandler(session).SendSysMessage("Take it off before destroying it.");
-                player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+                // MW-DEV chunk T430 (W4 Q2): the silent code, as EQUIP_ERR_NONE (59) shows "cannot be disenchanted" on this client
+                player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr);
                 return false;
             }
             case CMSG_SELL_ITEM:
@@ -1512,6 +1520,7 @@ public:
         ROWOW->SendReturnTetherToClient(player, true); // ... and the return tether's place, on its aura's tooltip
         ROWOW->SendFamilyToClient(player); // The Ragnarok page's family (ROWOW_Family.cpp)
         ROWOW->SendJobNamesToClient(player); // The jobs' names, for the unit tooltip (ROWOW_WorldIdentity.cpp)
+        ROWOW->SendROSkillViewCapability(player); // MW-DEV chunk 35-R1b: "ROWOWSKILLVIEW<tab>C<tab>1", .ro skills <classKey> is answered (module on only)
         if (ROWOWIdentity* spCostIdentity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"))
             spCostIdentity->IsSkillSPCostsSent = false; // The skills' SP costs again, at the next update (UpdateSkillSPCosts)
         if (ROWOW->IsInROForm(player) == true)
@@ -3375,10 +3384,25 @@ public:
         return true;
     }
 
-    static bool HandleROSkillsCommand(ChatHandler* handler)
+    static bool HandleROSkillsCommand(ChatHandler* handler, Optional<uint32> classKey)
     {
         // The Skill window asks for the tree when it opens
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
+        // MW-DEV chunk 35-R1b (35R1b-PLAN 2.3): with a class key, the read-only tree of that seated Ragnarok class under ROWOWSKILLVIEW, in or out of the
+        // form (the Progression screen's Ragnarok host asks it, after .ro sync's capability line); the player's own session only.  Its reply is the H line
+        // (and the tree), never a chat error, except the module's off line (and H 5).  Bare: unchanged (the live tree, the form only)
+        if (classKey.has_value() == true)
+        {
+            if (player == nullptr)
+                return false;
+            if (IsModuleOffRefused(handler) == true)
+            {
+                ROWOW->RequestROSkillView(player, *classKey); // Answers H 5 (nothing read)
+                return false;
+            }
+            ROWOW->RequestROSkillView(player, *classKey);
+            return true;
+        }
         if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->SendSkillsToClient(player, *ROWOW->GetIdentity(player), true);
@@ -3978,6 +4002,7 @@ public:
         if (wasInForm == true)
             ROWOW->EnterROForm(player);
         ROWOW->SendSpriteJobsToClient(player); // With no identity left in any slot, the options page's job sprite is off
+        ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M6): the reset identity's row (not made: count 0) and its summary gone
         LOG_INFO("module.ROWOW", "{} ({}): Ragnarok identity {} reset (progress only, O-162): its bags, items, worn set, cart ({} slots used) and family are kept",
             player->GetName(), player->GetGUID().GetCounter(), identityID, cartNum);
         handler->PSendSysMessage("Reset {}'s Ragnarok Online identity (its progress; its bags and items stay).", player->GetName());
