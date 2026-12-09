@@ -539,7 +539,8 @@ namespace
         // the lines that name one)
         std::string const recordText = recordSummaries != nullptr ? Acore::StringFormat("the old save picked {} (identity {}), a record", uint32(recordSummaries->RecordedPick),
             recordSummaries->GetRecordedPickIdentityID()) : std::string("the old saves are not read yet");
-        uint32 const zeny = identity->IsInForm == true ? player->GetMoney() : identity->Zeny;
+        // MW-DEV chunk W4 (W4-PROOF F-1): out of the form the zeny every other read shows (GetOutOfFormZeny: StartZeny before anything is shared)
+        uint32 const zeny = identity->IsInForm == true ? player->GetMoney() : ROWOW->GetOutOfFormZeny(player, *identity);
         if (identity->IdentityID == 0)
             lines.push_back(Acore::StringFormat("Ragnarok identity in use: none (the empty identity); zeny {}; {}", zeny, recordText));
         else
