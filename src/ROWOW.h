@@ -135,6 +135,9 @@ struct ROWOWItemVisual
 // Packet_SMSG_SEND_MAIL_RESULT: 20 clears the pending command and, for an item take, the auto-loot, and signals MAIL_FAILED; not a MailResponseResult).
 // The module's mail refusals send it with their own line, so no "Internal mail database error." follows.  The packet's item guid and count are unread for it
 #define ROWOW_MAIL_RESULT_SILENT                    20
+// MW-DEV chunk W4 (TODO T253, Lane Core LC-5): an inventory result the client shows no text for (MergedWorldClient Bag_C.cpp maps 83 to ERR_MAX_VALUE; the
+// core's InventoryResult marks 83 "no output", Item.h).  The module's own line says why; the client still lets go of the item
+#define ROWOW_EQUIP_ERR_SILENT                      83
 // RO's teleport looks (PlayTeleportLooks) and Safe Step (FindSafeStepSpot)
 #define ROWOW_TELEPORT_LOOK_DELAY_IN_MS             300     // After the trigger (or the arrival) is there, so the clients around know it before its effect
 #define ROWOW_TELEPORT_LOOK_TRIGGER_DURATION_IN_MS  3000    // The vanish effect's unseen trigger lasts past the effect's 1.5 seconds
@@ -2571,6 +2574,12 @@ struct ROWOWBagRefusalNotice : public DataMap::Base
     uint32 SentAtMS = 0;
     bool IsSent = false;
 };
+// MW-DEV chunk W4 (T253): the Ragnarok tab's "This item cannot be stored.", once a second at most, as ROWOWBagRefusalNotice (its own key)
+struct ROWOWStorageRefusalNotice : public DataMap::Base
+{
+    uint32 SentAtMS = 0;
+    bool IsSent = false;
+};
 
 // MW-DEV chunk R2 (research 15e 5.1, 6.1; R2-PLAN C2): what each made identity of the character is, for the readers that used the save slots' lines (the
 // Midgard achievements, Riding, the look's job history and fallback, the shared hair, the options and the lock letter, the page's slot list, and
@@ -4465,6 +4474,7 @@ public:
     InventoryResult StorageCanAddItem(Player* player, Item const* item, uint8 world); // storage_additem's checks, on a bank tab
     bool IsAdventurersBagRefusedInBank(Item const* item, uint8 world) const; // MW-DEV W3b (D586): an Adventurer's Bag, at world 0 (Character, Account tab)
     void SendAdventurersBagRefusal(Player* player) const; // MW-DEV W3b (D586, fix batch N1/N2): the refusal's text, once a second at most
+    void SendStorageRefusal(Player* player) const; // MW-DEV W4 (T253): the Ragnarok tab's "This item cannot be stored.", once a second at most
     uint32 StorageGetZeny(Player* player);              // In the form or out of it (MW-DEV chunk W4: GetZeny)
     std::string StorageCurrencyText(Player* player);    // The Ragnarok tab's corner
     int32 StorageGuildStorageOpen(Player* player); // storage_guild_storageopen: ROWOW_GSTORAGE_*; the guild bank window opens at the next world update

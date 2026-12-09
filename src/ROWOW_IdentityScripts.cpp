@@ -1043,7 +1043,8 @@ public:
             case CMSG_OPEN_ITEM:
             {
                 // A WoW item that opens can hold gold, and its loot window would pay that into the zeny purse.  No RO item opens this way, they run
-                // scripts.  The client holds the item locked until it hears about it
+                // scripts.  The client holds the item locked until it hears about it.  MW-DEV chunk W4 (T253, I-6): the silent code, as EQUIP_ERR_NONE (59)
+                // shows "cannot be disenchanted" on this client; SendNotInROFormMessage is the line
                 WorldPacket packetCopy(packet);
                 uint8 bag = 0;
                 uint8 slot = 0;
@@ -1051,7 +1052,7 @@ public:
                 SendNotInROFormMessage(player);
                 if (Item* item = player->GetItemByPos(bag, slot))
                 {
-                    player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+                    player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr);
                     player->SendLootRelease(item->GetGUID());
                 }
                 return false;
