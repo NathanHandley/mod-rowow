@@ -1546,10 +1546,12 @@ void ROWOWMod::ReportClassProgress(Player* player, ROWOWIdentity const& identity
     // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S2; Lane Core's conditions for the seated Secondary in the form): (1) never SetClassProgress
     // while a class switch is pending (the core refuses it with an ERROR): tested first, and the report waits for UpdateClassIdentity's pending
     // block, which reports the body and its attached lent part (the lent part's record, the Secondary's, no longer lags); (2) mod-rowow has no
-    // OnClassLevelChanged override, so nothing re-enters here; (3) the callers are the player's own update (the map thread: PCGainExp, GainLentExp,
-    // the commands) or the session update with the maps idle; (4) the level sent is the identity's own BaseLevel, never GetClassEffectiveLevel
-    // (clamped to the Primary's play level); (5) nothing here calls GiveLevel.  The pending path reads the links in memory only (no DB read on the
-    // map thread: E6's kill credit reaches here through GainLentExp)
+    // OnClassLevelChanged override, so nothing re-enters here; (3) the direct callers are the player's own update (the map thread: PCGainExp,
+    // GainLentExp, the commands); the deferred report runs from the session update (the world thread with the maps idle), as the body's always has.
+    // That one is NOT the map thread: an open question to Lane Core (fix batch); (4) the level sent is the identity's own BaseLevel, never
+    // GetClassEffectiveLevel (clamped to the Primary's play level); (5) nothing here calls GiveLevel.  Every other refusal of SetClassProgress is
+    // ruled out before the call (the class set loaded, Midgard owns its progress, level >= 1, key = class id).  The pending path reads the links in
+    // memory only (no DB read on the map thread: E6's kill credit reaches here through GainLentExp)
     if (IsEnabled == false || identity.ClassID == 0 || identity.Exists == false || identity.IsLoaded == false || player->GetClassSet().loaded == false)
         return;
     if (player->IsClassSwitchPending() == true)
