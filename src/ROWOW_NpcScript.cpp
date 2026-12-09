@@ -1617,7 +1617,8 @@ void ROWOWMod::SaveIdentityScriptVariables(Player* player, ROWOWIdentity& identi
         variables.ChangedElements.clear();
     };
     saveVariables(identity.Variables, "mod_rowow_identity_variable", "guid", identity.IdentityID);
-    if (player->GetSession() != nullptr)
+    // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW Q1): not for a deleted account (its rows are gone; a save during the kick writes none back)
+    if (player->GetSession() != nullptr && identity.IsAccountDeleted == false)
         saveVariables(identity.AccountVariables, "mod_rowow_account_variable", "account", player->GetSession()->GetAccountId());
 }
 

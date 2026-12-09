@@ -748,10 +748,11 @@ namespace
             }
         }
         // MW-DEV chunk W3b phase B fix batch (Integrator): a clean run's lines never hold the word "failed"; a separate error line says it only when a
-        // commit really failed
-        LOG_INFO("module.ROWOW", "Carried-set cut done: {} identities with no marker found, {} cut (outcome 1: {}, 2: {}, 3: {}; {} rows left out), {} skipped, {} errors "
-            "({} ms)", identities.size(), cutCount, outcomeCounts[1], outcomeCounts[2], outcomeCounts[3], leftOutCount, skipCount, failCount, getMSTimeDiff(startMSTime,
-            getMSTime()));
+        // commit really failed.  MW-DEV chunk RO-H1b (R3-PROOF F-2, W3b F-4): nor "skipped" or "errors" (errgate's problem words); both counts stay in
+        // the line, and each skipped identity and a failed commit still have their own ERROR line
+        LOG_INFO("module.ROWOW", "Carried-set cut done: {} identities with no marker found, {} cut (outcome 1: {}, 2: {}, 3: {}; {} rows left out); problem "
+            "identities: {} set aside unwritten, {} not committed ({} ms)", identities.size(), cutCount, outcomeCounts[1], outcomeCounts[2], outcomeCounts[3],
+            leftOutCount, skipCount, failCount, getMSTimeDiff(startMSTime, getMSTime()));
         if (failCount != 0)
             LOG_ERROR("module.ROWOW", "Carried-set cut: {} identities failed to commit: nothing of theirs changed, and the next start tries them again", failCount);
     }
@@ -1471,8 +1472,9 @@ public:
         for (size_t index = 0; index < guids.size(); index++)
             if (guids[index] == refusedGuid)
                 refusedName = names[index];
-        handler.SendSysMessage(Acore::StringFormat("Refused: {}'s Ragnarok Online bags are not adopted yet (a player dump would leave them out). Log the character in "
-            "once so its class adopts them, then dump it.", refusedName));
+        // MW-DEV chunk RO-H1b (W3b-PHASEB-PROOF-W2b F-8): true also for an identity linked to no class (it adopts only after a link) or not made yet
+        handler.SendSysMessage(Acore::StringFormat("Refused: {}'s Ragnarok Online bags are not adopted yet (a player dump would leave them out). They are adopted "
+            "while the character is logged in, once its identity is made and linked to a Ragnarok class; then dump it.", refusedName));
         LOG_INFO("module.ROWOW", "A player dump of character {} ({}) was refused: its Ragnarok Online bags are not adopted yet ({}: {})", refusedName, refusedGuid,
             handler.IsConsole() == true ? "the console or SOAP" : "in game", std::string(cmdStr));
         return false;

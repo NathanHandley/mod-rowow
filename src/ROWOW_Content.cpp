@@ -513,7 +513,8 @@ bool ROWOWMod::HandleContentCommand(ChatHandler* handler, std::string const& mod
 class ROWOW_ContentAccountScript : public AccountScript
 {
 public:
-    ROWOW_ContentAccountScript() : AccountScript("ROWOW_ContentAccountScript", { ACCOUNTHOOK_CAN_ACCOUNT_LOGIN_WITH_CLIENT_DATA_VERSION }) {}
+    ROWOW_ContentAccountScript() : AccountScript("ROWOW_ContentAccountScript", { ACCOUNTHOOK_CAN_ACCOUNT_LOGIN_WITH_CLIENT_DATA_VERSION,
+        ACCOUNTHOOK_ON_BEFORE_ACCOUNT_DELETE }) {}
 
     bool CanAccountLoginWithClientDataVersion(uint32 accountId, AccountTypes /*security*/, uint32 clientDataVersion, uint32& /*expectedClientDataVersion*/) override
     {
@@ -521,6 +522,34 @@ public:
         if (ROWOW->IsEnabled == true)
             ROWOW->RecordClientContent(accountId, clientDataVersion);
         return true;
+    }
+
+    // MW-DEV chunk RO-H1b (TODO T383; mod-everquest's 7a1): an account delete removes the account's own NPC script variables (#name and ##name,
+    // mod_rowow_account_variable).  The core calls this before it kicks and deletes the account's characters; the kick logs out without SaveToDB
+    // (LogoutPlayer(false)).  Every in-world character of the account is covered: its copy in memory is emptied and its identity marked
+    // IsAccountDeleted, so a save still reached before it goes (SaveGoldToDB, from a logout hook's item or zeny change, even after a logout script
+    // set a new # variable) writes none of the account's rows back.  Its Ragnarok bank is the core's account_bank, which DeleteAccount deletes itself.
+    // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW S2, Q1, Q2): the world thread (.account delete: a chat command, PROCESS_THREADUNSAFE, or the console's
+    // World::ProcessCliCommands), maps idle, the same place the core's own kick touches these players.  Both sessions: a character whose socket
+    // closed in combat (or whose account logged in again) is held by the offline session, still in the world, and FindSession misses it
+    void OnBeforeAccountDelete(uint32 accountId) override
+    {
+        if (ROWOW->IsEnabled == false)
+            return;
+
+        CharacterDatabase.Execute("DELETE FROM `mod_rowow_account_variable` WHERE `account` = {}", accountId);
+        for (WorldSession* session : { sWorldSessionMgr->FindSession(accountId), sWorldSessionMgr->FindOfflineSession(accountId) })
+        {
+            Player* player = session != nullptr ? session->GetPlayer() : nullptr;
+            ROWOWIdentity* identity = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+            if (identity == nullptr)
+                continue;
+            identity->AccountVariables.Clear();
+            identity->IsAccountDeleted = true;
+        }
+        // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW Q2): the client report and .ro content override go too (an account ID can come back)
+        std::lock_guard<std::mutex> lock(AccountContentMutex);
+        AccountContentByAccountID.erase(accountId);
     }
 };
 

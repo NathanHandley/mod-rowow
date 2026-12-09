@@ -2281,6 +2281,9 @@ struct ROWOWIdentity : public DataMap::Base
     ROWOWScriptVariables Variables; // Its character variables (rAthena's char_reg_num and char_reg_str, mod_rowow_identity_variable), like
                                     // jobchange_level and the NPC scripts' quest variables; saved when ChangedElements has any
     ROWOWScriptVariables AccountVariables; // Its account's (#name and ##name, mod_rowow_account_variable), loaded and saved with it
+    // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW Q1): its account is being deleted (OnBeforeAccountDelete, the world thread, before the kick):
+    // AccountVariables are never written again (SaveIdentityScriptVariables), even one a logout script sets during the kick.  Dies with the player
+    bool IsAccountDeleted = false;
     ROWOWScriptVariables PlayerVariables; // @name: the NPC scripts' variables until logout
     std::unique_ptr<ROWOWScriptContext> NpcRun; // The NPC script run talking with it (one at a time), waiting for its answer
     std::deque<ROWOWNpcEvent> QueuedNpcEvents; // eventqueue: events for it that came during its run, run after it (npc_event_dequeue)
