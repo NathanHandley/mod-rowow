@@ -3716,7 +3716,11 @@ public:
     // pc_calc_skilltree.  MW-DEV chunk 31-B23 (B23-PLAN 3, Q3): treeBaseLevel, when not 0, is the base level the tree's needs are tested at (a lent
     // part's tree is tested at the body's base level; its own BaseLevel keeps its row's value)
     void PCCalcSkillTree(ROWOWIdentity& identity, uint32 treeBaseLevel = 0) const;
-    bool PCSkillUp(Player* player, uint16 skillID); // pc_skillup
+    bool PCSkillUp(Player* player, uint16 skillID); // pc_skillup (the body's, then RefreshROForm)
+    // MW-DEV chunk 31-B23 (B23-PLAN 8.2, 8.3; OUTOFFORM H2; design check N4): pc_skillup on a target, the body or its lent part (never another
+    // identity), in or out of the form.  Its tree is worked out before the tests and after the level (a lent part's at the body's base level); no
+    // refresh or send: the command refreshes and sends once at its end
+    bool PCSkillUp(Player* player, ROWOWIdentity& target, uint16 skillID);
     // pc_skill (ADDSKILL_PERMANENT): a quest NPC or a GM sets a skill's level.  isAnnounced (a script's grant: a quest NPC, a wedding): a level it
     // didn't have is told in chat, "You have learned First Aid." (Nathan 2026-11-12)
     void PCSkill(Player* player, uint16 skillID, uint16 level, bool isAnnounced = false);
@@ -3744,6 +3748,12 @@ public:
     // sends a read-only tree (a scratch identity's) under its own prefix, which FrameXML's spell book and the addon's live tree never read; only the live
     // prefix marks the Progression summary (design check N1)
     void SendSkillsToClient(Player* player, ROWOWIdentity& identity, bool isForced, char const* prefix = "ROWOWSKILLS");
+    // MW-DEV chunk 31-B23 (B23-PLAN 8.1; design check MUST-1, S6, N6): the lent tree (ROWOWLENTSKILLS, ROWOWSKILLS' grammar, without the lent object's
+    // Safe Step and Plagiarism copy) or, with no live lent tree, an empty one ("B<tab>0<tab><tab>0:0:0", then "E") so every listener clears through
+    // one prefix; then "ROWOWTREES<tab><body classKey><tab><lent classKey or 0>".  The body key is GetROStatusClassKey's (0 while the body is not the
+    // active seat's); the lent key the seated Secondary's, only for a part made, attached and not pending (GetLiveLentClassKey)
+    void SendLentTreesToClient(Player* player, ROWOWIdentity& body, bool isForced);
+    uint32 GetLiveLentClassKey(Player* player, ROWOWIdentity const& body) const;
 
     // MW-DEV chunk 35-R1b (ROWOW_Progression.cpp; 35R1b-PLAN 2.1, 2.2; LAYOUT-0x57C-v1): the Progression summary's Ragnarok rows.  Kind 5
     // (MW_PROGRESSION_KIND_RAGNAROK_SKILLS) on every seated Midgard class's row: count the skill points of the class's identity, flags 1|8 when they can
@@ -3754,6 +3764,9 @@ public:
     // at the player's next second (Player::MarkProgressionSummaryDirty), after a change of anything kind 5 or the job fields show; never from the hook
     void FillROProgressionSummary(Player* player, MWProgressionSummary& summary) const;
     bool CanSpendROSkillsNow(Player* player, ROWOWIdentity const& identity) const;
+    // MW-DEV chunk 31-B23 (B23-PLAN section 0 item 2): the lent tree spendable now: the body's test, and its part made, attached, the seated Secondary's
+    // class, the core still lending it, no lent select waiting.  Memory only
+    bool CanSpendLentSkillsNow(Player* player, ROWOWIdentity const& body) const;
     void MarkROProgression(Player* player) const;
     // MW-DEV chunk 35-R1b (ROWOW_Progression.cpp; 35R1b-PLAN 2.3, design check MUST-1): .ro skills <classKey>, the read-only tree of a seated Ragnarok
     // class (ROWOWSKILLVIEW: H, then B/S/E as ROWOWSKILLS's), from memory for the identity in use, else by an async read of its three tables, which waits

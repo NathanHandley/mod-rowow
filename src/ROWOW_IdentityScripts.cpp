@@ -1433,6 +1433,7 @@ public:
             { "cardremove", HandleROCardRemoveCommand, SEC_PLAYER, Console::No },
             { "skillup",  HandleROSkillUpCommand, SEC_PLAYER,    Console::No },
             { "skillplan", HandleROSkillPlanCommand, SEC_PLAYER, Console::No },
+            { "lentplan", HandleROLentPlanCommand, SEC_PLAYER, Console::No }, // MW-DEV chunk 31-B23
             { "skills",   HandleROSkillsCommand, SEC_PLAYER,     Console::No },
             { "cart",     HandleROCartCommand,   SEC_PLAYER,     Console::No },
             { "cartadd",  HandleROCartAddCommand, SEC_PLAYER,    Console::No },
@@ -1555,7 +1556,10 @@ public:
         ROWOW->SendJobNamesToClient(player); // The jobs' names, for the unit tooltip (ROWOW_WorldIdentity.cpp)
         ROWOW->SendROSkillViewCapability(player); // MW-DEV chunk 35-R1b: "ROWOWSKILLVIEW<tab>C<tab>1", .ro skills <classKey> is answered (module on only)
         if (ROWOWIdentity* spCostIdentity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"))
+        {
             spCostIdentity->IsSkillSPCostsSent = false; // The skills' SP costs again, at the next update (UpdateSkillSPCosts)
+            ROWOW->SendLentTreesToClient(player, *spCostIdentity, true); // MW-DEV chunk 31-B23 (B23-PLAN 8.1): the lent tree (or an empty one) and ROWOWTREES
+        }
         if (ROWOW->IsInROForm(player) == true)
         {
             ROWOW->SendEquipmentToClient(player, *ROWOW->GetIdentity(player), true);
@@ -1700,39 +1704,107 @@ public:
         return true;
     }
 
-    static bool HandleROSkillUpCommand(ChatHandler* handler, std::string skillName)
+    // MW-DEV chunk 31-B23 (B23-PLAN 8.2; OUTOFFORM H1, H4; design check S6): the body's tree is spent anywhere it can be spent now (CanSpendROSkillsNow:
+    // made, the active Ragnarok class's, nothing waiting; no form term, O-140).  Else one line (QI5's), and the trees again only when the body is the
+    // active seat's (GetROStatusClassKey: a body a swap still waits to replace would be filed under the wrong key).  Null when refused
+    static ROWOWIdentity* GetSpendableBodyOrRefuse(ChatHandler* handler, Player* player)
     {
-        // The Skill window's + buttons: one more level of a skill (by skill_db Name or ID), for a skill point (rAthena's clif_parse_SkillUp)
-        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
-            return false;
-        uint16 skillID = ROWOW->GetSkillIDByName(skillName);
-        if (skillID == 0)
-            skillID = uint16(strtoul(skillName.c_str(), nullptr, 10));
-        if (ROWOW->PCSkillUp(player, skillID) == false)
-            ROWOW->SendSkillsToClient(player, *ROWOW->GetIdentity(player), true); // Refused: the window shows the tree again
-        return true;
+        if (IsModuleOffRefused(handler) == true || player == nullptr)
+            return nullptr;
+        ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+        bool const isLoaded = body != nullptr && body->IsLoaded == true && body->AreRowsLoaded == true;
+        if (isLoaded == true && ROWOW->CanSpendROSkillsNow(player, *body) == true)
+            return body;
+        handler->SendErrorMessage("Your Ragnarok skills can't be changed right now.");
+        SendTreesAgain(player, body);
+        return nullptr;
     }
 
-    static bool HandleROSkillPlanCommand(ChatHandler* handler, std::string planText)
+    // MW-DEV chunk 31-B23: both trees and ROWOWTREES again (a refusal's, a plan's end), only for a made body that is the active seat's (design check S6)
+    static void SendTreesAgain(Player* player, ROWOWIdentity* body)
     {
-        // The Skill window's Apply: the skill points it planned, "<skill ID>:<levels>,..." with the needed skills first, each level raised as
-        // .ro skillup raises it (one command, as one chat line per level would trip the chat flood limit).  It stops at the first refused level
-        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
-            return false;
+        if (player == nullptr || body == nullptr || body->IsLoaded == false || body->AreRowsLoaded == false || body->Exists == false || body->IdentityID == 0 ||
+            ROWOWMod::GetROStatusClassKey(player, *body) == 0)
+            return;
+        ROWOW->SendSkillsToClient(player, *body, true);
+        ROWOW->SendLentTreesToClient(player, *body, true);
+    }
+
+    // A plan, "<skill ID>:<levels>,..." with the needed skills first, raised level by level on the target (the body or its lent part) until the first
+    // refused level.  MW-DEV chunk 31-B23 (design check N4): the tree per level (PCSkillUp), the refresh and the sends once at the end.  True when no
+    // level was refused
+    static bool RaiseSkillPlan(Player* player, ROWOWIdentity& target, std::string const& planText)
+    {
         bool isRefused = false;
+        bool isRaised = false;
         for (std::string_view entryText : Acore::Tokenize(planText, ',', false))
         {
             std::vector<std::string_view> fields = Acore::Tokenize(entryText, ':', false);
             uint16 skillID = fields.size() == 2 ? uint16(strtoul(std::string(fields[0]).c_str(), nullptr, 10)) : 0;
             uint32 levelCount = fields.size() == 2 ? uint32(strtoul(std::string(fields[1]).c_str(), nullptr, 10)) : 0;
             for (uint32 levelIndex = 0; levelIndex < levelCount && isRefused == false; levelIndex++)
-                isRefused = ROWOW->PCSkillUp(player, skillID) == false;
+            {
+                isRefused = ROWOW->PCSkillUp(player, target, skillID) == false;
+                isRaised = isRaised == true || isRefused == false;
+            }
             if (skillID == 0 || isRefused == true)
                 break;
         }
-        ROWOW->SendSkillsToClient(player, *ROWOW->GetIdentity(player), true);
+        if (isRaised == true)
+            ROWOW->RefreshROForm(player); // In the form the spells and the window; out of it the status (R7a)
+        return isRefused == false;
+    }
+
+    static bool HandleROSkillUpCommand(ChatHandler* handler, std::string skillName)
+    {
+        // The Skill window's + buttons: one more level of a skill (by skill_db Name or ID), for a skill point (rAthena's clif_parse_SkillUp).  MW-DEV chunk
+        // 31-B23 (B23-PLAN 8.2, OUTOFFORM H5): in or out of the form; the tree is sent after a success too
+        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
+        ROWOWIdentity* body = GetSpendableBodyOrRefuse(handler, player);
+        if (body == nullptr)
+            return false;
+        uint16 skillID = ROWOW->GetSkillIDByName(skillName);
+        if (skillID == 0)
+            skillID = uint16(strtoul(skillName.c_str(), nullptr, 10));
+        if (ROWOW->PCSkillUp(player, *body, skillID) == true)
+            ROWOW->RefreshROForm(player);
+        ROWOW->SendSkillsToClient(player, *body, true); // Refused: the window shows the tree again; raised: the new tree (in and out of the form)
+        return true;
+    }
+
+    static bool HandleROSkillPlanCommand(ChatHandler* handler, std::string planText)
+    {
+        // The Skill window's Apply: the skill points it planned, "<skill ID>:<levels>,..." with the needed skills first, each level raised as
+        // .ro skillup raises it (one command, as one chat line per level would trip the chat flood limit).  It stops at the first refused level.
+        // MW-DEV chunk 31-B23 (B23-PLAN 8.2): the body's, in or out of the form
+        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
+        ROWOWIdentity* body = GetSpendableBodyOrRefuse(handler, player);
+        if (body == nullptr)
+            return false;
+        RaiseSkillPlan(player, *body, planText);
+        ROWOW->SendSkillsToClient(player, *body, true);
+        return true;
+    }
+
+    static bool HandleROLentPlanCommand(ChatHandler* handler, uint32 classKey, std::string planText)
+    {
+        // MW-DEV chunk 31-B23 (B23-PLAN 8.3): the lent tree's Apply (the Progression screen's Secondary row), "<skill ID>:<levels>,..." as .ro skillplan,
+        // on the seated Secondary named by its record key only (the client never names an identity: a stale window fails the key test).  Accepted only
+        // while the lent tree can be spent now (CanSpendLentSkillsNow); else, or at the first refused level, one line, and both trees again
+        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
+        if (IsModuleOffRefused(handler) == true || player == nullptr)
+            return false;
+        ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+        bool const isLoaded = body != nullptr && body->IsLoaded == true && body->AreRowsLoaded == true;
+        if (isLoaded == false || ROWOW->CanSpendLentSkillsNow(player, *body) == false || ROWOW->GetLiveLentClassKey(player, *body) != classKey)
+        {
+            handler->SendErrorMessage("Your Ragnarok skills can't be changed right now.");
+            SendTreesAgain(player, body);
+            return false;
+        }
+        if (RaiseSkillPlan(player, *body->Lent, planText) == false)
+            handler->SendSysMessage("Your Ragnarok skills can't be changed right now.");
+        SendTreesAgain(player, body);
         return true;
     }
 
@@ -3436,9 +3508,13 @@ public:
             ROWOW->RequestROSkillView(player, *classKey);
             return true;
         }
-        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
+        // MW-DEV chunk 31-B23 (B23-PLAN 8.2; closes 35-R1b's declared deviation): bare, the body's tree, the lent tree and ROWOWTREES, in or out of the
+        // form while the body can be spent now; else the line (and the trees only for the active seat's made body: design check S6, OUTOFFORM H4)
+        ROWOWIdentity* body = GetSpendableBodyOrRefuse(handler, player);
+        if (body == nullptr)
             return false;
-        ROWOW->SendSkillsToClient(player, *ROWOW->GetIdentity(player), true);
+        ROWOW->SendSkillsToClient(player, *body, true);
+        ROWOW->SendLentTreesToClient(player, *body, true);
         return true;
     }
 
@@ -4056,6 +4132,7 @@ public:
             ROWOW->EnterROForm(player);
         if (ROWOWClassLinks* links = ROWOW->GetClassLinksInMemory(player)) // MW-DEV chunk 31-B23 (B23-PLAN 5.6): the lent part back at the session update
             links->IsLentSelectPending = true;
+        ROWOW->SendLentTreesToClient(player, *identity, true); // (The part went with the old body: an empty lent tree, ROWOWTREES lent 0)
         ROWOW->SendSpriteJobsToClient(player); // With no identity left in any slot, the options page's job sprite is off
         ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M6): the reset identity's row (not made: count 0) and its summary gone
         LOG_INFO("module.ROWOW", "{} ({}): Ragnarok identity {} reset (progress only, O-162): its bags, items, worn set, cart ({} slots used) and family are kept",

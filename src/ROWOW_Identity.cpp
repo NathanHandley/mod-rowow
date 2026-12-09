@@ -2754,6 +2754,7 @@ void ROWOWMod::CompleteROFormChange(Player* player)
     if (identity->IsInForm == true)
     {
         SendSkillsToClient(player, *identity, true);
+        SendLentTreesToClient(player, *identity, true); // MW-DEV chunk 31-B23 (B23-PLAN 8.1; design check MUST-1): after the grant, at form entry
         SendCartToClient(player, *identity, true);
         // clif_parse_LoadEndAck: arriving on a map makes the player invincible for a moment (pc_setinvincibletimer), and its pet arrives with it
         PCSetInvincibleTimer(player);
@@ -3755,6 +3756,7 @@ void ROWOWMod::UpdateLentIdentity(Player* player, ROWOWIdentity& body, char cons
     if (loadPoint != ROWOW_LENT_LOAD_SESSION)
         return;
     RefreshROForm(player);
+    SendLentTreesToClient(player, body, true); // B23-PLAN 8.1 (design check MUST-1): the lent tree, or the empty one at a drop, and ROWOWTREES
     if (body.IsInForm == true)
     {
         CheckLentOnlyCompanions(player, body); // (The form-entry check skipped while this load was pending: CompleteROFormChange)

@@ -1819,6 +1819,7 @@ bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID, 
     if (wasPageShown == true)
         SendRagnarokPageToClient(player);
     SendROStatusToClient(player);
+    SendLentTreesToClient(player, *identity, true); // MW-DEV chunk 31-B23 (B23-PLAN 5.2 step 6, L2): the new body's lent tree (or an empty one) and ROWOWTREES
     SendHairToClient(player);
     SendSpriteJobsToClient(player);
     return true;
