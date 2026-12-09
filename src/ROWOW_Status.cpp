@@ -2044,9 +2044,17 @@ void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
         if (isRequest == false || identity->OutOfFormStatusComputedAt == 0 || now < identity->OutOfFormStatusComputedAt ||
             now - identity->OutOfFormStatusComputedAt >= 1000)
         {
-            identity->IsOutOfFormStatusComputing = true; // A worn item's script whose setter sends (set StatusPoint) sends nothing inside it
+            // A worn item's script whose setter sends (set StatusPoint) sends nothing inside it.  MW-DEV chunk R7a fix batch (R7a-REVIEW N2): cleared by a
+            // scope guard, so nothing thrown under the compute can leave every later out-of-form send silent
+            struct ComputingGuard
+            {
+                bool& IsComputing;
+                explicit ComputingGuard(bool& isComputing) : IsComputing(isComputing) { IsComputing = true; }
+                ~ComputingGuard() { IsComputing = false; }
+                ComputingGuard(ComputingGuard const&) = delete;
+                ComputingGuard& operator=(ComputingGuard const&) = delete;
+            } computingGuard(identity->IsOutOfFormStatusComputing);
             CalculateIdentityStatus(player, *identity);
-            identity->IsOutOfFormStatusComputing = false;
             identity->OutOfFormStatusComputedAt = std::max<uint64>(1, now);
         }
     }

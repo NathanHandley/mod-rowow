@@ -335,6 +335,10 @@ void ROWOWMod::LoadItemScriptData()
     });
     ROWOWSCRIPT->RegisterCommand("itemheal", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
+        // MW-DEV chunk R7a fix batch (R7a-REVIEW S1): never from a worn item's bonus script (its status calculation runs it again and again, out of the
+        // form too: it would heal the WoW character), as sc_start
+        if (context.BonusStatus != nullptr)
+            return ROWOWScriptValue::FromNumber(0);
         if (context.Potion != nullptr)
         {
             // A thrown potion (potion_flag 1): only what it heals
@@ -350,6 +354,10 @@ void ROWOWMod::LoadItemScriptData()
     });
     ROWOWSCRIPT->RegisterCommand("percentheal", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
+        // MW-DEV chunk R7a fix batch (R7a-REVIEW S1): never from a worn item's bonus script (its status calculation runs it again and again, out of the
+        // form too: it would heal the WoW character), as sc_start
+        if (context.BonusStatus != nullptr)
+            return ROWOWScriptValue::FromNumber(0);
         if (context.Potion != nullptr)
         {
             context.Potion->PerHP = GetArgumentNumber(arguments, 0, 0);
@@ -361,6 +369,10 @@ void ROWOWMod::LoadItemScriptData()
     });
     ROWOWSCRIPT->RegisterCommand("heal", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
+        // MW-DEV chunk R7a fix batch (R7a-REVIEW S1): never from a worn item's bonus script (its status calculation runs it again and again, out of the
+        // form too: it would heal the WoW character), as sc_start
+        if (context.BonusStatus != nullptr)
+            return ROWOWScriptValue::FromNumber(0);
         if (context.AttachedPlayer != nullptr)
             StatusHeal(context.AttachedPlayer, GetArgumentNumber(arguments, 0, 0), GetArgumentNumber(arguments, 1, 0));
         return ROWOWScriptValue::FromNumber(0);

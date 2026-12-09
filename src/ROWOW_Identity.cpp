@@ -3515,6 +3515,11 @@ void ROWOWMod::RefreshROForm(Player* player)
     MarkROProgression(player);
     if (identity->IsInForm == false)
     {
+        // MW-DEV chunk R7a fix batch (R7a-REVIEW N1): the tree first (a job change or a level drop changes it; the passives' stats and field 9 read it).
+        // pc_calc_skilltree is memory only and derived (the clone skill is read again from its variable); unlike RefreshIdentitySkills it grants no
+        // spell.  The gear is NOT checked out of the form (PCCheckItem is the form's): declared under D2
+        if (CanSendROStatusOutOfForm(player, *identity) == true)
+            PCCalcSkillTree(*identity);
         SendROStatusToClient(player); // MW-DEV chunk R7a (R7a-PLAN A1): the out-of-form status with the change (memory only; nothing when not sendable)
         return;
     }

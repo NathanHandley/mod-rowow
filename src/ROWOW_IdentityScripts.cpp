@@ -1508,8 +1508,10 @@ public:
         return commandTable;
     }
 
-    static bool HandleROStatusCommand(ChatHandler* handler)
+    static bool HandleROStatusCommand(ChatHandler* handler, Tail /*ignored*/)
     {
+        // MW-DEV chunk R7a fix batch (R7a-REVIEW N3): any text after it is taken and ignored (Tail), so the command is true on every input and never
+        // prints the .ro help
         // MW-DEV chunk R7a (R7a-PLAN Answers, Lane UI Q5; R7a-DESIGN-CHECK M1, M2): the addon-free status request.  FrameXML sends it once per login (on the
         // core's addon command channel: SendAddonMessage("AzerothCore", "i<4-char counter>ro status", "WHISPER", <self>), only when no ROWOWSTATUS came
         // first.  Its only reply of its own is the ROWOWSTATUS addon message (SendROStatusToClient), and only when there is one to send; every realm gets it,
