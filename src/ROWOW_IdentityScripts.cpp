@@ -1733,7 +1733,7 @@ public:
 
     // A plan, "<skill ID>:<levels>,..." with the needed skills first, raised level by level on the target (the body or its lent part) until the first
     // refused level.  MW-DEV chunk 31-B23 (design check N4): the tree per level (PCSkillUp), the refresh and the sends once at the end.  True when no
-    // level was refused
+    // level was refused.  Fix batch (B23-REVIEW-SERVER N9): a malformed entry (no "id:levels", skill 0) is a refusal too, so .ro lentplan says so
     static bool RaiseSkillPlan(Player* player, ROWOWIdentity& target, std::string const& planText)
     {
         bool isRefused = false;
@@ -1743,6 +1743,11 @@ public:
             std::vector<std::string_view> fields = Acore::Tokenize(entryText, ':', false);
             uint16 skillID = fields.size() == 2 ? uint16(strtoul(std::string(fields[0]).c_str(), nullptr, 10)) : 0;
             uint32 levelCount = fields.size() == 2 ? uint32(strtoul(std::string(fields[1]).c_str(), nullptr, 10)) : 0;
+            if (skillID == 0)
+            {
+                isRefused = true;
+                break;
+            }
             for (uint32 levelIndex = 0; levelIndex < levelCount && isRefused == false; levelIndex++)
             {
                 isRefused = ROWOW->PCSkillUp(player, target, skillID) == false;
@@ -4152,7 +4157,10 @@ public:
         if (wasInForm == true)
             ROWOW->EnterROForm(player);
         if (ROWOWClassLinks* links = ROWOW->GetClassLinksInMemory(player)) // MW-DEV chunk 31-B23 (B23-PLAN 5.6): the lent part back at the session update
+        {
             links->IsLentSelectPending = true;
+            links->LentRetryTick = 0; // Fix batch (B23-REVIEW-SERVER N2): due at once, as the override's (no wait left from an earlier deferral)
+        }
         ROWOW->SendLentTreesToClient(player, *identity, true); // (The part went with the old body: an empty lent tree, ROWOWTREES lent 0)
         ROWOW->SendSpriteJobsToClient(player); // With no identity left in any slot, the options page's job sprite is off
         ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M6): the reset identity's row (not made: count 0) and its summary gone

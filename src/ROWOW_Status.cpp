@@ -1355,9 +1355,15 @@ ROWOWLentExpResult ROWOWMod::GainLentExp(Player* player, ObjectGuid::LowType ide
 {
     // MW-DEV chunk 31-B23 (B23-PLAN 9, C10; design check S3, the E6 rule): pc_gainexp's two halves on the lent part, memory only, in or out of the form.
     // By identity ID, with no pending term (a part loaded and attached with the right ID is credited, even in the tick after its load).  The body's own
-    // ID, or its part detached or not made, is HELD: the caller writes nothing (a second writer would be overwritten by the part's next narrow UPDATE)
-    ROWOWIdentity* body = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
-    if (IsEnabled == false || body == nullptr || identityID == 0)
+    // ID, or its part detached or not made, is HELD: the caller writes nothing (a second writer would be overwritten by the part's next narrow UPDATE).
+    // Fix batch (B23-REVIEW-SERVER S3): id 0, the module off or no player are HELD too (an UPDATE keyed by 0 matches nothing, and the caller would
+    // believe it credited).  NOT_LOADED licenses 37-E6's SQL only by the E6 rule (ROWOW.h, ROWOWLentExpResult): `base_exp = base_exp + n`, `job_exp =
+    // job_exp + n`, never read-modify-write or an absolute value, and only through CharacterDatabase's async queue, so it lands after a lent commit
+    // already queued for that identity (a drop's, the swap's) and before its next lent read (every load point flushes first)
+    if (IsEnabled == false || player == nullptr || identityID == 0)
+        return ROWOW_LENT_EXP_HELD;
+    ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    if (body == nullptr)
         return ROWOW_LENT_EXP_NOT_LOADED;
     ROWOWLoginRefusal const* refusal = player->CustomData.Get<ROWOWLoginRefusal>("ROWOWLoginRefusal");
     bool const isLoginAccepted = refusal != nullptr && refusal->IsChecked == true && refusal->IsRefused == false;

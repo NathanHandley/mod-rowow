@@ -380,12 +380,16 @@ struct ROWOWDataTable
 #define ROWOW_SPELL_WORLD_RETURN                    200015  // The world travel spell as the RO world's spell book shows it, World Return
 #define ROWOW_WORLD_TRAVEL_REQUEST_TIME_IN_MS       15000   // How long the Ragnarok page's Enter button lets the world travel spell start and finish
 #define ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS           10000   // MW-DEV chunk R3 (R3-REVIEW S4): how often the session update tries a pending form entry again
-// MW-DEV chunk 31-B23 (B23-PLAN 9; design check S3): GainLentExp's answer
+// MW-DEV chunk 31-B23 (B23-PLAN 9; design check S3): GainLentExp's answer.
+// The E6 rule (fix batch, B23-REVIEW-SERVER S3): only NOT_LOADED lets 37-E6 write the identity's row, and then only (1) relative SQL, `job_exp =
+// job_exp + n` and `base_exp = base_exp + n` (never a value read first and written back, never an absolute value), (2) through CharacterDatabase's
+// async queue (Execute or a transaction, never a synchronous write), so it lands after any lent commit already queued for that identity (a drop's
+// UpdateLentIdentity commit, the swap's) and before the next lent read (L1, L2 and L3 flush the character's queue first; WorkerThreads = 1)
 enum ROWOWLentExpResult : uint8
 {
     ROWOW_LENT_EXP_CREDITED     = 0, // The body's lent part, made and attached: credited in memory (saved with the character)
-    ROWOW_LENT_EXP_HELD         = 1, // The body's own ID, or its lent part detached or not made: nothing credited, and nothing may be written for it
-    ROWOW_LENT_EXP_NOT_LOADED   = 2, // Neither: the identity is not in memory (37-E6 may write its row)
+    ROWOW_LENT_EXP_HELD         = 1, // The body's own ID, its lent part detached or not made, id 0, the module off or no player: nothing credited, and nothing may be written for it
+    ROWOW_LENT_EXP_NOT_LOADED   = 2, // Neither: the identity is not in memory (37-E6 may write its row, by the E6 rule above only)
 };
 // MW-DEV chunk 31-B23 (B23-PLAN 5.1): where UpdateLentIdentity runs.  The arrival and the swap only derive (the caller's own flow sends: no send inside
 // a login or a swap, R7a); the session update refreshes the form and sends the trees.  The swap has flushed already
@@ -3323,7 +3327,8 @@ public:
     // MW-DEV chunk 31-B23 (B23-PLAN 9, C10; design check S3, S5): the lent part's growth, memory only (any thread that runs the player: E6's kill credit
     // is the map thread).  GainLentExp credits the lent part named by its identity ID: CREDITED when it is the body's part, made and attached (no
     // pending or select term: the right part loaded is credited); HELD (nothing written, and the caller must not write either) for the body's own ID,
-    // the body's part detached or not made, or a refused login; NOT_LOADED for any other ID (only then may 37-E6 write that identity's row by SQL).
+    // the body's part detached or not made, a refused login, id 0 or the module off (fix batch S3); NOT_LOADED for any other ID (only then may 37-E6
+    // write that identity's row by SQL, and only by the E6 rule at ROWOWLentExpResult: relative, through the async queue).
     // B23 credits nothing itself (GM .ro lent exp stands in for 37-E6).  The level-ups on a target: the body's (the old forms wrap them) or its lent
     // part's (the loop and the cap; job: skill points, the tree, the status, the lent tree, its summary, the line; base: status points, its class
     // record, its summary; never HP, SP, stats or the body)
@@ -3517,7 +3522,7 @@ public:
     void AppendLentIdentityRows(Player* player, CharacterDatabaseTransaction trans) const;
     void UpdateLentSummary(Player* player, ROWOWIdentity const& lent) const;
     void UpdateLentIdentity(Player* player, ROWOWIdentity& body, char const* why, uint8 loadPoint);
-    void ShedLentPart(Player* player, ROWOWIdentity& body, char const* why);
+    void ShedLentPart(Player* player, ROWOWIdentity& body, char const* why, bool isCompanionCheck = true); // (Fix batch S4: false when a new part loads next)
     void CountedCommit(Player* player, CharacterDatabaseTransaction trans, std::vector<ObjectGuid::LowType> const& countedIDs, char const* why);
     void AddLentInfoLines(Player* player, std::vector<std::string>& lines, bool isFull) const;
     // MW-DEV chunk 31-B23 (B23-PLAN 6.6; design check S1; O-222): CheckLentOnlyCompanions, what the body's merged skills no longer allow comes off it (the
@@ -3733,7 +3738,6 @@ public:
     // pc_calc_skilltree.  MW-DEV chunk 31-B23 (B23-PLAN 3, Q3): treeBaseLevel, when not 0, is the base level the tree's needs are tested at (a lent
     // part's tree is tested at the body's base level; its own BaseLevel keeps its row's value)
     void PCCalcSkillTree(ROWOWIdentity& identity, uint32 treeBaseLevel = 0) const;
-    bool PCSkillUp(Player* player, uint16 skillID); // pc_skillup (the body's, then RefreshROForm)
     // MW-DEV chunk 31-B23 (B23-PLAN 8.2, 8.3; OUTOFFORM H2; design check N4): pc_skillup on a target, the body or its lent part (never another
     // identity), in or out of the form.  Its tree is worked out before the tests and after the level (a lent part's at the body's base level); no
     // refresh or send: the command refreshes and sends once at its end

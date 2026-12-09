@@ -921,16 +921,6 @@ void ROWOWMod::PCCalcSkillTree(ROWOWIdentity& identity, uint32 treeBaseLevel) co
     }
 }
 
-bool ROWOWMod::PCSkillUp(Player* player, uint16 skillID)
-{
-    // pc_skillup: one more level of a skill on the tree it may raise now, for a skill point, up to the job's max level of it.  MW-DEV chunk 31-B23: the
-    // body's, through the target form below, then the refresh
-    if (PCSkillUp(player, *GetIdentity(player), skillID) == false)
-        return false;
-    RefreshROForm(player);
-    return true;
-}
-
 bool ROWOWMod::PCSkillUp(Player* player, ROWOWIdentity& target, uint16 skillID)
 {
     // MW-DEV chunk 31-B23 (B23-PLAN 8.3; OUTOFFORM H2): the target is the body in CustomData or its lent part, nothing else (never GetIdentity here: the
@@ -1113,7 +1103,8 @@ void ROWOWMod::PCJobChange(Player* player, uint16 jobID, bool isGMChange, bool f
         PCSetFalcon(player, false);
     if (PCIsCartOn(player) == true && PCCheckSkill(*identity, ROWOW_SKILL_MC_PUSHCART) == 0)
         PCSetCart(player, 0);
-    if (HomIsActive(GetHomunculus(player)) == true && PCCheckSkill(*identity, ROWOW_SKILL_AM_CALLHOMUN) == 0)
+    // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER N3): the homunculus is never lent (O-222): only the body's own Call Homunculus keeps it
+    if (HomIsActive(GetHomunculus(player)) == true && PCCheckOwnSkill(*identity, ROWOW_SKILL_AM_CALLHOMUN) == 0)
         HomVaporize(player, ROWOW_HOM_ST_ACTIVE);
 }
 
@@ -1483,10 +1474,14 @@ void ROWOWMod::SendLentTreesToClient(Player* player, ROWOWIdentity& body, bool i
 {
     // MW-DEV chunk 31-B23 (B23-PLAN 8.1; design check MUST-1, S6): the lent tree, or an empty one, then ROWOWTREES.  The empty tree is sent whenever
     // there is no live lent tree (every drop: the session update's, the swap's tail, the reset), so FrameXML and the addon clear through one prefix
+    // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-ADDON MUST-1): a key in ROWOWTREES means a live tree, so a body not made (a seated Ragnarok class never
+    // entered: ClassID set, Exists false) sends body key 0, and then lent key 0 as well (a lent part is spent only through a spendable body,
+    // CanSpendLentSkillsNow): the addon's read-only path answers "<Class> has no Ragnarok character yet." (35-R1b's step 2, H 2), as before B23
     if (IsEnabled == false || player == nullptr || body.IsLoaded == false || body.AreRowsLoaded == false)
         return;
-    uint32 const bodyKey = GetROStatusClassKey(player, body);
-    uint32 const lentKey = GetLiveLentClassKey(player, body);
+    bool const isBodyMade = body.Exists == true && body.IdentityID != 0;
+    uint32 const bodyKey = isBodyMade == true ? GetROStatusClassKey(player, body) : 0;
+    uint32 const lentKey = isBodyMade == true ? GetLiveLentClassKey(player, body) : 0;
     if (lentKey != 0)
     {
         PCCalcSkillTree(*body.Lent, body.BaseLevel); // Q3: at the body's base level

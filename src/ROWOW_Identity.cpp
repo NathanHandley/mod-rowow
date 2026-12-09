@@ -3490,9 +3490,24 @@ bool ROWOWMod::LoadLentIdentity(Player* player, ROWOWIdentity& body, ObjectGuid:
     // B23-PLAN 3 (N3): the world thread, after the caller's flush.  Never id 0, never the body's, never for a refused login.  Its own row's job, levels,
     // exp and points; its skill rows; its own variables that the tree reads (35-R1b's set: never its account's, never LIKE).  Nothing else: no stats, HP,
     // SP, zeny, positions, look, options, gear, statuses, cart, memo, tether, quests, pet, followers, family or markers.  No row: not made, lends nothing
-    // (no row is ever made for a lent part: 3.1)
+    // (no row is ever made for a lent part: 3.1).
+    // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S1): every read is anchored, so a null result is a failed read and never "nothing there": the
+    // row through a one-row LEFT JOIN (a null guid is "not made"), the skills and the variables through 35-R1b's LEFT JOIN from the identity's row
+    // (IssueSkillViewRead, its S-4).  A failed read attaches nothing (a made part with a half-read tree would have its skills wiped by its next
+    // spend's DELETE + INSERT): an ERROR line, and the load stays pending with LentRetryTick stamped, so L3 tries again
     if (lentID == 0 || lentID == body.IdentityID || IsLentLoginAcceptedInMemory(player) == false)
         return false;
+    auto failRead = [this, player, lentID](char const* what) -> bool
+    {
+        LOG_ERROR("module.ROWOW", "{} ({}): the read of lent identity {}'s {} failed: nothing attached, tried again from the session update", player->GetName(),
+            player->GetGUID().GetCounter(), lentID, what);
+        if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+        {
+            links->IsLentSelectPending = true;
+            links->LentRetryTick = std::max<uint64>(GetTick(), 1);
+        }
+        return false;
+    };
     std::unique_ptr<ROWOWIdentity> lent = std::make_unique<ROWOWIdentity>();
     lent->IsLoaded = true;
     lent->IsLent = true;
@@ -3502,37 +3517,44 @@ bool ROWOWMod::LoadLentIdentity(Player* player, ROWOWIdentity& body, ObjectGuid:
         for (auto const& linkPair : links->LinksByClassID)
             if (linkPair.second.IdentityID == lentID)
                 lent->ClassID = linkPair.first;
-    if (QueryResult result = CharacterDatabase.Query("SELECT `job`, `base_level`, `base_exp`, `job_level`, `job_exp`, `status_points`, `skill_points` FROM `mod_rowow_identity` "
-        "WHERE `guid` = {}", lentID))
+    QueryResult result = CharacterDatabase.Query("SELECT i.`guid`, i.`job`, i.`base_level`, i.`base_exp`, i.`job_level`, i.`job_exp`, i.`status_points`, i.`skill_points` "
+        "FROM (SELECT 1 AS `one`) AS a LEFT JOIN `mod_rowow_identity` i ON i.`guid` = {}", lentID);
+    if (result == nullptr)
+        return failRead("row");
+    if (Field* fields = result->Fetch(); fields[0].IsNull() == false)
     {
-        Field* fields = result->Fetch();
         lent->Exists = true;
-        lent->JobID = fields[0].Get<uint16>();
-        lent->BaseLevel = fields[1].Get<uint8>();
-        lent->BaseExp = fields[2].Get<uint32>();
-        lent->JobLevel = fields[3].Get<uint8>();
-        lent->JobExp = fields[4].Get<uint32>();
-        lent->StatusPoints = fields[5].Get<uint16>();
-        lent->SkillPoints = fields[6].Get<uint16>();
-        if (QueryResult skillResult = CharacterDatabase.Query("SELECT `skill_id`, `level` FROM `mod_rowow_identity_skill` WHERE `guid` = {} AND `level` > 0", lentID))
+        lent->JobID = fields[1].Get<uint16>();
+        lent->BaseLevel = fields[2].Get<uint8>();
+        lent->BaseExp = fields[3].Get<uint32>();
+        lent->JobLevel = fields[4].Get<uint8>();
+        lent->JobExp = fields[5].Get<uint32>();
+        lent->StatusPoints = fields[6].Get<uint16>();
+        lent->SkillPoints = fields[7].Get<uint16>();
+        QueryResult skillResult = CharacterDatabase.Query("SELECT i.`guid`, s.`skill_id`, s.`level` FROM `mod_rowow_identity` i LEFT JOIN `mod_rowow_identity_skill` s "
+            "ON s.`guid` = i.`guid` AND s.`level` > 0 WHERE i.`guid` = {}", lentID);
+        if (skillResult == nullptr)
+            return failRead("skills");
+        do
         {
-            do
-            {
-                Field* skillFields = skillResult->Fetch();
-                lent->SkillLevelsByID[skillFields[0].Get<uint16>()] = skillFields[1].Get<uint16>();
-            } while (skillResult->NextRow());
-        }
-        if (QueryResult variableResult = CharacterDatabase.Query("SELECT `name`, `value` FROM `mod_rowow_identity_variable` WHERE `guid` = {} AND `index` = 0 AND "
-            "(LOWER(`name`) IN ('jobchange_level', 'clone_skill', 'clone_skill_lv') OR LOWER(LEFT(`name`, 14)) = 'granted_skill_')", lentID))
+            Field* skillFields = skillResult->Fetch();
+            if (skillFields[1].IsNull() == false)
+                lent->SkillLevelsByID[skillFields[1].Get<uint16>()] = skillFields[2].Get<uint16>();
+        } while (skillResult->NextRow());
+        QueryResult variableResult = CharacterDatabase.Query("SELECT i.`guid`, v.`name`, v.`value` FROM `mod_rowow_identity` i LEFT JOIN `mod_rowow_identity_variable` v "
+            "ON v.`guid` = i.`guid` AND v.`index` = 0 AND (LOWER(v.`name`) IN ('jobchange_level', 'clone_skill', 'clone_skill_lv') OR LOWER(LEFT(v.`name`, 14)) = "
+            "'granted_skill_') WHERE i.`guid` = {}", lentID);
+        if (variableResult == nullptr)
+            return failRead("variables");
+        do
         {
-            do
-            {
-                Field* variableFields = variableResult->Fetch();
-                std::string const name = ToLower(variableFields[0].Get<std::string>());
-                if (IsSkillTreeVariableName(name) == true)
-                    lent->Variables.Set(name, 0, ROWOWScriptValue::FromNumber(variableFields[1].Get<int64>()));
-            } while (variableResult->NextRow());
-        }
+            Field* variableFields = variableResult->Fetch();
+            if (variableFields[1].IsNull() == true)
+                continue;
+            std::string const name = ToLower(variableFields[1].Get<std::string>());
+            if (IsSkillTreeVariableName(name) == true)
+                lent->Variables.Set(name, 0, ROWOWScriptValue::FromNumber(variableFields[2].Get<int64>()));
+        } while (variableResult->NextRow());
     }
     lent->AreRowsLoaded = true;
     PCCalcSkillTree(*lent, body.BaseLevel); // Q3: at the body's base level
@@ -3596,6 +3618,8 @@ void ROWOWMod::UpdateLentSummary(Player* player, ROWOWIdentity const& lent) cons
     summary.Facts.JobLevel = lent.JobLevel;
     summary.JobExp = lent.JobExp;
     summary.SkillPoints = lent.SkillPoints;
+    // Fix batch (B23-REVIEW-SERVER N5): the part's tree is built at the body's base level (Q3), not its own; Riding has no base-level need, so this
+    // equals the identity's own summary.  A future base-level-gated summary fact must rebuild the tree at lent.BaseLevel first
     summary.HasRiding = PCCheckOwnSkill(lent, ROWOW_SKILL_KN_RIDING) > 0;
     MarkROProgression(player);
 }
@@ -3627,10 +3651,12 @@ void ROWOWMod::CountedCommit(Player* player, CharacterDatabaseTransaction trans,
     });
 }
 
-void ROWOWMod::ShedLentPart(Player* player, ROWOWIdentity& body, char const* why)
+void ROWOWMod::ShedLentPart(Player* player, ROWOWIdentity& body, char const* why, bool isCompanionCheck)
 {
     // B23-PLAN 5.6 step 0 and 5.2 step 4 (design check S1: one routine for both drops): the part lends nothing from here on (detached, its derived
-    // levels cleared).  The part itself stays on the body until the caller's save has written it (the swap's save; the drop saved before this)
+    // levels cleared).  The part itself stays on the body until the caller's save has written it (the swap's save; the drop saved before this).
+    // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S4): isCompanionCheck false when another part is loaded next (UpdateLentIdentity's replace): the
+    // Peco, falcon and cart check then waits for the merged set with the new part, so a cart the new part also allows is not taken off for nothing
     if (body.Lent == nullptr)
         return;
     body.Lent->IsLentDetached = true;
@@ -3638,7 +3664,8 @@ void ROWOWMod::ShedLentPart(Player* player, ROWOWIdentity& body, char const* why
     LOG_INFO("module.ROWOW", "{} ({}): the lent identity {} lends nothing from now on, for {}", player->GetName(), player->GetGUID().GetCounter(), body.Lent->IdentityID,
         why != nullptr ? why : "?");
     // The M1 shed (B23-PLAN 6.6; design check S1): tested with the merged reads, which have no lent part now
-    CheckLentOnlyCompanions(player, body);
+    if (isCompanionCheck == true)
+        CheckLentOnlyCompanions(player, body);
 }
 
 void ROWOWMod::CheckLentOnlyCompanions(Player* player, ROWOWIdentity& body)
@@ -3718,6 +3745,7 @@ void ROWOWMod::UpdateLentIdentity(Player* player, ROWOWIdentity& body, char cons
         return;
     }
     // Step 4: the old part.  Its own save when dirty (counted, design check N2/N5), its summary, then it lends nothing (the shed) and goes
+    bool isCompanionCheckDue = false;
     if (body.Lent != nullptr)
     {
         ROWOWIdentity& oldLent = *body.Lent;
@@ -3728,9 +3756,14 @@ void ROWOWMod::UpdateLentIdentity(Player* player, ROWOWIdentity& body, char cons
             CountedCommit(player, trans, { oldLent.IdentityID }, "UpdateLentIdentity");
         }
         UpdateLentSummary(player, oldLent);
-        ShedLentPart(player, body, why);
+        // Fix batch S4: a pure drop sheds and checks at once; a replace checks after step 5's load (below), with the new part's levels merged
+        ShedLentPart(player, body, why, wantedID == 0);
+        isCompanionCheckDue = wantedID != 0;
         body.Lent.reset();
     }
+    // N1: done now, not one update later.  Cleared before the load: a failed read sets it again, with LentRetryTick (fix batch S1)
+    if (links != nullptr)
+        links->IsLentSelectPending = false;
     // Step 5: the new part, after everything queued for the character is written (the swap flushed already)
     if (wantedID != 0)
     {
@@ -3738,8 +3771,6 @@ void ROWOWMod::UpdateLentIdentity(Player* player, ROWOWIdentity& body, char cons
             FlushCharacterWrites(player->GetGUID().GetCounter());
         LoadLentIdentity(player, body, wantedID);
     }
-    if (links != nullptr)
-        links->IsLentSelectPending = false; // N1: done now, not one update later
     MarkROProgression(player);
     // Step 7: one line
     ROWOWIdentity const* lent = body.Lent.get();
@@ -3753,6 +3784,10 @@ void ROWOWMod::UpdateLentIdentity(Player* player, ROWOWIdentity& body, char cons
             currentID == 0 ? std::string("none") : std::to_string(currentID), why != nullptr ? why : "?");
     // Step 6: the arrival and the swap only derive (the caller's flow sends); the session update refreshes and sends
     RefreshLentSkills(body);
+    // Fix batch S4: the replace's deferred check, on the merged set with the new part (or none, when its read failed).  In the form at the session
+    // update the check below runs it; anywhere else here (the arrival, the swap, out of the form) it edits the saved state now
+    if (isCompanionCheckDue == true && (loadPoint != ROWOW_LENT_LOAD_SESSION || body.IsInForm == false))
+        CheckLentOnlyCompanions(player, body);
     if (loadPoint != ROWOW_LENT_LOAD_SESSION)
         return;
     RefreshROForm(player);

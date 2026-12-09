@@ -1542,12 +1542,23 @@ void ROWOWMod::ReportClassProgress(Player* player, ROWOWIdentity const& identity
 {
     // The linked identity's base level and base exp to its class record.  Only the identity's own values in memory, never the unit's level or experience
     // (in or out of the form: TODO T193's lesson), and only for the identity this character has loaded.  A switch pending (the core refuses a report
-    // then): sent again at the next update
+    // then): sent again at the next update.
+    // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S2; Lane Core's conditions for the seated Secondary in the form): (1) never SetClassProgress
+    // while a class switch is pending (the core refuses it with an ERROR): tested first, and the report waits for UpdateClassIdentity's pending
+    // block, which reports the body and its attached lent part (the lent part's record, the Secondary's, no longer lags); (2) mod-rowow has no
+    // OnClassLevelChanged override, so nothing re-enters here; (3) the callers are the player's own update (the map thread: PCGainExp, GainLentExp,
+    // the commands) or the session update with the maps idle; (4) the level sent is the identity's own BaseLevel, never GetClassEffectiveLevel
+    // (clamped to the Primary's play level); (5) nothing here calls GiveLevel.  The pending path reads the links in memory only (no DB read on the
+    // map thread: E6's kill credit reaches here through GainLentExp)
     if (IsEnabled == false || identity.ClassID == 0 || identity.Exists == false || identity.IsLoaded == false || player->GetClassSet().loaded == false)
         return;
     if (player->IsClassSwitchPending() == true)
     {
-        GetClassLinks(player)->IsReportPending = true;
+        if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+            links->IsReportPending = true;
+        else
+            LOG_WARN("module.ROWOW", "{} ({}): identity {}'s class progress waits for a class switch, but its links are not loaded: its record follows at its next load",
+                player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID);
         return;
     }
     uint8 level = uint8(std::clamp<uint32>(identity.BaseLevel, 1, 255));
@@ -1610,6 +1621,10 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     {
         links->IsReportPending = false;
         ReportClassProgress(player, *identity);
+        // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S2): the lent part's waiting report too (GainLentExp and its level-ups set the same flag).
+        // Only a made, attached part (its Secondary seated and lent); ReportClassProgress skips a record that already agrees
+        if (IsLentAttached(*identity) == true && identity->Lent->Exists == true)
+            ReportClassProgress(player, *identity->Lent);
     }
     // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588, D666; PHASEB-PLAN 5 and 6): (1) the adoption (one attempt per world tick for the server),
     // (2) a new identity's start store, (3) the refill of the adopted classes' empty bag places.  Before the closed-class mail and the identity select
