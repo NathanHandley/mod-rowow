@@ -66,6 +66,7 @@ class Player;
 class SpellInfo;
 class Unit;
 class WorldLocation;
+class WorldSession; // MW-DEV chunk 35-R1b (ROWOWMod::NoteROPutAwayCommitDone)
 struct CalcDamageInfo;
 struct ItemTemplate;
 struct Position;
@@ -2629,6 +2630,40 @@ struct ROWOWIdentitySummaries : public DataMap::Base
     ObjectGuid::LowType GetRecordedPickIdentityID() const { return RecordedSlotIdentityIDs[std::clamp<uint32>(RecordedPick, 1, ROWOW_IDENTITY_SLOT_COUNT) - 1]; }
 };
 
+// MW-DEV chunk 35-R1b (ROWOW_Progression.cpp; 35R1b-PLAN 2.3, 35R1b-DESIGN-CHECK MUST-1, S-6): the read-only tree of a class whose identity is not in
+// use (.ro skills <classKey>, ROWOWSKILLVIEW).  ROWOWSkillViewShared lives as long as any callback holding it: the put away's commit
+// (SwapIdentityInUse's AfterComplete) and the view's three reads capture it, never the Player or an identity, so a callback that outlives the player
+// (a logout, a relog of the same character on the same session: a new Player, a new ROWOWSkillViewState, a new Shared) only changes this object and
+// sends nothing.  Written on the world thread (the command, the swap) and by the session's own callbacks (WorldSession::ProcessQueryCallbacks: the
+// world thread, or the player's map thread while it is in the world), never at the same time.  The state object is made (GetDefault) on the world
+// thread only (the command, the swap: design check N4); the callbacks only Get it
+struct ROWOWSkillViewShared
+{
+    // The put away commits still queued, by the identity put away (SwapIdentityInUse: identity->IdentityID before the swap, never the identity coming
+    // into use).  A view read of such an identity waits for its commit's AfterComplete (Lane Core Q4 b: never rely on the queue's order)
+    std::map<ObjectGuid::LowType, uint32> PendingPutAwayCommits;
+    bool IsReading = false; // One request in flight per player: waiting for a commit, or its three reads
+    uint32 ReadSeq = 0; // The request in flight's number: a callback of another one does nothing
+    uint32 ReadStartMS = 0; // getMSTime() of its start: one older than ROWOW_SKILL_VIEW_READ_STALE_MS no longer holds a new request back
+    uint32 QueuedKey = 0; // A request that came during it (the last one wins), answered after it; 0 none (0 is never a class key: H 3)
+    // The request waiting for a put away's commit
+    uint32 WaitingKey = 0;
+    uint16 WaitingClassID = 0;
+    ObjectGuid::LowType WaitingID = 0;
+};
+struct ROWOWSkillViewState : public DataMap::Base
+{
+    std::shared_ptr<ROWOWSkillViewShared> Shared = std::make_shared<ROWOWSkillViewShared>();
+};
+#define ROWOW_SKILL_VIEW_PREFIX                     "ROWOWSKILLVIEW"
+#define ROWOW_SKILL_VIEW_READ_STALE_MS              10000   // A request in flight this long (a callback lost) no longer blocks the next
+// The H line's states (ROWOWSKILLVIEW<tab>H<tab><classKey><tab><state>)
+#define ROWOW_SKILL_VIEW_TREE                       1       // The tree follows (B, S..., E)
+#define ROWOW_SKILL_VIEW_NOT_MADE                   2       // The class's identity is not made yet
+#define ROWOW_SKILL_VIEW_NOT_SEATED                 3       // Not a seated Ragnarok class, or it has no link
+#define ROWOW_SKILL_VIEW_BUSY                       4       // Not now (loading, a swap, a read in doubt): ask again later
+#define ROWOW_SKILL_VIEW_OFF                        5       // The module is off, or the login is refused
+
 // Marriage and adoption (ROWOW_Family.cpp, Nathan 2026-11-11): an RO identity's family, by the other identities' IDs (0 for none)
 struct ROWOWFamily
 {
@@ -3625,7 +3660,10 @@ public:
     void RefreshIdentitySkills(Player* player, ROWOWIdentity& identity); // The tree, then the skill spells the form knows
     void GrantIdentitySkillSpells(Player* player, ROWOWIdentity& identity); // The learned skills' spells while in the form, none otherwise
     bool IsIdentitySkillSpell(Player* player, uint32 spellID) const; // A spell of a skill the form knows
-    void SendSkillsToClient(Player* player, ROWOWIdentity& identity, bool isForced); // The skill window's tree (ROWOWSKILLS)
+    // The skill window's tree (ROWOWSKILLS).  MW-DEV chunk 35-R1b (35R1b-PLAN 2.3; B23-PLAN 8.1 plans the same argument): prefix ROWOW_SKILL_VIEW_PREFIX
+    // sends a read-only tree (a scratch identity's) under its own prefix, which FrameXML's spell book and the addon's live tree never read; only the live
+    // prefix marks the Progression summary (design check N1)
+    void SendSkillsToClient(Player* player, ROWOWIdentity& identity, bool isForced, char const* prefix = "ROWOWSKILLS");
 
     // MW-DEV chunk 35-R1b (ROWOW_Progression.cpp; 35R1b-PLAN 2.1, 2.2; LAYOUT-0x57C-v1): the Progression summary's Ragnarok rows.  Kind 5
     // (MW_PROGRESSION_KIND_RAGNAROK_SKILLS) on every seated Midgard class's row: count the skill points of the class's identity, flags 1|8 when they can
@@ -3637,6 +3675,16 @@ public:
     void FillROProgressionSummary(Player* player, MWProgressionSummary& summary) const;
     bool CanSpendROSkillsNow(Player* player, ROWOWIdentity const& identity) const;
     void MarkROProgression(Player* player) const;
+    // MW-DEV chunk 35-R1b (ROWOW_Progression.cpp; 35R1b-PLAN 2.3, design check MUST-1): .ro skills <classKey>, the read-only tree of a seated Ragnarok
+    // class (ROWOWSKILLVIEW: H, then B/S/E as ROWOWSKILLS's), from memory for the identity in use, else by an async read of its three tables, which waits
+    // for its put away's commit.  Never writes or saves anything: the tree is a scratch identity's, never in CustomData.  RequestROSkillView: the
+    // command's (the world thread: it makes the state).  SendROSkillViewCapability: .ro sync's "C 1" line.  GetROSkillViewShared: the swap's (the
+    // world thread: it makes the state); NoteROPutAwayCommitDone: the put away commit's AfterComplete (the session's callbacks)
+    void RequestROSkillView(Player* player, uint32 classKey);
+    void SendROSkillViewCapability(Player* player);
+    std::shared_ptr<ROWOWSkillViewShared> GetROSkillViewShared(Player* player);
+    void NoteROPutAwayCommitDone(WorldSession* session, ObjectGuid guid, std::shared_ptr<ROWOWSkillViewShared> const& shared, ObjectGuid::LowType putAwayID,
+        bool isCommitted);
 
     // The RO skill engine (ROWOW_SkillEngine.cpp): the port of rAthena's skill use (skill.cpp, and unit.cpp's casting).  An RO skill level is
     // a WoW spell that only shows the cast; ROWOW_SkillSpellScript hands it here: the cast conditions and costs, the cast time and after-cast

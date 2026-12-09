@@ -3320,7 +3320,27 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
         player->SaveToDB(trans, false, false);
         if (appendRows)
             appendRows(trans, *identity);
-        CharacterDatabase.CommitTransaction(trans);
+        // MW-DEV chunk 35-R1b (35R1b-DESIGN-CHECK MUST-1; Lane Core Q4 b): the same queue and order as CommitTransaction (Enqueue either way; the flush
+        // below is unaffected), but with an AfterComplete, so a read-only view of the identity put away (.ro skills <classKey>) waits for this commit
+        // instead of relying on the queue's order.  Counted by the PUT AWAY identity's ID (identity->IdentityID now, before the object goes), never
+        // by identityID (the one coming into use).  The callback holds the session (its owner: it never outlives it), the GUID and the shared view
+        // state only, never the Player or the identity; a callback that comes after a logout only lowers that state's count.  No session (never on
+        // the swap's paths, the world thread inside the session's update): the old commit, uncounted, and a view read of it does not wait.  The
+        // AfterComplete is always set before the session's next callback pass (this thread is the session's)
+        WorldSession* session = player->GetSession();
+        if (session != nullptr)
+        {
+            ObjectGuid::LowType const putAwayID = identity->IdentityID;
+            std::shared_ptr<ROWOWSkillViewShared> viewShared = GetROSkillViewShared(player);
+            ++viewShared->PendingPutAwayCommits[putAwayID];
+            ObjectGuid const playerGUID = player->GetGUID();
+            session->AddTransactionCallback(CharacterDatabase.AsyncCommitTransaction(trans)).AfterComplete([session, playerGUID, viewShared, putAwayID](bool isCommitted)
+            {
+                ROWOW->NoteROPutAwayCommitDone(session, playerGUID, viewShared, putAwayID, isCommitted);
+            });
+        }
+        else
+            CharacterDatabase.CommitTransaction(trans);
     }
 
     // The identity in this one's place, with what the identities share: the head (the identity's own rows keep only a copy), the job history, the job
