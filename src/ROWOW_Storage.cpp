@@ -97,9 +97,8 @@ void ROWOWMod::SendAdventurersBagRefusal(Player* player) const
 
 uint32 ROWOWMod::StorageGetZeny(Player* player)
 {
-    // In the form the character's money is its zeny, and out of it the money is gold
-    ROWOWIdentity* identity = GetIdentity(player);
-    return identity->IsInForm == true ? player->GetMoney() : identity->Zeny;
+    // In the form the character's money is its zeny, and out of it the money is gold (MW-DEV chunk W4: one accessor, T227 b)
+    return GetZeny(player);
 }
 
 std::string ROWOWMod::StorageCurrencyText(Player* player)

@@ -387,7 +387,7 @@ void ROWOWMod::MobRollDrops(uint32 mobID, int32 mobLevel, uint8 race, uint8 mobC
         // process script-granted zeny bonus (get_zeny_num) [Skotlex]
         int32 zeny = 0;
         if (PCGetZenyBonus(sd, mobLevel, zeny) == true)
-            sd->ModifyMoney(zeny);
+            ModifyZeny(sd, zeny, "a monster's zeny bonus"); // (MW-DEV chunk W4, T227 b)
     }
 
     // Regular mob drops drop after script-granted drops: attempt to drop the item

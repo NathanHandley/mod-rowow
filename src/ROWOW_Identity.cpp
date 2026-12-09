@@ -1717,6 +1717,41 @@ void ROWOWMod::CreditMailZeny(Player* player, ROWOWIdentity& identity, uint32 ze
     AppendCharacterZeny(player, identity, trans);
 }
 
+uint32 ROWOWMod::GetZeny(Player* player)
+{
+    // MW-DEV chunk W4 (T227 b): the form first, by its flag (no load), as the money field is the zeny there
+    if (IsInROForm(player) == true)
+        return player->GetMoney();
+    return GetIdentity(player)->Zeny;
+}
+
+bool ROWOWMod::ModifyZeny(Player* player, int64 delta, char const* why)
+{
+    // MW-DEV chunk W4 (T227 b; W4-DESIGN-CHECK S4): in the form byte for byte what the callers did (the callers' amounts are int32)
+    if (IsInROForm(player) == true)
+        return player->ModifyMoney(int32(std::clamp<int64>(delta, -int64(INT32_MAX), int64(INT32_MAX))));
+    if (delta == 0)
+        return true;
+    // Out of the form (I-3: the zeny purse).  M2: memory only, never a commit of its own: a script pays with items in the same step, which are saved at
+    // the next save; the zeny is written by that save too (SaveIdentity: the full upsert for a made identity, S6 for the empty or an unmade one)
+    if (IsLoginRefused(player) == true)
+        return false;
+    ROWOWIdentity* identity = GetIdentity(player);
+    uint32 zeny = 0;
+    if (char const* refusal = GetZenyAfterChange(player, *identity, delta, zeny))
+    {
+        LOG_INFO("module.ROWOW", "ModifyZeny: player {} ({}) out of the form, {}: {} zeny refused ({})", player->GetName(), player->GetGUID().GetCounter(), why, delta,
+            refusal);
+        return false;
+    }
+    uint32 const before = identity->IsZenyShared == true ? identity->Zeny : 0;
+    identity->Zeny = zeny;
+    identity->IsZenyShared = true;
+    LOG_INFO("module.ROWOW", "ModifyZeny: player {} ({}) out of the form, {}: {} zeny, {} -> {} (written at the next save)", player->GetName(),
+        player->GetGUID().GetCounter(), why, delta, before, zeny);
+    return true;
+}
+
 void ROWOWMod::LoadIdentityLook(Player* player, ROWOWIdentity& identity)
 {
     // The jobs the character's identities are or have been.  What the made identities' jobs and the jobs leading to them lack is added (and written) now:

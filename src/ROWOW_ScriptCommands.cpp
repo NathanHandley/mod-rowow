@@ -627,11 +627,21 @@ void ROWOWMod::RegisterNpcScriptCommands()
     });
 
     // The player
-    engine->SetParameterSetter("Zeny", [](ROWOWScriptContext& context, ROWOWScriptValue const& value)
+    engine->SetParameterSetter("Zeny", [this](ROWOWScriptContext& context, ROWOWScriptValue const& value)
     {
         // In the form the character's money is the zeny
-        if (Player* player = GetAttachedPlayer(context, "set Zeny"))
+        Player* player = GetAttachedPlayer(context, "set Zeny");
+        if (player == nullptr)
+            return;
+        // MW-DEV chunk W4 (T227 b, W4-DESIGN-CHECK S4): in the form exactly as before (the clamp); out of it the zeny purse (I-3), never the gold: a
+        // refused change stops the script, so nothing is given for zeny not paid
+        if (IsInROForm(player) == true)
+        {
             player->SetMoney(uint32(std::clamp<int64>(value.GetNumber(), 0, INT32_MAX)));
+            return;
+        }
+        if (ModifyZeny(player, value.GetNumber() - int64(GetZeny(player)), "set Zeny") == false)
+            Fail(context, "set Zeny: that zeny can't be set out of the Ragnarok Online world");
     });
     engine->SetParameterSetter("StatusPoint", [this](ROWOWScriptContext& context, ROWOWScriptValue const& value)
     {

@@ -2199,7 +2199,7 @@ bool ROWOWMod::SkillCheckConditionCastBegin(Player* sd, uint16 skillID, uint16 s
         ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_SP_INSUFFICIENT);
         return false;
     }
-    if (require.Zeny > 0 && sd->GetMoney() < uint32(require.Zeny))
+    if (require.Zeny > 0 && GetZeny(sd) < uint32(require.Zeny)) // (MW-DEV chunk W4, T227 b)
     {
         ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_MONEY);
         return false;
@@ -2353,7 +2353,7 @@ void ROWOWMod::SkillConsumeRequirement(Player* sd, uint16 skillID, uint16 skillL
         if (require.SpiritBall > 0) // Skills that require spirit spheres to use
             PCDelSpiritBall(sd, require.SpiritBall, 0);
         if (require.Zeny > 0 && skillID != ROWOW_SKILL_NJ_ZENYNAGE) // Zeny is reduced on skill_attack.
-            sd->ModifyMoney(-std::min<int32>(require.Zeny, int32(std::min<uint32>(sd->GetMoney(), INT32_MAX))));
+            ModifyZeny(sd, -std::min<int32>(require.Zeny, int32(std::min<uint32>(GetZeny(sd), INT32_MAX))), "a skill's zeny"); // (MW-DEV chunk W4, T227 b)
     }
     if ((type & 2) != 0)
     {

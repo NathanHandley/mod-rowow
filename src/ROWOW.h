@@ -2933,6 +2933,13 @@ public:
     // The mail take out of the form (HandleMailTake): identity.Zeny = zeny (from GetZenyAfterChange), shared, and its upsert into trans (with the mail's
     // money 0 in the same transaction)
     void CreditMailZeny(Player* player, ROWOWIdentity& identity, uint32 zeny, CharacterDatabaseTransaction trans);
+    // MW-DEV chunk W4 (TODO T227 b; W4-PLAN section 6, W4-DESIGN-CHECK M2, S4; Integrator I-3): RO zeny never reads or writes WoW gold.  In the form
+    // the money field is the zeny: GetZeny is GetMoney() and ModifyZeny is exactly ModifyMoney(delta) (its clamp to 0, its error, OnPlayerMoneyChanged),
+    // and neither loads anything.  Out of the form: the character's zeny (identity.Zeny); ModifyZeny changes memory only (the next save writes it with
+    // the items it paid for: SaveIdentity), false and nothing changed below 0, at or above MAX_MONEY_AMOUNT, or not shared yet with an identity made
+    // (GetZenyAfterChange); one log line naming why.  Each player by its own form (vending and the buying store move zeny between two players)
+    uint32 GetZeny(Player* player);
+    bool ModifyZeny(Player* player, int64 delta, char const* why);
     // Everything queued for the character before this is written (a save, the commit of an identity put away), so its identities' rows read after it
     // are current: ONE waited commit behind what was queued before it (MW-DEV chunk R3, R3-DESIGN-CHECK M2: a ROWOWMod member, was ROWOW_ClassHandler.cpp's
     // own; SwapIdentityInUse flushes before every load of a made identity, S1).  It assumes CharacterDatabase.WorkerThreads = 1 (this env's and the dist
@@ -4458,7 +4465,7 @@ public:
     InventoryResult StorageCanAddItem(Player* player, Item const* item, uint8 world); // storage_additem's checks, on a bank tab
     bool IsAdventurersBagRefusedInBank(Item const* item, uint8 world) const; // MW-DEV W3b (D586): an Adventurer's Bag, at world 0 (Character, Account tab)
     void SendAdventurersBagRefusal(Player* player) const; // MW-DEV W3b (D586, fix batch N1/N2): the refusal's text, once a second at most
-    uint32 StorageGetZeny(Player* player);              // In the form or out of it
+    uint32 StorageGetZeny(Player* player);              // In the form or out of it (MW-DEV chunk W4: GetZeny)
     std::string StorageCurrencyText(Player* player);    // The Ragnarok tab's corner
     int32 StorageGuildStorageOpen(Player* player); // storage_guild_storageopen: ROWOW_GSTORAGE_*; the guild bank window opens at the next world update
     void StorageClose(Player* player); // Leaving the map: the storage ends (storage_storageclose, storage_guild_storageclose)

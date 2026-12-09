@@ -308,7 +308,7 @@ void ROWOWMod::LoadItemScriptData()
         return int64(job == nullptr ? 0 : (job->IsUpper == true ? 1 : (job->IsBaby == true ? 2 : 0)));
     });
     registerParameter("Sex", [](Player* player, ROWOWIdentity&) { return int64(ROWOWGetOwnGender(player) == GENDER_MALE ? ROWOW_GENDER_MALE : ROWOW_GENDER_FEMALE); });
-    registerParameter("Zeny", [](Player* player, ROWOWIdentity&) { return int64(player->GetMoney()); });
+    registerParameter("Zeny", [this](Player* player, ROWOWIdentity&) { return int64(GetZeny(player)); }); // MW-DEV chunk W4 (T227 b): zeny out of the form too
     registerParameter("Hp", [](Player* player, ROWOWIdentity&) { return int64(player->GetHealth()); });
     registerParameter("MaxHp", [](Player* player, ROWOWIdentity&) { return int64(player->GetMaxHealth()); });
     registerParameter("Sp", [](Player* player, ROWOWIdentity&) { return int64(player->GetPower(POWER_RO_SP)); });
