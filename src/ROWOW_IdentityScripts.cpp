@@ -387,10 +387,10 @@ namespace
             ROWOWItem const* roItem = ROWOW->GetROItem(item);
             if (roItem != nullptr && roItem->Locations != 0)
             {
-                // MW-DEV chunk T430 follow-up (Integrator, T456 Q1): out of the form one line says where it's worn; in the form RO_Identity wears it
+                // MW-DEV chunk T430 follow-up (Integrator, T456 Q1): out of the form one line (T461, O-275: Nathan may reword); in the form RO_Identity wears it
                 // with .ro wear right after, so no line there.  The silent code either way (59 shows "cannot be disenchanted" on this client)
                 if (ROWOW->IsInROForm(player) == false)
-                    ChatHandler(player->GetSession()).SendNotification("Wear it from the Ragnarok page.");
+                    ChatHandler(player->GetSession()).SendNotification("Wear it as your Ragnarok Online self.");
                 player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr);
                 return true;
             }
