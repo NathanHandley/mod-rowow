@@ -525,8 +525,9 @@ public:
     }
 
     // MW-DEV chunk RO-H1b (TODO T383; mod-everquest's 7a1): an account delete removes the account's own NPC script variables (#name and ##name,
-    // mod_rowow_account_variable).  The core calls this before it kicks and deletes the account's characters; the kick logs out without a save
-    // (LogoutPlayer(false): no OnPlayerSaveCharacterValues, so no SaveIdentityScriptVariables writes them back).  Its Ragnarok bank is the core's
+    // mod_rowow_account_variable).  The core calls this before it kicks and deletes the account's characters; the kick logs out without SaveToDB
+    // (LogoutPlayer(false)).  An online character's copy in memory is emptied too: a save still reached before it goes (SaveGoldToDB, from a logout
+    // hook's item or zeny change) then writes the account's rows as none (Clear marks them changed), not back.  Its Ragnarok bank is the core's
     // account_bank, which DeleteAccount deletes itself
     void OnBeforeAccountDelete(uint32 accountId) override
     {
@@ -534,6 +535,10 @@ public:
             return;
 
         CharacterDatabase.Execute("DELETE FROM `mod_rowow_account_variable` WHERE `account` = {}", accountId);
+        if (WorldSession* session = sWorldSessionMgr->FindSession(accountId))
+            if (Player* player = session->GetPlayer())
+                if (ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"))
+                    identity->AccountVariables.Clear();
     }
 };
 
