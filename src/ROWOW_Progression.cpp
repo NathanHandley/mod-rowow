@@ -183,11 +183,11 @@ namespace
     }
 
     // The variables the tree reads (PCCalcSkillTree, GetSkillUpLimitPoints, IsSkillPermGranted): jobchange_level, the Plagiarism copy (design check S-3)
-    // and granted_skill_<id>.  The query selects the same set (a prefix compare, no LIKE); this repeats it on the rows read
+    // and granted_skill_<id>.  The query selects the same set (a prefix compare, no LIKE); this repeats it on the rows read.  MW-DEV chunk 31-B23: the
+    // test is ROWOWMod::IsSkillTreeVariableName (below), which the lent part's load (LoadLentIdentity) shares
     bool IsTreeVariableName(std::string const& lowerName)
     {
-        return lowerName == "jobchange_level" || lowerName == ToLowerText(ROWOW_SKILL_VAR_PLAGIARISM) || lowerName == ToLowerText(ROWOW_SKILL_VAR_PLAGIARISM_LV) ||
-            lowerName.rfind("granted_skill_", 0) == 0;
+        return ROWOWMod::IsSkillTreeVariableName(lowerName);
     }
 
     // From memory only (IsLoginRefused may read the database at its first call): true when decided and not refused
@@ -444,6 +444,13 @@ namespace
     }
 }
 
+bool ROWOWMod::IsSkillTreeVariableName(std::string const& lowerName)
+{
+    // MW-DEV chunk 35-R1b's set (moved here by MW-DEV chunk 31-B23, unchanged): jobchange_level, the Plagiarism pair and granted_skill_<id>
+    return lowerName == "jobchange_level" || lowerName == ToLowerText(ROWOW_SKILL_VAR_PLAGIARISM) || lowerName == ToLowerText(ROWOW_SKILL_VAR_PLAGIARISM_LV) ||
+        lowerName.rfind("granted_skill_", 0) == 0;
+}
+
 void ROWOWMod::RequestROSkillView(Player* player, uint32 classKey)
 {
     // The command's, the world thread: the state is made here (design check N-4), so a callback on a map thread never adds to CustomData
@@ -472,7 +479,7 @@ std::shared_ptr<ROWOWSkillViewShared> ROWOWMod::GetROSkillViewShared(Player* pla
 }
 
 void ROWOWMod::NoteROPutAwayCommitDone(WorldSession* session, ObjectGuid guid, std::shared_ptr<ROWOWSkillViewShared> const& shared, ObjectGuid::LowType putAwayID,
-    bool isCommitted)
+    bool isCommitted, char const* why)
 {
     // The put away's AfterComplete (the session's callbacks: the world thread, or the player's map thread).  The count first, on the object the swap
     // counted on, whatever became of the player (never below 0, never another state's)
@@ -485,8 +492,8 @@ void ROWOWMod::NoteROPutAwayCommitDone(WorldSession* session, ObjectGuid guid, s
             shared->PendingPutAwayCommits.erase(pendingIter);
     }
     if (isCommitted == false)
-        LOG_ERROR("module.ROWOW", "ROWOWMod::SwapIdentityInUse: the save of identity {} put away by character {} did not commit (the database logged why)", putAwayID,
-            guid.GetCounter());
+        LOG_ERROR("module.ROWOW", "ROWOWMod::{}: the save of identity {} put away by character {} did not commit (the database logged why)", // (MW-DEV chunk 31-B23,
+            why != nullptr ? why : "SwapIdentityInUse", putAwayID, guid.GetCounter()); // design check N5: the counted commit's caller, SwapIdentityInUse for the swap)
     if (shared->IsReading == false || shared->WaitingID != putAwayID || shared->PendingPutAwayCommits.count(putAwayID) != 0)
         return;
     // A view read of that identity waited for this commit: issued now, if the player can still be answered

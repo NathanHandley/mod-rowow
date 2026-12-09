@@ -454,6 +454,24 @@ namespace
             links->IsRefillPending = true;
         }
 
+        // MW-DEV chunk 31-B23 (B23-PLAN 5.4, C2, C3; core 31-B22's final answers 3a-3d): the lent Secondary changed.  Flags only, memory accessors only, on
+        // whatever thread runs the player (a switch's tail, a border's old map after the form was left, a setter, possibly in a form): no database, no
+        // switch, no setter, no packet, no spell or status refresh, no mark.  The session update drops and loads (UpdateLentIdentity), or the body swap
+        // does.  A detached part lends nothing at once (the merged skill reads test it).  LendsSecondaryClass is not overridden: every Ragnarok class lends
+        void OnClassLentChanged(Player* player, uint8 slot, MWClassId cls, bool lent) override
+        {
+            if (ROWOW->IsEnabled == false || player == nullptr || cls.world != MW_WORLD_MIDGARD || slot != MW_CLASS_SLOT_SECONDARY)
+                return;
+            ROWOWClassLinks* links = ROWOW->GetClassLinksInMemory(player);
+            if (links == nullptr)
+                return;
+            links->IsLentSelectPending = true;
+            links->LentRetryTick = 0;
+            if (lent == false)
+                if (ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"); body != nullptr && body->Lent != nullptr && body->Lent->ClassID == cls.id)
+                    body->Lent->IsLentDetached = true;
+        }
+
         bool OwnsClassProgress(uint16 /*classId*/) const override { return true; }
 
         bool SetClassLevelByCore(Player* player, MWClassId cls, uint8 level, std::string* refusal) override
@@ -572,6 +590,7 @@ namespace
         }
         else
             lines.push_back("Ragnarok identities known: the summaries are not loaded");
+        ROWOW->AddLentInfoLines(player, lines, false); // MW-DEV chunk 31-B23 (B23-PLAN 11): "Ragnarok identity lent: ..."
         if (links == nullptr || links->LinksByClassID.empty() == true)
         {
             lines.push_back(Acore::StringFormat("Ragnarok classes: none linked{}", links == nullptr ? " (links not loaded)" : ""));
@@ -597,6 +616,7 @@ namespace
             std::string recordText = row != nullptr ? Acore::StringFormat("record ({}, {}) L{} xp {} peak {}", uint32(MW_WORLD_MIDGARD), classID, uint32(row->level), row->xp,
                 uint32(row->peakLevel)) : Acore::StringFormat("record ({}, {}) NONE", uint32(MW_WORLD_MIDGARD), classID);
             bool const isInUse = link.IdentityID == identity->IdentityID;
+            bool const isLent = identity->Lent != nullptr && link.IdentityID == identity->Lent->IdentityID; // MW-DEV chunk 31-B23 (B23-PLAN 11)
             uint32 jobID = 0;
             uint32 baseLevel = 0;
             uint32 baseExp = 0;
@@ -622,7 +642,7 @@ namespace
                 if (recordSummaries->RecordedSlotIdentityIDs[slotIndex] == link.IdentityID)
                     placeText = Acore::StringFormat("save {}", slotIndex + 1);
             lines.push_back(Acore::StringFormat("Ragnarok class {} {}: {} / identity {} ({}, {}, {}) job {} base {} exp {}: {}; linked by {} at {}", classID,
-                GetROClassName(classID), recordText, link.IdentityID, isInUse == true ? "in use" : "held", placeText, isInUse == true && hasValues == true ? "memory" :
+                GetROClassName(classID), recordText, link.IdentityID, isInUse == true ? "in use" : (isLent == true ? "lent" : "held"), placeText, isInUse == true && hasValues == true ? "memory" :
                 (hasValues == true ? "its row" : "no row"), jobID, baseLevel, baseExp, compareText, link.Source == ROWOW_CLASS_LINK_SOURCE_FILL ? "the fill" :
                 (link.Source == ROWOW_CLASS_LINK_SOURCE_NEW ? "a class taken new" : (link.Source == ROWOW_CLASS_LINK_SOURCE_PLACEMENT ? "placement" :
                 "a class taken (adopted)")), link.LinkedAt));
@@ -1087,7 +1107,7 @@ bool ROWOWMod::CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 s
     // So on a Ragnarok map a Ragnarok class becomes the Primary only when it is played by the identity in use: its link is that identity, or it has no
     // link and the identity in use is open to it (IsInUseIdentityOpenForClass: LinkClassIdentity then links it to that identity).  A class linked to
     // another identity (made or not: the form would play the identity in use under another's level) is refused.  A Secondary never selects an
-    // identity (D404).  reason: the player's text.  Memory only: links not read yet answer yes (as before).  MW-DEV chunk R1: "open" is the one
+    // identity (D404): MW-DEV chunk 31-B23 (B23-PLAN 10.1), a Secondary selects the lent part, which the session update loads.  reason: the player's text.  Memory only: links not read yet answer yes (as before).  MW-DEV chunk R1: "open" is the one
     // eligibility test (IsIdentityEligibleForClass: a Baby as its adult job, the Valkyrie's memo, the roles and alignment), so the gate and the linker agree
     if (IsEnabled == false || player == nullptr || slot != MW_CLASS_SLOT_PRIMARY || IsROMap(mapID) == false)
         return true;
@@ -1572,7 +1592,8 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     // refused login never)
     if (links == nullptr || (links->IsCheckPending == false && links->IsReportPending == false && links->IsIdentitySelectPending == false &&
         links->ClosedClassIDsToMail.empty() == true && links->IsClosedCheckPending == false && links->AdoptionClassIDs.empty() == true &&
-        links->IsRefillPending == false && links->IsStartStorePending == false && links->IsFormEntryPending == false) || IsLoginRefused(player) == true)
+        links->IsRefillPending == false && links->IsStartStorePending == false && links->IsFormEntryPending == false &&
+        links->IsLentSelectPending == false) || IsLoginRefused(player) == true) // (MW-DEV chunk 31-B23: the lent part, B23-PLAN 5.3)
         return;
     if (player->IsInWorld() == false || player->IsBeingTeleported() == true || player->IsClassSwitchPending() == true || player->IsProfileSwapReloading() == true ||
         player->GetSession() == nullptr || player->GetSession()->PlayerLoading() == true || player->GetSession()->PlayerLogout() == true)
@@ -1633,6 +1654,19 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
             links->ClosedClassIDsToMail.erase(classID);
             links->ClosedMailSaveRequests = 0; // Done with this class however it ended: the next one gets its own two saves
         }
+    }
+    // MW-DEV chunk 31-B23 (B23-PLAN 5.1 L3, 5.3; design check S6 a): the lent part, when the body already is the wanted one (the active Ragnarok class's
+    // link is the identity in use).  When the body must change first, the swap below reads the part (L2).  A load or drop UpdateLentIdentity deferred
+    // (a cast, a teleport) is tried again every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS from LentRetryTick.  Before the identity select's same-ID branch, which
+    // clears IsIdentitySelectPending and returns
+    if (links->IsLentSelectPending == true || links->IsIdentitySelectPending == true)
+    {
+        uint16 const activeClassID = GetActiveROClassID(player);
+        ObjectGuid::LowType const activeLinkID = activeClassID != 0 ? GetClassLinkInMemory(player, activeClassID) : 0;
+        bool const isRetryDue = links->IsIdentitySelectPending == true || links->LentRetryTick == 0 ||
+            GetTick() - links->LentRetryTick >= ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS;
+        if (activeLinkID == identity->IdentityID && (activeClassID == 0 || links->LinksByClassID.count(activeClassID) != 0) && isRetryDue == true)
+            UpdateLentIdentity(player, *identity, "the session update", ROWOW_LENT_LOAD_SESSION);
     }
     // MW-DEV chunk R3's fix batch (R3-REVIEW S4): a pending form entry goes on too (a retry: the identity select was done, EnterROForm was refused)
     bool const isFormEntryRetry = links->IsIdentitySelectPending == false;

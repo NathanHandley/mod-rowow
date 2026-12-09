@@ -765,7 +765,7 @@ uint16 ROWOWMod::PCCalcSkillTreeNormalizeJob(ROWOWIdentity const& identity) cons
     return normalizedJobID;
 }
 
-void ROWOWMod::PCCalcSkillTree(ROWOWIdentity& identity) const
+void ROWOWMod::PCCalcSkillTree(ROWOWIdentity& identity, uint32 treeBaseLevel) const
 {
     // pc_calc_skilltree: the skills of the (normalized) job's tree it may learn or use now, those whose needed skills it learned and
     // whose base and job levels it reached, found again until no more are added.  Quest and wedding skills only once learned; spirit skills
@@ -785,6 +785,7 @@ void ROWOWMod::PCCalcSkillTree(ROWOWIdentity& identity) const
     auto treeIter = SkillTreesByJobID.find(jobID);
     if (treeIter == SkillTreesByJobID.end())
         return;
+    uint32 const baseLevel = treeBaseLevel != 0 ? treeBaseLevel : identity.BaseLevel; // MW-DEV chunk 31-B23 (B23-PLAN 3, Q3): a lent part's, the body's
     auto getLearnedLevel = [&identity](uint16 skillID) -> uint16
     {
         auto levelIter = identity.SkillLevelsByID.find(skillID);
@@ -816,7 +817,7 @@ void ROWOWMod::PCCalcSkillTree(ROWOWIdentity& identity) const
                         break;
                     }
                 }
-                if (identity.BaseLevel < entry.BaseLevel || identity.JobLevel < entry.JobLevel)
+                if (baseLevel < entry.BaseLevel || identity.JobLevel < entry.JobLevel)
                     isFailed = true;
                 if (isFailed == true)
                     continue;

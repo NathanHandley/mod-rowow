@@ -380,6 +380,11 @@ struct ROWOWDataTable
 #define ROWOW_SPELL_WORLD_RETURN                    200015  // The world travel spell as the RO world's spell book shows it, World Return
 #define ROWOW_WORLD_TRAVEL_REQUEST_TIME_IN_MS       15000   // How long the Ragnarok page's Enter button lets the world travel spell start and finish
 #define ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS           10000   // MW-DEV chunk R3 (R3-REVIEW S4): how often the session update tries a pending form entry again
+// MW-DEV chunk 31-B23 (B23-PLAN 5.1): where UpdateLentIdentity runs.  The arrival and the swap only derive (the caller's own flow sends: no send inside
+// a login or a swap, R7a); the session update refreshes the form and sends the trees.  The swap has flushed already
+#define ROWOW_LENT_LOAD_ARRIVAL                     1       // L1: OnPlayerSendInitialPacketsBeforeAddToMap, before EnterROForm
+#define ROWOW_LENT_LOAD_SWAP                        2       // L2: SwapIdentityInUse, after the body's rows are read
+#define ROWOW_LENT_LOAD_SESSION                     3       // L3: UpdateClassIdentity
 #define ROWOW_FORM_REFUSAL_LOG_TIME_IN_MS           60000   // MW-DEV chunk R3 (R3-REVIEW N2): EnterROForm's refusal for the empty or an unlinked identity, at most once per this
 #define ROWOW_IDENTITY_NEW_HP_SP                    0x7FFFFFFF // A new identity's HP and SP, past any maximum: full on its first arrival
 #define ROWOW_SPELL_ID_FIXED_END                    200099  // The fixed RO spells end here (generated ones follow)
@@ -2457,6 +2462,22 @@ struct ROWOWIdentity : public DataMap::Base
     std::vector<uint32> HiddenSpellIDs; // The character's spells the client was told to forget for the form
     std::vector<uint32> SuspendedPassiveSpellIDs; // The passive auras of those, taken off for the form and cast again on leaving it
     uint32 StowedPetNumber = 0; // The character's pet put away for the form (its temporarily unsummoned pet number, taken so nothing summons it in the form)
+
+    // MW-DEV chunk 31-B23 (B23-PLAN Revision 1 section 2; core 31-B22 Player::IsClassLent): a Ragnarok Primary and a Ragnarok Secondary are one
+    // Ragnarok character.  The identity in use (the Primary's link) is the body; the Secondary's link is loaded beside it as Lent, a narrow object
+    // (LoadLentIdentity: job, base and job levels and exp, status and skill points, its skill rows and its tree's variables only) that lends its job
+    // tree, its learned levels and its free skill points.  Only a member of the body: nothing generic finds it (CustomData holds the body), and it dies
+    // with the body (SwapIdentityInUse and .ro identity reset erase the body after the save that writes it: AppendLentIdentityRows).  Its own flags:
+    // IsLent on the lent object; IsLentJobChanged (job level, job exp, skill points) and IsLentBaseChanged (base level, base exp, status points) pick
+    // its narrow UPDATEs, AreSkillsChanged its skill rows; IsLentDetached: the core said the class is no longer lent (OnClassLentChanged false), so it
+    // lends nothing from now on and waits for the session update's drop (or the swap's).  LentSkillLevelsByID: on the body, the lent tree's usable
+    // levels (RefreshLentSkills, derived, never saved), read by the merged PCCheckSkill only while Lent is attached
+    bool IsLent = false;
+    bool IsLentJobChanged = false;
+    bool IsLentBaseChanged = false;
+    bool IsLentDetached = false;
+    std::unique_ptr<ROWOWIdentity> Lent;
+    std::map<uint16, uint16> LentSkillLevelsByID;
 };
 
 // MW-DEV stage 10 chunk 10.3 (MWDevNotes research 15 section 3.2; ROWOW_ClassHandler.cpp): a WoW character's Ragnarok classes and the identity each one
@@ -2529,6 +2550,12 @@ struct ROWOWClassLinks : public DataMap::Base
     std::set<uint16> AdoptedClassIDs; // Classes whose identity's marker reads adopted_at != 0 (the refill's and the start store's gate)
     bool IsRefillPending = false; // The empty bag places of the adopted classes' loaded inventories get Adventurer's Bags (a login, a switch's end, an adoption)
     bool IsStartStorePending = false; // The identity in use has a start store waiting (ROWOWIdentity::IsStartStorePending's mirror, for the early return)
+    // MW-DEV chunk 31-B23 (B23-PLAN 2.1, 5.3): the lent part is to be looked at again (the core's OnClassLentChanged, a body reset, a load or drop the
+    // session update deferred while casting or teleporting).  Here, not on ROWOWIdentity, which a swap makes again.  The session update does it once the
+    // body is the wanted one (UpdateLentIdentity); a deferral retries every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS from LentRetryTick (GetTick, 0 at once).
+    // Cleared when a load or drop finishes, or when nothing is wanted and nothing is loaded
+    bool IsLentSelectPending = false;
+    uint64 LentRetryTick = 0;
     // A trigger: the class is looked at again at once (its back-off cleared)
     void RequestAdoption(uint16 classID)
     {
@@ -3452,6 +3479,29 @@ public:
     // world thread, with the maps idle.  The new identity
     ROWOWIdentity* SwapIdentityInUse(Player* player, ObjectGuid::LowType identityID,
         std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)> const& appendRows = std::function<void(CharacterDatabaseTransaction, ROWOWIdentity&)>());
+    // MW-DEV chunk 31-B23 (B23-PLAN Revision 1 sections 2-5, 7, 11; ROWOW_Identity.cpp): the lent part's life.
+    // - GetWantedLentID: memory only.  The Secondary's link when the core lends it (Player::IsClassLent(MW_CLASS_SLOT_SECONDARY), a Midgard class), the
+    //   Primary is a Midgard class whose link is the body (not 0; made or not), and that link is neither 0 nor the body's; else 0.
+    // - LoadLentIdentity: the world thread, after a flush (the caller's).  Its row's job, levels, exp and points, its skill rows and the tree's variables
+    //   (jobchange_level, the Plagiarism pair, granted_skill_*), never anything else; no row: Exists false (it lends nothing; no row is ever made).
+    // - AppendLentRows / AppendLentIdentityRows: the saver, memory only, any thread (the character's save hook, the drop's own commit).  Two narrow
+    //   UPDATEs and its skill rows (DELETE, then INSERT ... SELECT from its identity row); never a REPLACE or INSERT of mod_rowow_identity, never
+    //   another column, never keyed by 0 or by the body's ID.  A detached part is written too.
+    // - UpdateLentSummary: its summary's job and base values from memory (never UpdateIdentitySummary, which would take the narrow object's positions).
+    // - UpdateLentIdentity: the one place a lent part is loaded or dropped, at the arrival (L1), the body swap (L2) and the session update (L3); world
+    //   thread only.  ShedLentPart: detach, the derived levels cleared, and what the lent tree alone allowed taken off the body (the swap's step 0 and
+    //   the session update's drop).  CountedCommit: a transaction committed with its identities counted in PendingPutAwayCommits (a view read waits).
+    // - AddLentInfoLines: .mwclass info's lent line (isFull: .ro lent info's skills, merged levels and flags too)
+    ObjectGuid::LowType GetWantedLentID(Player* player, ROWOWIdentity const& body) const;
+    bool LoadLentIdentity(Player* player, ROWOWIdentity& body, ObjectGuid::LowType lentID);
+    void AppendLentRows(Player* player, ROWOWIdentity const& body, ROWOWIdentity& lent, CharacterDatabaseTransaction trans) const;
+    void AppendLentIdentityRows(Player* player, CharacterDatabaseTransaction trans) const;
+    void UpdateLentSummary(Player* player, ROWOWIdentity const& lent) const;
+    void UpdateLentIdentity(Player* player, ROWOWIdentity& body, char const* why, uint8 loadPoint);
+    void ShedLentPart(Player* player, ROWOWIdentity& body, char const* why);
+    void CountedCommit(Player* player, CharacterDatabaseTransaction trans, std::vector<ObjectGuid::LowType> const& countedIDs, char const* why);
+    void AddLentInfoLines(Player* player, std::vector<std::string>& lines, bool isFull) const;
+    static bool IsSkillTreeVariableName(std::string const& lowerName); // ROWOW_Progression.cpp: the variables the tree reads (35-R1b's set)
     void CheckClassProgressAtLoad(Player* player, ROWOWIdentity& identity);
     bool SetClassLevelFromCore(Player* player, uint16 classID, uint8 level, std::string* refusal);
     bool CanSwitchROClass(Player* player, uint8 slot, uint16 toClassID, std::string& reason, bool border = false);
@@ -3646,7 +3696,9 @@ public:
     uint32 PCCalcSkillPoint(ROWOWIdentity const& identity) const; // pc_calc_skillpoint: the points spent
     uint16 PCCalcSkillTreeNormalizeJob(ROWOWIdentity const& identity) const; // pc_calc_skilltree_normalize_job: the job whose tree it may use
     void GetSkillUpLimitPoints(ROWOWIdentity const& identity, int32& firstJobSkillPointsOut, int32& secondJobSkillPointsOut) const; // skillup_limit's
-    void PCCalcSkillTree(ROWOWIdentity& identity) const; // pc_calc_skilltree
+    // pc_calc_skilltree.  MW-DEV chunk 31-B23 (B23-PLAN 3, Q3): treeBaseLevel, when not 0, is the base level the tree's needs are tested at (a lent
+    // part's tree is tested at the body's base level; its own BaseLevel keeps its row's value)
+    void PCCalcSkillTree(ROWOWIdentity& identity, uint32 treeBaseLevel = 0) const;
     bool PCSkillUp(Player* player, uint16 skillID); // pc_skillup
     // pc_skill (ADDSKILL_PERMANENT): a quest NPC or a GM sets a skill's level.  isAnnounced (a script's grant: a quest NPC, a wedding): a level it
     // didn't have is told in chat, "You have learned First Aid." (Nathan 2026-11-12)
@@ -3695,7 +3747,7 @@ public:
     void SendROSkillViewCapability(Player* player);
     std::shared_ptr<ROWOWSkillViewShared> GetROSkillViewShared(Player* player);
     void NoteROPutAwayCommitDone(WorldSession* session, ObjectGuid guid, std::shared_ptr<ROWOWSkillViewShared> const& shared, ObjectGuid::LowType putAwayID,
-        bool isCommitted);
+        bool isCommitted, char const* why = "SwapIdentityInUse"); // MW-DEV chunk 31-B23 (design check N5): why, the counted commit's caller
 
     // The RO skill engine (ROWOW_SkillEngine.cpp): the port of rAthena's skill use (skill.cpp, and unit.cpp's casting).  An RO skill level is
     // a WoW spell that only shows the cast; ROWOW_SkillSpellScript hands it here: the cast conditions and costs, the cast time and after-cast

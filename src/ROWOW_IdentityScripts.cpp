@@ -435,7 +435,13 @@ public:
         if (isROMap == true && identity->IsInForm == true)
             ROWOW->SendROFormClientSpellsAndActions(player, *identity); // From one RO map to another: the form's again
         else if (isROMap == true)
+        {
+            // MW-DEV chunk 31-B23 (B23-PLAN 5.1 L1, C4; design check S2): the lent part before the form's spells and buttons, only when the form is being
+            // entered here (the core's login load is silent: GetWantedLentID reads IsClassLent).  An arrival already in the form leaves a waiting change
+            // to the session update, which regrants and sends (L3).  A World Travel arrival read it inside the swap above (L2); this then has nothing to do
+            ROWOW->UpdateLentIdentity(player, *identity, "the arrival", ROWOW_LENT_LOAD_ARRIVAL);
             ROWOW->EnterROForm(player);
+        }
         else if (identity->IsInForm == true)
             ROWOW->LeaveROForm(player);
         ROWOW->SendWorldTravelSpellsToClient(player); // The client was just sent every spell, the travel spells too
@@ -771,6 +777,7 @@ public:
             return;
         ROWOW->SaveIdentity(player, trans, values.IsInventorySaved);
         ROWOW->AppendPendingTripReturnPosition(player, trans); // MW-DEV chunk R3's fix batch (R3-REVIEW S1 b): a deferred Midgard entry's way back
+        ROWOW->AppendLentIdentityRows(player, trans); // MW-DEV chunk 31-B23 (B23-PLAN 4.2): the lent part's narrow rows, in the same transaction
     }
 
     bool OnPlayerCanLoseDurability(Player* player) override
@@ -1313,6 +1320,12 @@ public:
             { "reset", HandleROIdentityResetCommand, SEC_GAMEMASTER, Console::No },
         };
 
+        // MW-DEV chunk 31-B23 (B23-PLAN 11): the lent part of the selected player (or your own)
+        static ChatCommandTable lentCommandTable =
+        {
+            { "info", HandleROLentInfoCommand, SEC_GAMEMASTER, Console::No },
+        };
+
         // MW-DEV chunk R1 (research 15e 4.4): the placement of the selected player's (or your own) Ragnarok identities; online only
         static ChatCommandTable placementCommandTable =
         {
@@ -1494,6 +1507,7 @@ public:
             { "sclist",   HandleROStatusChangeListCommand, SEC_GAMEMASTER, Console::No },
             { "striprate", HandleROStripRateCommand, SEC_GAMEMASTER, Console::No },
             { "identity", identityCommandTable },
+            { "lent",     lentCommandTable },
             { "placement", placementCommandTable },
             { "carried",  carriedCommandTable },
             { "npc",      npcCommandTable },
@@ -3898,6 +3912,22 @@ public:
         return true;
     }
 
+    // MW-DEV chunk 31-B23 (B23-PLAN 11): GM .ro lent info, the lent part of the selected player (or your own): its line, its learned skills, the levels
+    // in both trees and its flags.  Memory only
+    static bool HandleROLentInfoCommand(ChatHandler* handler)
+    {
+        if (IsModuleOffRefused(handler) == true)
+            return false;
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr)
+            return false;
+        std::vector<std::string> lines;
+        ROWOW->AddLentInfoLines(player, lines, true);
+        for (std::string const& line : lines)
+            handler->SendSysMessage(line);
+        return true;
+    }
+
     static bool HandleROIdentityResetCommand(ChatHandler* handler)
     {
         // MW-DEV chunk W3b phase B (Nathan O-162: "identity reset shouldn't delete the player's bags or items, just reset progress"; O-223..O-227;
@@ -3958,7 +3988,11 @@ public:
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
         player->SaveToDB(trans, false, false);
         ROWOW->DeleteIdentityProgressRows(oldIdentity->IdentityID, trans);
-        CharacterDatabase.CommitTransaction(trans); // Before the new identity's save, which is queued after it
+        // Before the new identity's save, which is queued after it.  MW-DEV chunk 31-B23 (B23-PLAN 5.6; design check N2): the save above wrote the body's
+        // lent part (the hook), which dies with the body below: its ID is counted (CountedCommit, the same queue and order), so a view read of it waits for
+        // this commit.  The lent identity's rows stay (only the body is reset); the session update reads the part again for the new body
+        ObjectGuid::LowType const lentID = oldIdentity->Lent != nullptr && oldIdentity->Lent->Exists == true ? oldIdentity->Lent->IdentityID : 0;
+        ROWOW->CountedCommit(player, trans, { lentID }, "HandleROIdentityResetCommand");
         ROWOWScriptVariables accountVariables = oldIdentity->AccountVariables;
         bool const isAccountDeleted = oldIdentity->IsAccountDeleted; // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW Q1): kept with the account's variables
         ObjectGuid::LowType identityID = oldIdentity->IdentityID;
@@ -4020,6 +4054,8 @@ public:
         ROWOW->ActivateIdentityEquipment(player, *identity);
         if (wasInForm == true)
             ROWOW->EnterROForm(player);
+        if (ROWOWClassLinks* links = ROWOW->GetClassLinksInMemory(player)) // MW-DEV chunk 31-B23 (B23-PLAN 5.6): the lent part back at the session update
+            links->IsLentSelectPending = true;
         ROWOW->SendSpriteJobsToClient(player); // With no identity left in any slot, the options page's job sprite is off
         ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M6): the reset identity's row (not made: count 0) and its summary gone
         LOG_INFO("module.ROWOW", "{} ({}): Ragnarok identity {} reset (progress only, O-162): its bags, items, worn set, cart ({} slots used) and family are kept",
