@@ -71,6 +71,18 @@ ROWOW.WeightLimit = 0
 
 ###################################################################################################
 #
+# 	ROWOW.StatusPointsAnywhere
+#		Whether a Ragnarok character's status points (RO's Status window arrows, .ro statup) can be
+#		spent out of the Ragnarok form too, as its skill points can.  1: anywhere its class is the
+#		active Ragnarok class in a class slot.  0: only in the form (out of it the status is read-only)
+#	Default: 1
+#
+###################################################################################################
+
+ROWOW.StatusPointsAnywhere = 1
+
+###################################################################################################
+#
 # 	ROWOW.DisabledMap.Relocate
 #		Takes a player out of a map disabled with `.disable add map` (once `.reload disables` or a
 #		restart puts it in effect), and out of one it logs in to.  Players are kept out of

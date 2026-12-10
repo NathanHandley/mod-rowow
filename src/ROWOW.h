@@ -2789,6 +2789,9 @@ public:
     uint32 ConfigGroundSnapCheckIntervalInMS = 1000;
     float ConfigGroundSnapTolerance = 0.15f;
     uint32 ConfigCorpseTimeInMS = 3000; // How long a monster's body stays, as RO's fades
+    // MW-DEV chunk R7a2 (O-281, default per O-091/O-140; T575): ROWOW.StatusPointsAnywhere, read at the config load.  1 (default): status points are spent
+    // out of the form too (.ro statup, CanRaiseROStatusNow; ROWOWSTATUS field 12 says 1).  0: read-only out of the form, as R7a built it
+    bool ConfigIsStatusPointsAnywhere = true;
     bool ConfigIsWeightLimited = false; // ROWOW.WeightLimit: RO's weight limit (Nathan 2026-11-10: none).  A character has none in any case (nothing
                                         // weighs anything: scripts' Weight is 0, checkweight passes, no overweight status); this is the cart's
     float CellSize = 1.05f; // Yards in an RO cell (from the map grids), for placing skill cells off the RO maps
@@ -3408,9 +3411,16 @@ public:
     // Tells the client's RO interface the identity's levels, exp, stats and status (the RO_Identity addon, ROWOWSTATUS prefix).  MW-DEV chunk R7a
     // (research 15e W.2, D641; R7a-PLAN 2.2): out of the form too, worked out at the send, for the identity in use when it is the linked identity of the
     // active seated Ragnarok class (CanSendROStatusOutOfForm); then a trailing field 11, that seat's class key (GetROStatusClassKey).  Memory only: never
-    // GetIdentity (no lazy load, no database).  isRequest: .ro status and .ro sync, which reuse an out-of-form status worked out less than 1 s before
+    // GetIdentity (no lazy load, no database).  isRequest: .ro status and .ro sync, which reuse an out-of-form status worked out less than 1 s before.
+    // MW-DEV chunk R7a2: then field 12, "1" when the status points can be spent where the player is (in the form; out of it with
+    // ROWOW.StatusPointsAnywhere), else "0": a capability, not "now" (the swap's own send goes out while its select is still pending)
     void SendROStatusToClient(Player* player, bool isRequest = false);
     bool CanSendROStatusOutOfForm(Player* player, ROWOWIdentity const& identity) const;
+    // MW-DEV chunk R7a2 (O-281; B23's CanSpendROSkillsNow as the model): .ro statup's test.  In the form: true (as before).  Out of it: the switch
+    // (ROWOW.StatusPointsAnywhere), the status sendable out of the form (CanSendROStatusOutOfForm: made, not 0, the active seat's linked identity, login
+    // decided, worn set in use) and nothing waiting (CanSpendROSkillsNow: no identity select, no form entry).  The body only: .ro statup names no class,
+    // and a lent part has no status block.  Memory only
+    bool CanRaiseROStatusNow(Player* player, ROWOWIdentity const& identity) const;
     // The active seated Ragnarok class's key (the Primary's, else the Secondary's: GetActiveROClassID's seat) when its class is the identity's ClassID,
     // else 0.  The record's key, never assumed equal to the class id (35-R1b)
     static uint32 GetROStatusClassKey(Player const* player, ROWOWIdentity const& identity);

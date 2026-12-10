@@ -1575,7 +1575,13 @@ ROWOWClassReportResult ROWOWMod::ReportClassFacts(Player* player, ObjectGuid::Lo
             return ROWOW_CLASS_REPORT_UNLINKED;
         MWActiveClass const& primary = player->GetPrimaryClass();
         if (primary.IsSet() == true && primary.cls == MWClassId(MW_WORLD_MIDGARD, classID))
+        {
+            // MW-DEV chunk R7a2 (T575, optional): why a report waits.  DEBUG (Logger.module at 4 hides it); it can repeat at each session update while the
+            // swap waits (ReportShedLentParts puts the entry back)
+            LOG_DEBUG("module.ROWOW", "{} ({}): identity {}'s class {} report waits: the class is the seated Primary and identity {} is the body in use",
+                player->GetName(), player->GetGUID().GetCounter(), identityID, classID, body != nullptr ? body->IdentityID : 0);
             return ROWOW_CLASS_REPORT_WAITS_PRIMARY;
+        }
     }
     uint8 const level = uint8(std::clamp<uint32>(baseLevel, 1, 255));
     MWClassRecordRow const* row = player->GetClassRecord(MW_WORLD_MIDGARD, classID);
