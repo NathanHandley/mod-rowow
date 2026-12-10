@@ -1042,8 +1042,14 @@ bool ROWOWMod::GetPlayerDumpRefusingCharacter(std::vector<ObjectGuid::LowType> c
             ids.push_back(guid);
     if (ids.empty() == true || AreCarriedSetCutTablesReady() == false)
         return false;
+    // MW-DEV O-295 fix 1 (Nathan, TODO T749): an EMPTY Adventurer's Bag (the start bag at a bag place, nothing pending inside it) does not block: the
+    // destination gives fresh ones.  Any other pending row still does, and so does a row whose item_instance is gone (fails closed); with no start bag
+    // template loaded every row blocks, as before
     QueryResult result = CharacterDatabase.Query("SELECT COUNT(*) AS `n`, MIN(`m`.`guid`) AS `first` FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`guid` IN ({}) "
-        "AND `m`.`adopted_at` = 0 AND EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_pending` `p` WHERE `p`.`identity` = `m`.`identity`)", JoinIDs(ids));
+        "AND `m`.`adopted_at` = 0 AND EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_pending` `p` LEFT JOIN `item_instance` `ii` ON `ii`.`guid` = `p`.`item` "
+        "WHERE `p`.`identity` = `m`.`identity` AND NOT (COALESCE(`ii`.`itemEntry`, 0) = {} AND {} <> 0 AND `p`.`bag` = 255 "
+        "AND NOT EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_pending` `c` WHERE `c`.`identity` = `p`.`identity` AND `c`.`bag` = `p`.`slot`)))",
+        JoinIDs(ids), StartBagItemTemplateID, StartBagItemTemplateID);
     if (!result)
         return true;
     Field* fields = result->Fetch();
