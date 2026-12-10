@@ -3978,7 +3978,7 @@ public:
     int32 GetFollowerDamageLogFlag(Unit const* attacker) const; // mob_log_damage's flag
     // MW-DEV4 RO-QUEUE 21a (Nathan O-119; 21a-PLAN): the homunculus is a module guardian of summon properties 6991 (E:\MW\SHARED.md section 11 "Module
     // guardians"), so the stock pet frame and bar show and command it.  FollowerAI stays its only brain; its core react state stays passive
-    void RegisterHomunculusGuardian(); // OnAfterConfigLoad(reload = false), the module on: MWModuleGuardians::Register(6991, world 1, keep on owner death)
+    void RegisterHomunculusGuardian(); // OnAfterConfigLoad(reload = false), the module on: MWModuleGuardians::Register(6991, world 1, keep on owner death, no owner combat)
     bool HomPetCommand(Player* sd, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target); // OnPlayerBeforePetCommand for a world 1 guardian (always true)
     void HomOnCoreDespawn(Creature* md); // Its creature's OnDespawn with the tag still on: the core removed it (Lane Core C-1: never the Player)
     uint8 HomGetStance(ROWOWHomunData const& hd) const; // The bar's stance, the class's temperament until one is picked

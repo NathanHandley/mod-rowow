@@ -309,7 +309,7 @@ void ROWOWMod::RegisterHomunculusGuardian()
 {
     // MW-DEV4 RO-QUEUE 21a (21a-PLAN 2.2): before MWModuleGuardians::Freeze, which checks the row against the store and drops it with an ERROR when the
     // converted SummonProperties.dbc is missing (it ships with or before this module).  Not KEEP_THROUGH_SWITCH (the Integrator's rule, 21a-PLAN 9)
-    MWModuleGuardians::Register(ROWOW_SUMMONPROPERTIES_HOMUNCULUS, MW_WORLD_MIDGARD, MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH);
+    MWModuleGuardians::Register(ROWOW_SUMMONPROPERTIES_HOMUNCULUS, MW_WORLD_MIDGARD, MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH | MW_MODULE_GUARDIAN_NO_OWNER_COMBAT); // RO has no combat state: the homunculus never puts its master in WoW combat (21A-PROOF H16, core 8k C1c)
 }
 
 void ROWOWMod::HomCheckGuardianRow()
