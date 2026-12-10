@@ -1939,6 +1939,13 @@ bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID, 
     if (wasPageShown == true)
         SendRagnarokPageToClient(player);
     SendROStatusToClient(player);
+    // MW-DEV chunk N6 (F2DEP-REVIEW N6): a body whose status is not sent out of the form (the empty identity after an unseat, an unmade one, a worn set
+    // not yet in use: SendROStatusToClient's own gate, CanSendROStatusOutOfForm) leaves the client's last ROWOWSTATUS standing, field 12 "1" keyed to the
+    // class just unseated (the arrival repair's switch, an out-of-form login that unseats).  ROWOWFORM 0 restates "out of the form", and RO_Identity
+    // clears canRaise on it (RO_Identity_OnFormChanged).  Once per swap (the early return above), off the Ragnarok maps only (GetIdentityChangeBlockedText);
+    // not the Midgard entry, whose EnterROForm follows at once.  A later status of this body sets field 12 again
+    if (isMidgardEntry == false && identity->IsInForm == false && CanSendROStatusOutOfForm(player, *identity) == false)
+        SendROFormStateToClient(player);
     SendLentTreesToClient(player, *identity, true); // MW-DEV chunk 31-B23 (B23-PLAN 5.2 step 6, L2): the new body's lent tree (or an empty one) and ROWOWTREES
     SendHairToClient(player);
     SendSpriteJobsToClient(player);

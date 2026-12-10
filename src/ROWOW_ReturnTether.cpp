@@ -451,7 +451,11 @@ public:
 
     void OnAuraRemove(Unit* unit, AuraApplication* aurApp, AuraRemoveMode mode) override
     {
-        if (ROWOW->ReturnTetherSpellID == 0 || unit == nullptr || unit->IsPlayer() == false || aurApp == nullptr || aurApp->GetBase()->GetId() != ROWOW->ReturnTetherSpellID)
+        if (unit == nullptr || aurApp == nullptr)
+            return;
+        // MW-DEV chunk FLAG-S2 fix batch: mod-rowow's one OnAuraRemove hook, so the status engine's re-assert rides on it (any unit, any aura)
+        ROWOW->ReassertUnitFlagsAfterAuraRemove(unit, aurApp->GetBase());
+        if (ROWOW->ReturnTetherSpellID == 0 || unit->IsPlayer() == false || aurApp->GetBase()->GetId() != ROWOW->ReturnTetherSpellID)
             return;
         ROWOW->OnReturnTetherAuraRemoved(unit->ToPlayer(), mode == AURA_REMOVE_BY_CANCEL, mode == AURA_REMOVE_BY_EXPIRE);
     }

@@ -27,6 +27,17 @@ unsigned char ROWOWGetOwnGender(Unit const* unit);
 // native gender, for every world.  A null player gives GENDER_NONE
 class Player;
 unsigned char ROWOWGetWorldGender(Player const* player, unsigned char world);
+// MW-DEV chunk FLAG: whether RO's status engine holds a unit flag now.  UNIT_FLAG_SILENCED and UNIT_FLAG_PACIFIED are set and cleared by more than
+// one module with no aura (RO's statuses here, mod-everquest's Crouch), so a module that clears one first asks the others whether they still hold
+// it, and leaves it on if one does.  True while the unit is alive and RO holds the flag (SILENCED while a status keeps it from casting, PACIFIED
+// while one keeps it from attacking); a flag with both bits is true when RO holds either.  False for a null or dead unit and for one with no RO
+// status block.  It reads RO's own state, never the flag bit, has no side effects and creates nothing.  Ask one bit at a time.  mod-everquest's side is
+// EverQuestHoldsUnitFlag (EVERQUEST_HAS_HOLDS_UNIT_FLAG); SHARED.md names the holders.  MW-DEV chunk FLAG-S2: a real WoW silence or pacify aura
+// (MOD_SILENCE, MOD_PACIFY, MOD_PACIFY_SILENCE) also holds the flag, so RO's clears keep a bit while a matching aura is on (IsUnitFlagHeldElsewhere).
+// The core's aura handlers ask no module, so RO re-asserts its own flag after such an aura ends (ReassertUnitFlagsAfterAuraRemove)
+#include "Define.h"
+bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag);
+#define ROWOW_HAS_HOLDS_UNIT_FLAG 1
 
 #include "Common.h"
 #include "DatabaseEnvFwd.h"
@@ -3208,6 +3219,9 @@ public:
     // Identity per world (ROWOW_WorldIdentity.cpp, and ROWOW_WorldIdentityEverQuest.cpp for the two that read mod-everquest)
     uint8 GetWorldOfMap(uint32 mapID) const; // ROWOW_WORLD_*
     bool IsNorrathMap(uint32 mapID) const; // One of mod-everquest's maps (false without it)
+    bool IsUnitFlagHeldByEverQuest(Unit const* unit, uint32 flag) const; // MW-DEV chunk FLAG: EverQuestHoldsUnitFlag (false without it, or before it exists)
+    bool IsUnitFlagHeldElsewhere(Unit const* unit, uint32 flag) const; // MW-DEV chunk FLAG-S2: a real WoW aura of the matching type, then IsUnitFlagHeldByEverQuest.  Ask one bit at a time
+    void ReassertUnitFlagsAfterAuraRemove(Unit* unit, Aura const* aura); // MW-DEV chunk FLAG-S2 fix batch: RO's SILENCED/PACIFIED back on after a real silence or pacify aura ends
     uint32 GetEverQuestIdentityLookSpellID(Player* player) const; // The spell whose aura is the character's EverQuest look, 0 for none (the seam for the EQWOW-SoL merge)
     // City of Heroes (ROWOW_WorldIdentityCityOfHeroes.cpp, the one place that reads mod-cityofheroes; all false/nothing without it)
     bool HasCityOfHeroes() const; // mod-cityofheroes is built in and on: Primal Earth and the City of Heroes identity exist
@@ -3443,7 +3457,9 @@ public:
     void RespawnAtSavePoint(Player* player);
     void PCSetRestartValue(Player* player); // pc_setrestartvalue's normal resurrection: back to life with the restart HP and SP
 
-    // Tells the client's RO interface (the RO_Identity addon) whether the player is in the form, under the ROWOWFORM prefix
+    // Tells the client's RO interface (the RO_Identity addon) whether the player is in the form, under the ROWOWFORM prefix.  Senders: CompleteROFormChange
+    // and .ro sync (each followed by a ROWOWSTATUS when the body is sendable), and MW-DEV chunk N6: UseClassIdentity's swap to a body with no status to
+    // send (a 0 alone, so the addon clears canRaise: F2DEP-REVIEW N6; N6-REVIEW N1)
     void SendROFormStateToClient(Player* player) const;
 
     // Tells the client to forget the character's spells and shows the form's action bars.  A far teleport sends the character's own

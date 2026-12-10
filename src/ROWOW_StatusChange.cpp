@@ -361,6 +361,54 @@ ROWOWStatusChange const* ROWOWMod::GetStatusChange(Unit const* unit) const
     return unit != nullptr ? const_cast<Unit*>(unit)->CustomData.Get<ROWOWStatusChange>("ROWOWStatusChange") : nullptr;
 }
 
+bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag)
+{
+    // MW-DEV chunk FLAG (ROWOW.h): RO's own state (IsSilenceSet, IsPacifySet), read from the unit's status block without making one (GetStatusChange
+    // is CustomData.Get; GetDefault would create it).  The state is only refreshed by UpdateStatusChangeOptions, so a dead unit holds nothing
+    if (unit == nullptr || unit->IsAlive() == false)
+        return false;
+    ROWOWStatusChange const* sc = ROWOW->GetStatusChange(unit);
+    if (sc == nullptr)
+        return false;
+    return ((flag & UNIT_FLAG_SILENCED) != 0 && sc->IsSilenceSet == true) || ((flag & UNIT_FLAG_PACIFIED) != 0 && sc->IsPacifySet == true);
+}
+
+bool ROWOWMod::IsUnitFlagHeldElsewhere(Unit const* unit, uint32 flag) const
+{
+    // MW-DEV chunk FLAG-S2 (FLAG-REVIEW S2): whether someone other than RO holds a unit flag now, so RO's status engine leaves it on when its own
+    // status ends.  First a real WoW aura of the matching type, with the core's own test (AuraEffect::HandleAuraModSilence / HandleAuraModPacify
+    // keep the flag while one is on) and the same one mod-everquest's Crouch uses: SILENCED while MOD_SILENCE or MOD_PACIFY_SILENCE is on,
+    // PACIFIED while MOD_PACIFY or MOD_PACIFY_SILENCE is on.  The core gates casting on the flag (Spell::CheckCasterAuras), so clearing it under a
+    // real Silence would let the unit cast through it.  Then the other modules (IsUnitFlagHeldByEverQuest).  Asked per bit; for any unit, dead
+    // or alive, as the core's handlers are.  This is not part of ROWOWHoldsUnitFlag, which reports RO's own state only
+    if (unit == nullptr)
+        return false;
+    if ((flag & UNIT_FLAG_SILENCED) != 0 && (unit->HasSilenceAura() == true || unit->HasPacifySilenceAura() == true))
+        return true;
+    if ((flag & UNIT_FLAG_PACIFIED) != 0 && (unit->HasPacifyAura() == true || unit->HasPacifySilenceAura() == true))
+        return true;
+    return IsUnitFlagHeldByEverQuest(unit, flag);
+}
+
+void ROWOWMod::ReassertUnitFlagsAfterAuraRemove(Unit* unit, Aura const* aura)
+{
+    // MW-DEV chunk FLAG-S2 fix batch (FLAG-S2-REVIEW S1): the core's aura handlers (AuraEffect::HandleAuraModSilence / HandleAuraModPacify) clear
+    // the flag when the last real silence or pacify aura ends, asking no module, and RO only writes it on a transition of its own state, so a bit
+    // RO still holds would stay off for the rest of the status.  Runs from Unit::_UnapplyAura's OnAuraRemove, after the effect handlers, and sets
+    // the bit again per bit while ROWOWHoldsUnitFlag says RO holds it (as Crouch does for its own).  ROWOWHoldsUnitFlag is false for a dead unit
+    // (setDeathState sets the death state before RemoveAllAurasOnDeath) and for one with no status block, so nothing is set at death or for a unit
+    // RO never touched.  Setting the flag removes no aura, so this can't run itself again
+    if (IsEnabled == false || unit == nullptr || aura == nullptr)
+        return;
+    bool isSilence = aura->HasEffectType(SPELL_AURA_MOD_SILENCE) == true;
+    bool isPacify = aura->HasEffectType(SPELL_AURA_MOD_PACIFY) == true;
+    bool isPacifySilence = aura->HasEffectType(SPELL_AURA_MOD_PACIFY_SILENCE) == true;
+    if ((isSilence == true || isPacifySilence == true) && ROWOWHoldsUnitFlag(unit, UNIT_FLAG_SILENCED) == true)
+        unit->SetUnitFlag(UNIT_FLAG_SILENCED);
+    if ((isPacify == true || isPacifySilence == true) && ROWOWHoldsUnitFlag(unit, UNIT_FLAG_PACIFIED) == true)
+        unit->SetUnitFlag(UNIT_FLAG_PACIFIED);
+}
+
 ROWOWStatusChangeEntry const* ROWOWMod::GetSCE(Unit const* unit, int32 type) const
 {
     ROWOWStatusChange const* sc = GetStatusChange(unit);
@@ -2980,7 +3028,9 @@ void ROWOWMod::UpdateStatusChangeOptions(Unit* bl, ROWOWStatusChange& sc)
 {
     // What the client is told of the statuses' states (clif_changeoption's part): a unit that can't move is rooted, one that can't use skills
     // is silenced, one that can't attack is pacified (WoW's own states, set without an aura), and the hidden ones (Hiding, Cloaking, Chase
-    // Walk) are stealthed, so only detectors (and Ruwach and Sight, which end it) find them
+    // Walk) are stealthed, so only detectors (and Ruwach and Sight, which end it) find them.  MW-DEV chunk FLAG: RO's state goes false when its
+    // status ends, but the silence or pacify flag stays on while mod-everquest still holds it (Crouch), and Crouch leaves it on while RO holds it.
+    // MW-DEV chunk FLAG-S2: it also stays while a real WoW aura of the matching type is on (IsUnitFlagHeldElsewhere)
     bool isDead = bl->IsAlive() == false;
     Player* player = bl->ToPlayer();
     bool shouldRoot = (sc.Cant.Move == true || (player != nullptr && (PCCanMoveAt(player) == false || sc.FlinchEndTime > GetTick()))) && isDead == false;
@@ -2995,7 +3045,7 @@ void ROWOWMod::UpdateStatusChangeOptions(Unit* bl, ROWOWStatusChange& sc)
         sc.IsSilenceSet = shouldSilence;
         if (shouldSilence == true)
             bl->SetUnitFlag(UNIT_FLAG_SILENCED);
-        else
+        else if (IsUnitFlagHeldElsewhere(bl, UNIT_FLAG_SILENCED) == false)
             bl->RemoveUnitFlag(UNIT_FLAG_SILENCED);
     }
     bool shouldPacify = sc.Cant.Attack == true && isDead == false;
@@ -3007,7 +3057,7 @@ void ROWOWMod::UpdateStatusChangeOptions(Unit* bl, ROWOWStatusChange& sc)
             bl->SetUnitFlag(UNIT_FLAG_PACIFIED);
             bl->AttackStop();
         }
-        else
+        else if (IsUnitFlagHeldElsewhere(bl, UNIT_FLAG_PACIFIED) == false)
             bl->RemoveUnitFlag(UNIT_FLAG_PACIFIED);
     }
     bool shouldStealth = (sc.Option & (ROWOW_OPTION_HIDE | ROWOW_OPTION_CLOAK | ROWOW_OPTION_CHASEWALK)) != 0 && isDead == false;
@@ -3081,8 +3131,12 @@ void ROWOWMod::SendStatusChangesToClient(Unit* unit)
         sc->IsStealthSet = false;
         if (unit->HasUnitState(UNIT_STATE_ROOT) == true && sc->Cant.Move == false)
             unit->SetControlled(false, UNIT_STATE_ROOT); // (A room or a shop sets it again below)
-        unit->RemoveUnitFlag(UNIT_FLAG_SILENCED);
-        unit->RemoveUnitFlag(UNIT_FLAG_PACIFIED);
+        // MW-DEV chunk FLAG: only RO's leftovers go; a flag mod-everquest holds (Crouch) is not one, and stays.  MW-DEV chunk FLAG-S2: nor is one
+        // a real WoW aura holds, which the core never sets again on its own (a death-persistent one after a revive, a debuff kept through a form change)
+        if (IsUnitFlagHeldElsewhere(unit, UNIT_FLAG_SILENCED) == false)
+            unit->RemoveUnitFlag(UNIT_FLAG_SILENCED);
+        if (IsUnitFlagHeldElsewhere(unit, UNIT_FLAG_PACIFIED) == false)
+            unit->RemoveUnitFlag(UNIT_FLAG_PACIFIED);
         UpdateStatusChangeOptions(unit, *sc);
     }
 }

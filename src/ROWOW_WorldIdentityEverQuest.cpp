@@ -21,15 +21,30 @@
 
 #include "ROWOW.h"
 
-// The one place mod-rowow reads (and calls) mod-everquest (the identities' EverQuest side).  The two modules are built into the same library, so this file
-// includes mod-everquest's header when it is in the source tree, and without it the EverQuest identity and the world Norrath simply don't exist:
-// mod-rowow still builds and runs alone.  Nothing in mod-everquest knows of this
+// The one place mod-rowow reads (and calls) mod-everquest (the identities' EverQuest side, and since MW-DEV chunk FLAG the unit flags it holds).  The
+// two modules are built into the same library, so this file includes mod-everquest's header when it is in the source tree, and without it the EverQuest
+// identity and the world Norrath simply don't exist: mod-rowow still builds and runs alone.  Nothing in mod-everquest knows of this file (it asks
+// ROWOWHoldsUnitFlag, in ROWOW.h, on its own side)
 #if __has_include("EverQuest.h")
 #include "EverQuest.h"
 #define ROWOW_HAS_MOD_EVERQUEST 1
 #else
 #define ROWOW_HAS_MOD_EVERQUEST 0
 #endif
+
+bool ROWOWMod::IsUnitFlagHeldByEverQuest(Unit const* unit, uint32 flag) const
+{
+    // MW-DEV chunk FLAG: whether mod-everquest holds a unit flag now (Crouch's UNIT_FLAG_SILENCED and UNIT_FLAG_PACIFIED), so RO's status engine
+    // leaves it on when its own status ends.  Asked per bit.  Before mod-everquest has the query (EVERQUEST_HAS_HOLDS_UNIT_FLAG), or without
+    // mod-everquest, nothing is held and RO clears its flags as it always has
+#if defined(EVERQUEST_HAS_HOLDS_UNIT_FLAG)
+    return EverQuestHoldsUnitFlag(unit, flag);
+#else
+    (void)unit;
+    (void)flag;
+    return false;
+#endif
+}
 
 bool ROWOWMod::IsNorrathMap(uint32 mapID) const
 {
