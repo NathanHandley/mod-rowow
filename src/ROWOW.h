@@ -22,8 +22,9 @@
 // forth, a job change or a guise coming back as the other sex), and RO's Sex, job change and partner checks read the look's
 class Unit;
 unsigned char ROWOWGetOwnGender(Unit const* unit);
-// MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): a player's gender in one world (an MWWorld), for a reader that belongs to a world other than Midgard
-// (ROWOWGetOwnGender becomes the Midgard identity's gender in 18.6).  Today the native gender, for every world
+// MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): a player's gender in one world (an MWWorld), for a reader that belongs to a world other than Midgard or
+// Azeroth (ROWOWGetOwnGender becomes the Midgard identity's gender in 18.6; an Azeroth reader reads Player::GetNativeGender directly).  Today the
+// native gender, for every world.  A null player gives GENDER_NONE
 class Player;
 unsigned char ROWOWGetWorldGender(Player const* player, unsigned char world);
 

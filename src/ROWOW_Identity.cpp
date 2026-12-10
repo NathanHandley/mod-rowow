@@ -4374,8 +4374,9 @@ unsigned char ROWOWGetOwnGender(Unit const* unit)
 unsigned char ROWOWGetWorldGender(Player const* player, unsigned char world)
 {
     // MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): a player's gender in one world.  Today the native gender, for every world (behavior-neutral: the same
-    // answer ROWOWGetOwnGender gives a player).  Once 18.3 lands, the body becomes a plain player->GetIdentityGender(world) call, with no fallback
-    // of its own: 18.3's reader never fails (a world with no identity row gives the native gender, from memory, callable wherever the player can be read)
+    // answer ROWOWGetOwnGender gives a player).  Once 18.3 lands, the native gender line becomes player->GetIdentityGender(world), with no fallback
+    // of its own; the null check stays.  18.3's reader never fails (a world with no identity row gives the native gender; read from memory, no query;
+    // callable wherever the player can be read)
     (void)world;
     if (player == nullptr)
         return GENDER_NONE;
