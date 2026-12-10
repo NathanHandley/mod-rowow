@@ -3556,6 +3556,11 @@ bool ROWOWMod::LoadLentIdentity(Player* player, ROWOWIdentity& body, ObjectGuid:
     }
     lent->AreRowsLoaded = true;
     PCCalcSkillTree(*lent, body.BaseLevel); // Q3: at the body's base level
+    // MW-DEV chunk 31-B23-F (TODO T547; B23-PROOF F-6): a made part's class record is compared with it (the body's IsCheckPending, for the lent part) by
+    // the session update, never here: the arrival (L1) and its swap run with the character in no map, and a class switch may be pending
+    if (lent->Exists == true)
+        if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+            links->IsLentCheckPending = true;
     body.Lent = std::move(lent);
     return true;
 }
@@ -3657,6 +3662,13 @@ void ROWOWMod::ShedLentPart(Player* player, ROWOWIdentity& body, char const* why
     // Peco, falcon and cart check then waits for the merged set with the new part, so a cart the new part also allows is not taken off for nothing
     if (body.Lent == nullptr)
         return;
+    // MW-DEV chunk 31-B23-F (TODO T547; B23-PROOF F-6): a made part's facts are kept for its class record before the part goes (both drops: here for
+    // UpdateLentIdentity and the swap).  A report deferred by a class switch that also ended the lend is so never lost.  Never reported here: the
+    // swap may run at an arrival (no map) and a switch may be pending; the session update reports it (ReportShedLentParts), and a later shed of the
+    // same class replaces the entry (newer facts).  Memory only
+    if (body.Lent->Exists == true && body.Lent->ClassID != 0 && body.Lent->IdentityID != 0)
+        if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+            links->LentReportsByClassID[body.Lent->ClassID] = ROWOWLentReport{ body.Lent->IdentityID, body.Lent->BaseLevel, body.Lent->BaseExp };
     body.Lent->IsLentDetached = true;
     body.LentSkillLevelsByID.clear();
     LOG_INFO("module.ROWOW", "{} ({}): the lent identity {} lends nothing from now on, for {}", player->GetName(), player->GetGUID().GetCounter(), body.Lent->IdentityID,

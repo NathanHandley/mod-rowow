@@ -2528,6 +2528,15 @@ struct ROWOWClassLink
     uint32 LinkedAt = 0;
     uint8 Source = 0;
 };
+// MW-DEV chunk 31-B23-F (TODO T547; B23-PROOF F-6): a lent part's class facts as they stood when it stopped lending (ShedLentPart), for the session
+// update to report to its class record (UpdateClassIdentity: ReportShedLentParts).  Memory only, never saved: a logout drops it, and that identity's
+// next load corrects its record (the body's drift guard, or the lent load's check)
+struct ROWOWLentReport
+{
+    ObjectGuid::LowType IdentityID = 0;
+    uint32 BaseLevel = 1;
+    uint32 BaseExp = 0;
+};
 struct ROWOWClassLinks : public DataMap::Base
 {
     bool IsLoaded = false;
@@ -2567,6 +2576,11 @@ struct ROWOWClassLinks : public DataMap::Base
     // Cleared when a load or drop finishes, or when nothing is wanted and nothing is loaded
     bool IsLentSelectPending = false;
     uint64 LentRetryTick = 0;
+    // MW-DEV chunk 31-B23-F (TODO T547): IsLentCheckPending, a made lent part was loaded (LoadLentIdentity): its class record is compared with it by the
+    // session update (CheckLentClassProgressAtLoad), as IsCheckPending does for the body.  LentReportsByClassID, by class ID: a made part that stopped
+    // lending (ShedLentPart, both drops), whose record the session update brings to its facts (ReportShedLentParts).  Memory only; the world thread
+    bool IsLentCheckPending = false;
+    std::map<uint16, ROWOWLentReport> LentReportsByClassID;
     // A trigger: the class is looked at again at once (its back-off cleared)
     void RequestAdoption(uint16 classID)
     {
@@ -3534,6 +3548,11 @@ public:
     bool IsLentOnlyHomunculusSkillRefused(Player* player, uint16 skillID) const;
     static bool IsSkillTreeVariableName(std::string const& lowerName); // ROWOW_Progression.cpp: the variables the tree reads (35-R1b's set)
     void CheckClassProgressAtLoad(Player* player, ROWOWIdentity& identity);
+    // MW-DEV chunk 31-B23-F (TODO T547): the lent part's record.  CheckLentClassProgressAtLoad: a made lent part just loaded and its record compared (INFO,
+    // not ERROR: a lent record legitimately lags until its first lent report); ReportShedLentParts: the facts of parts that stopped lending, reported.
+    // Both from UpdateClassIdentity only (in the world, no class switch pending, the world thread with the maps idle)
+    void CheckLentClassProgressAtLoad(Player* player, ROWOWIdentity const& lent);
+    void ReportShedLentParts(Player* player, ROWOWIdentity const& identity, ROWOWClassLinks& links);
     bool SetClassLevelFromCore(Player* player, uint16 classID, uint8 level, std::string* refusal);
     bool CanSwitchROClass(Player* player, uint8 slot, uint16 toClassID, std::string& reason, bool border = false);
     // MW-DEV stage 10 chunk 10.5 (MWDevNotes research 15 section 5.3, R8): a Ragnarok class closed by a change of roles or alignment (the handler's

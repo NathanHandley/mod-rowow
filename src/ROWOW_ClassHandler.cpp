@@ -1583,6 +1583,68 @@ void ROWOWMod::CheckClassProgressAtLoad(Player* player, ROWOWIdentity& identity)
     ReportClassProgress(player, identity);
 }
 
+void ROWOWMod::CheckLentClassProgressAtLoad(Player* player, ROWOWIdentity const& lent)
+{
+    // MW-DEV chunk 31-B23-F (TODO T547; B23-PROOF F-4, F-6): the body's drift guard for a lent part (LoadLentIdentity sets IsLentCheckPending).  The
+    // identity wins and its record follows, through ReportClassProgress (a class switch pending defers it to the pending block).  An INFO line, not
+    // the body's ERROR: before B23 a lent Secondary's record was never reported, so on an existing character it legitimately lags its identity until
+    // the first lent report (seen on the rig: HW's record at level 1 beside its lent base level 70), and an ERROR would trip errgate at every such
+    // character's first lent login.  A real drift (a row edited by hand) is still corrected here, and still logged as ERROR at that identity's next
+    // body load if it came back by then
+    if (lent.ClassID == 0 || lent.Exists == false || lent.IsLoaded == false || player->GetClassSet().loaded == false)
+        return;
+    MWClassRecordRow const* row = player->GetClassRecord(MW_WORLD_MIDGARD, lent.ClassID);
+    uint8 const level = uint8(std::clamp<uint32>(lent.BaseLevel, 1, 255));
+    if (row != nullptr && row->level == level && row->xp == lent.BaseExp)
+        return;
+    LOG_INFO("module.ROWOW", "{} ({}): lent Ragnarok class {} {}'s record ({}) lags its lent identity {} (base level {} exp {}): the record follows the identity",
+        player->GetName(), player->GetGUID().GetCounter(), lent.ClassID, GetROClassName(lent.ClassID), row != nullptr ? Acore::StringFormat("level {} xp {}",
+        uint32(row->level), row->xp) : std::string("none"), lent.IdentityID, lent.BaseLevel, lent.BaseExp);
+    ReportClassProgress(player, lent);
+}
+
+void ROWOWMod::ReportShedLentParts(Player* player, ROWOWIdentity const& identity, ROWOWClassLinks& links)
+{
+    // MW-DEV chunk 31-B23-F (TODO T547; B23-PROOF F-6): the facts ShedLentPart kept for a part that stopped lending (a drop, the swap), so a report
+    // deferred by a class switch that also ended the lend is not lost.  Lane Core's conditions (B23-BUILD.md 9, "Lane Core on the deferred report"):
+    // the caller (UpdateClassIdentity) runs only in the world, settled, with no switch pending, on the world thread with the maps idle; the switch is
+    // tested again here, and the entries wait while it is pending; a class no longer seated takes SetClassProgress's held-class branch (record and
+    // peak, no callback); mod-rowow has no OnClassLevelChanged override; the level is the identity's own base level; no GiveLevel.  Each entry is
+    // tried once and erased, whatever SetClassProgress answers (a refusal logs the core's ERROR once, never every update)
+    if (links.LentReportsByClassID.empty() == true || player->IsClassSwitchPending() == true)
+        return;
+    std::map<uint16, ROWOWLentReport> reports;
+    reports.swap(links.LentReportsByClassID);
+    for (auto const& reportPair : reports)
+    {
+        uint16 const classID = reportPair.first;
+        ROWOWLentReport const& report = reportPair.second;
+        // The identity loaded again (the body now, after a swap that seated the former Secondary as the Primary; or lent again): its memory is the
+        // newest, so it is the one reported.  Before the body's drift guard (the caller), so a lag the deferred report left is no ERROR there
+        if (identity.IdentityID == report.IdentityID)
+        {
+            ReportClassProgress(player, identity);
+            continue;
+        }
+        if (identity.Lent != nullptr && identity.Lent->IdentityID == report.IdentityID)
+        {
+            ReportClassProgress(player, *identity.Lent);
+            continue;
+        }
+        // Not loaded: only while the class still links to that identity (a reset or a relink since makes the facts another identity's)
+        if (report.IdentityID == 0 || GetClassLinkInMemory(player, classID) != report.IdentityID || player->GetClassSet().loaded == false)
+            continue;
+        uint8 const level = uint8(std::clamp<uint32>(report.BaseLevel, 1, 255));
+        MWClassRecordRow const* row = player->GetClassRecord(MW_WORLD_MIDGARD, classID);
+        if (row != nullptr && row->level == level && row->xp == report.BaseExp)
+            continue;
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {}'s record ({}) follows identity {} (base level {} exp {}), lent until now",
+            player->GetName(), player->GetGUID().GetCounter(), classID, GetROClassName(classID), row != nullptr ? Acore::StringFormat("level {} xp {}",
+            uint32(row->level), row->xp) : std::string("none"), report.IdentityID, report.BaseLevel, report.BaseExp);
+        player->SetClassProgress(MWClassId(MW_WORLD_MIDGARD, classID), level, report.BaseExp);
+    }
+}
+
 void ROWOWMod::UpdateClassIdentity(Player* player)
 {
     // The player's session update (ROWOW_ClassSessionScript: the world thread, while the maps are idle, as the identity's swap needs): what a load, a
@@ -1597,7 +1659,8 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     if (links == nullptr || (links->IsCheckPending == false && links->IsReportPending == false && links->IsIdentitySelectPending == false &&
         links->ClosedClassIDsToMail.empty() == true && links->IsClosedCheckPending == false && links->AdoptionClassIDs.empty() == true &&
         links->IsRefillPending == false && links->IsStartStorePending == false && links->IsFormEntryPending == false &&
-        links->IsLentSelectPending == false) || IsLoginRefused(player) == true) // (MW-DEV chunk 31-B23: the lent part, B23-PLAN 5.3)
+        links->IsLentSelectPending == false && links->IsLentCheckPending == false && links->LentReportsByClassID.empty() == true) ||
+        IsLoginRefused(player) == true) // (MW-DEV chunk 31-B23: the lent part, B23-PLAN 5.3; 31-B23-F: its record's check and shed reports)
         return;
     if (player->IsInWorld() == false || player->IsBeingTeleported() == true || player->IsClassSwitchPending() == true || player->IsProfileSwapReloading() == true ||
         player->GetSession() == nullptr || player->GetSession()->PlayerLoading() == true || player->GetSession()->PlayerLogout() == true)
@@ -1605,6 +1668,16 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
     if (identity == nullptr || identity->IsLoaded == false)
         return;
+    // MW-DEV chunk 31-B23-F (TODO T547): the lent part's record, before the body's drift guard below (a swap may have just made a part that stopped
+    // lending the body, whose record lagged only because its report was deferred: that is no ERROR).  The facts of parts that stopped lending, then
+    // the check of a part just loaded (still present, attached or not: its facts are its own either way)
+    ReportShedLentParts(player, *identity, *links);
+    if (links->IsLentCheckPending == true)
+    {
+        links->IsLentCheckPending = false;
+        if (identity->Lent != nullptr && identity->Lent->Exists == true)
+            CheckLentClassProgressAtLoad(player, *identity->Lent);
+    }
     if (links->IsCheckPending == true)
     {
         links->IsCheckPending = false;
@@ -1615,8 +1688,10 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
         links->IsReportPending = false;
         ReportClassProgress(player, *identity);
         // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S2): the lent part's waiting report too (GainLentExp and its level-ups set the same flag).
-        // Only a made, attached part (its Secondary seated and lent); ReportClassProgress skips a record that already agrees
-        if (IsLentAttached(*identity) == true && identity->Lent->Exists == true)
+        // A made part still on the body, attached or not: MW-DEV chunk 31-B23-F (TODO T547), a switch that ended the lend detached it (the core's
+        // OnClassLentChanged) but its facts are still its own, and the drop that takes it off runs later in this update (its shed keeps them for
+        // ReportShedLentParts too).  ReportClassProgress skips a record that already agrees
+        if (identity->Lent != nullptr && identity->Lent->Exists == true)
             ReportClassProgress(player, *identity->Lent);
     }
     // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588, D666; PHASEB-PLAN 5 and 6): (1) the adoption (one attempt per world tick for the server),
