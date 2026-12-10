@@ -536,10 +536,10 @@ public:
             ROWOW->ClearFormEntryPending(player, "logout"); // MW-DEV chunk R3 (R3-DESIGN-CHECK S5): memory only
         // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): a start store still waiting at the logout (in the form or not: a .ro create off the RO world
         // too) has its unworn items mailed, no bag (the next login's refill gives them).  A mail, not W2.3 (never asked from a logout hook)
-        // MW-DEV chunk RO-GCD-refusal (T532, T534; Lane CoH): not on a logout without the save (8c1's SetLogoutWithoutSave): the pending state is memory
-        // only and nothing of this session is saved, so the next login makes the identity and its start store again; a mail now would give them twice
-        if (ROWOW->IsEnabled == true && ROWOW->IsLoginRefused(player) == false &&
-            (player->GetSession() == nullptr || player->GetSession()->IsLogoutWithoutSave() == false))
+        // (T532, reviewed in RO-GCD-refusal's proof, GCD-PROOF F-1: no guard for a logout without the save.  Both ways an identity is made, .ro create and
+        // the first arrival, save it right after its start items, so the next login never makes it again and this mail is its store's only delivery: skipping
+        // it would lose the unworn items.  A double give needs GM .mwdebug nosavelogout marked BEFORE the identity is made (its save then writes nothing))
+        if (ROWOW->IsEnabled == true && ROWOW->IsLoginRefused(player) == false)
             if (ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"); identity != nullptr && identity->IsStartStorePending == true)
                 ROWOW->MailStartStoreItems(player, *identity, "the character logged out first");
         // unit_remove_map's skill_clear_unitgroup and vending_closevending (no autotrade), its pet going with it, and party_send_logout
