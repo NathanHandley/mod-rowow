@@ -3,10 +3,13 @@
 -- world 1 row.  The core writes one at every save for a seated class's world; this covers the rest (characters that don't log in before 18.15's list).
 -- World 1 is the core's numbering (MapWorlds: Midgard), never mod_rowow_world_identity's.  Gender = characters.gender (R.6.1, D551; the same as the
 -- core's save path, Player::GetNativeGender).  Flags 6 = backfilled + set up.  Runs after the core's file (module updates run after core pending).
+-- A save slot counts only with its identity's row (mod_rowow_identity: written only for an identity that exists, SaveIdentity), so an emptied or
+-- placeholder slot gives none; a class record (mod_rowow_class_identity) is a Ragnarok class of the core's class system, so it always counts.
 -- Additive and safe to run again: INSERT IGNORE, so an existing row is never changed
 INSERT IGNORE INTO `mw_character_identity` (`guid`, `world`, `gender`, `flags`)
 SELECT DISTINCT c.`guid`, 1, c.`gender`, 6
-FROM `characters` c JOIN `mod_rowow_identity_slot` s ON s.`guid` = c.`guid`;
+FROM `characters` c JOIN `mod_rowow_identity_slot` s ON s.`guid` = c.`guid`
+JOIN `mod_rowow_identity` i ON i.`guid` = s.`identity`;
 
 INSERT IGNORE INTO `mw_character_identity` (`guid`, `world`, `gender`, `flags`)
 SELECT DISTINCT c.`guid`, 1, c.`gender`, 6
