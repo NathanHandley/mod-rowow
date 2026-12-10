@@ -4359,6 +4359,9 @@ Item* ROWOWMod::GetIdentityEquippedItem(Player* player, uint32 equipPosition) co
     return nullptr;
 }
 
+// MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): this is the Midgard gender, the Ragnarok character's.  Today a player's native gender; 18.6 makes it the
+// Midgard identity's (18.3's Player::GetIdentityGender(MW_WORLD_MIDGARD)).  A reader that belongs to another world must not use it: it reads
+// ROWOWGetWorldGender for that world, or the native gender for Azeroth (world 0)
 unsigned char ROWOWGetOwnGender(Unit const* unit)
 {
     if (unit == nullptr)
@@ -4366,4 +4369,15 @@ unsigned char ROWOWGetOwnGender(Unit const* unit)
     if (Player const* player = unit->ToPlayer())
         return player->GetNativeGender();
     return unit->getGender(); // a creature: its display's
+}
+
+unsigned char ROWOWGetWorldGender(Player const* player, unsigned char world)
+{
+    // MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): a player's gender in one world.  Today the native gender, for every world (behavior-neutral: the same
+    // answer ROWOWGetOwnGender gives a player).  Once 18.3 lands, the body becomes a plain player->GetIdentityGender(world) call, with no fallback
+    // of its own: 18.3's reader never fails (a world with no identity row gives the native gender, from memory, callable wherever the player can be read)
+    (void)world;
+    if (player == nullptr)
+        return GENDER_NONE;
+    return player->GetNativeGender();
 }

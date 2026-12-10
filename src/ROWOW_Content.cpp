@@ -669,8 +669,9 @@ private:
         uint32 nativeDisplayID = player->GetNativeDisplayId();
         if (nativeDisplayID != 0 && ROWOW->IsRagnarokDisplay(nativeDisplayID) == false)
             return nativeDisplayID;
+        // MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): the WoW body is Azeroth's (world 0), so the native gender, not ROWOWGetOwnGender (Midgard's)
         if (PlayerInfo const* info = sObjectMgr->GetPlayerInfo(player->getRace(true), player->getClass()))
-            return ROWOWGetOwnGender(player) == GENDER_FEMALE ? info->displayId_f : info->displayId_m;
+            return player->GetNativeGender() == GENDER_FEMALE ? info->displayId_f : info->displayId_m;
         return CreatureModel::DefaultInvisibleModel.CreatureDisplayID;
     }
 
