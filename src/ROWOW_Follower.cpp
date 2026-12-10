@@ -461,7 +461,11 @@ void ROWOWMod::SaveIdentityFollowers(Player* /*player*/, ROWOWIdentity& identity
     // The vitals are the master's update's copy: a save can come with the master out of the world
     ObjectGuid::LowType charGUID = identity.IdentityID;
     if (identity.Homunculus != nullptr)
+    {
+        // 21a fix batch (Lane Core's C-1 race rule): a core removal's HP and SP not yet taken back are the newest
+        HomTakeCoreDespawnVitals(*identity.Homunculus, charGUID);
         HomSave(*identity.Homunculus, charGUID, trans);
+    }
     if (identity.Mercenary != nullptr)
         MercSave(*identity.Mercenary, charGUID, trans);
     ROWOWMercenaryOwner const& owner = identity.MercenaryOwner;
@@ -564,6 +568,9 @@ void ROWOWMod::FollowerSpawn(Player* sd, ROWOWFollower& fd)
     fd.RegenSPTime = tick;
     fd.NextThinkTime = tick;
     fd.NextSearchTime = tick;
+    // MW-DEV4 21a fix batch (Lane Core's C-1 race rule): a homunculus the core removed comes back with its HP and SP at the removal, over its row's
+    if (fd.FollowerType == ROWOW_BL_HOM)
+        HomTakeCoreDespawnVitals(static_cast<ROWOWHomunData&>(fd), owner->IdentityID);
     uint32 hp = fd.HP;
     uint32 sp = fd.SP;
     md->SetMaxHealth(fd.BaseStatus.MaxHP);
@@ -584,10 +591,23 @@ void ROWOWMod::FollowerSpawn(Player* sd, ROWOWFollower& fd)
         // evolution (unspawn and spawn in one tick) and the auto-respawn too.  TakeFrame takes it from a same-world holder, dead or despawning
         if (isGuardian == true)
         {
-            ROWOWHomunData& hd = static_cast<ROWOWHomunData&>(fd);
-            hd.IsBarDirty = false;
-            hd.NextBarCheckTime = GetTick() + HOMUNCULUS_BAR_CHECK_INTERVAL_IN_MS;
-            HomBuildPetBar(sd, hd, md);
+            // 21a fix batch (review N-2): one tagged homunculus at most.  Any other world 1 guardian of this master still tagged as a homunculus (an orphan a
+            // future in-form identity swap could leave) loses its tag before it goes, so its OnDespawn never writes over this one's row.  The untagged ones
+            // (a corpse, an evolution's old body) are left to their own despawn
+            Guardian* newGuardian = static_cast<Guardian*>(static_cast<Creature*>(md));
+            MWModuleGuardians::ForEachOwned(sd, MW_WORLD_MIDGARD, [newGuardian](Guardian* guardian)
+            {
+                ROWOWFollowerOwner const* otherOwner = guardian->CustomData.Get<ROWOWFollowerOwner>("ROWOWFollowerOwner");
+                if (guardian == newGuardian || otherOwner == nullptr || otherOwner->FollowerType != ROWOW_BL_HOM)
+                    return;
+                LOG_ERROR("module.ROWOW", "ROWOWMod::FollowerSpawn: homunculus {} was still out beside the new one: it goes", guardian->GetGUID().GetCounter());
+                guardian->CustomData.Erase("ROWOWFollowerOwner");
+                guardian->UnSummon();
+            });
+            ROWOWHomunData& homunculus = static_cast<ROWOWHomunData&>(fd);
+            homunculus.IsBarDirty = false;
+            homunculus.NextBarCheckTime = GetTick() + HOMUNCULUS_BAR_CHECK_INTERVAL_IN_MS;
+            HomBuildPetBar(sd, homunculus, md);
         }
     }
 }
@@ -738,6 +758,21 @@ void ROWOWMod::UpdateFollowers(Player* sd, uint32 diff)
         Creature* md = GetFollowerCreature(sd, fd);
         if (md == nullptr)
         {
+            // MW-DEV4 21a fix batch (Lane Core's rule a): the master's state never keeps a GUID that no longer resolves.  Cleared here, on the master's thread,
+            // with the homunculus's bar marks; a homunculus the core removed brings its HP and SP at the removal (HomTakeCoreDespawnVitals).  Its "out" record
+            // (Vaporize ACTIVE with HP above 0, saved in its row) stays: it is what the re-summon below reads (Q21-10)
+            if (fd.CreatureGUID.IsEmpty() == false && sd->IsInWorld() == true)
+            {
+                fd.CreatureGUID.Clear();
+                if (fd.FollowerType == ROWOW_BL_HOM)
+                {
+                    ROWOWHomunData& homunculus = static_cast<ROWOWHomunData&>(fd);
+                    homunculus.LastSeenHolderGUID.Clear();
+                    homunculus.LastSeenCharmGUID.Clear();
+                    homunculus.IsBarDirty = false;
+                    HomTakeCoreDespawnVitals(homunculus, identity->IdentityID);
+                }
+            }
             // Its creature went (a grid that unloaded takes it).  MW-DEV4 RO-QUEUE 21a (21a-PLAN 9): a homunculus the core removed for a class switch waits
             // for the identity re-select, which may bring another identity's
             if (isOut == true && (fd.FollowerType != ROWOW_BL_HOM || IsHomunculusRespawnHeld(sd) == false))
@@ -1656,8 +1691,9 @@ void ROWOWMod::HomSyncCommandState(Player* sd, ROWOWFollower& fd, Creature* md, 
         default:
             return;
     }
+    bool isChanged = charmInfo->GetCommandState() != state;
     charmInfo->SetCommandState(state);
-    if (isSend == true && md->IsAlive() == true && sd->GetMinionGUID() == md->GetGUID())
+    if (isSend == true && isChanged == true && md->IsAlive() == true && sd->GetMinionGUID() == md->GetGUID())
         MWModuleGuardians::TakeFrame(sd, static_cast<Guardian*>(md));
 }
 
@@ -1713,7 +1749,11 @@ void ROWOWMod::HomUpdatePetBar(Player* sd, ROWOWHomunData& hd, Creature* md, uin
         return;
     hd.NextBarCheckTime = tick + HOMUNCULUS_BAR_CHECK_INTERVAL_IN_MS;
     ObjectGuid holderGUID = sd->GetMinionGUID();
-    bool isRebuild = HomGetBarSpellIDs(hd) != hd.BarSpellIDs || holderGUID != hd.LastSeenHolderGUID || hd.IsBarDirty == true;
+    // 21a fix batch (review N-4): a charm's end (SendRemoveControlBar emptied the bar while TakeFrame refused) also rebuilds
+    ObjectGuid charmGUID = sd->GetCharmGUID();
+    bool isCharmEnded = hd.LastSeenCharmGUID.IsEmpty() == false && charmGUID.IsEmpty() == true;
+    hd.LastSeenCharmGUID = charmGUID;
+    bool isRebuild = HomGetBarSpellIDs(hd) != hd.BarSpellIDs || holderGUID != hd.LastSeenHolderGUID || hd.IsBarDirty == true || isCharmEnded == true;
     if (isRebuild == false && holderGUID != md->GetGUID())
     {
         Unit* holder = holderGUID.IsEmpty() == true ? nullptr : ObjectAccessor::GetUnit(*sd, holderGUID);
@@ -1723,6 +1763,8 @@ void ROWOWMod::HomUpdatePetBar(Player* sd, ROWOWHomunData& hd, Creature* md, uin
     hd.IsBarDirty = false;
     if (isRebuild == true)
         HomBuildPetBar(sd, hd, md);
+    else
+        HomSyncCommandState(sd, hd, md, true); // 21a fix batch (review N-3): the Follow/Stay highlight after the AI's own moves (a kill back to IDLE)
 }
 
 bool ROWOWMod::IsHomunculusRespawnHeld(Player* sd) const
@@ -1880,11 +1922,40 @@ void ROWOWMod::HomOnCoreDespawn(Creature* md)
         return;
     if (owner->IdentityID != 0 && md->IsAlive() == true)
     {
+        {
+            // 21a fix batch (Lane Core's C-1 race rule): the newest value for the next summon or save of this identity, whatever order the UPDATE lands in
+            std::lock_guard<std::mutex> lock(HomCoreDespawnVitalsMutex);
+            ROWOWHomCoreDespawnVitals& vitals = HomCoreDespawnVitalsByIdentityID[owner->IdentityID];
+            vitals.HP = md->GetHealth();
+            vitals.SP = md->GetPower(POWER_MANA);
+            vitals.Sequence = ++HomCoreDespawnSequence;
+        }
         CharacterDatabase.Execute("UPDATE `mod_rowow_homunculus` SET `HP` = {}, `SP` = {} WHERE `CharacterGUID` = {}", md->GetHealth(), md->GetPower(POWER_MANA), owner->IdentityID);
         LOG_DEBUG("module.ROWOW", "ROWOWMod::HomOnCoreDespawn: homunculus {} of identity {} removed by the core: HP {} SP {} saved", md->GetGUID().GetCounter(), owner->IdentityID,
             md->GetHealth(), md->GetPower(POWER_MANA));
     }
     md->CustomData.Erase("ROWOWFollowerOwner");
+}
+
+void ROWOWMod::HomTakeCoreDespawnVitals(ROWOWHomunData& hd, ObjectGuid::LowType identityID)
+{
+    // 21a fix batch (Lane Core's C-1 race rule): the owner's thread, at the next summon, the lazy clear or the identity save
+    if (identityID == 0)
+        return;
+    std::lock_guard<std::mutex> lock(HomCoreDespawnVitalsMutex);
+    auto vitalsIter = HomCoreDespawnVitalsByIdentityID.find(identityID);
+    if (vitalsIter == HomCoreDespawnVitalsByIdentityID.end())
+        return;
+    hd.HP = vitalsIter->second.HP;
+    hd.SP = vitalsIter->second.SP;
+    LOG_DEBUG("module.ROWOW", "ROWOWMod::HomTakeCoreDespawnVitals: identity {} takes HP {} SP {} of the core's removal {}", identityID, hd.HP, hd.SP, vitalsIter->second.Sequence);
+    HomCoreDespawnVitalsByIdentityID.erase(vitalsIter);
+}
+
+void ROWOWMod::HomDropCoreDespawnVitals(ObjectGuid::LowType identityID) const
+{
+    std::lock_guard<std::mutex> lock(HomCoreDespawnVitalsMutex);
+    HomCoreDespawnVitalsByIdentityID.erase(identityID);
 }
 
 void ROWOWMod::RegisterFollowerCommands()

@@ -2067,6 +2067,7 @@ struct ROWOWHomunData : public ROWOWFollower
     int16 Stance = -1; // The bar's stance (REACT_PASSIVE, REACT_DEFENSIVE, REACT_AGGRESSIVE); -1 until one is picked: the class's own (HomGetStance)
     std::array<uint32, ROWOW_HOMUNCULUS_BAR_SKILL_COUNT> BarSpellIDs = { }; // The skill buttons of the last bar built (HomGetBarSpellIDs): its signature
     ObjectGuid LastSeenHolderGUID; // The master's pet frame holder at the last bar poll
+    ObjectGuid LastSeenCharmGUID; // The master's charm at the last bar poll (21a fix batch, review N-4: a charm's end empties the bar)
     bool IsBarDirty = false; // A class pet was put away (StowCharacterPet): its removal sent an empty bar after the hand-over
     uint64 NextBarCheckTime = 0; // The bar poll's beat (HomUpdatePetBar)
 };
@@ -4656,6 +4657,21 @@ public:
     void HomBuildPetBar(Player* sd, ROWOWHomunData& hd, Creature* md); // Its bar, m_spells, stance and command state, then TakeFrame
     void HomUpdatePetBar(Player* sd, ROWOWHomunData& hd, Creature* md, uint64 tick); // The 1 s poll: a rebuild on a new skill set or a frame change
     void HomDismiss(Player* sd); // The pet frame's Dismiss: the master's own Vaporize (AM_REST) through the skill engine
+    // MW-DEV4 21a fix batch (Lane Core's C-1 race rule): the HP and SP a homunculus had when the core removed it (HomOnCoreDespawn), by identity ID.  The
+    // character database's async statements are pooled in production, so its UPDATE may land after a later save: the next summon or save of that
+    // identity takes this entry over its memory or row and erases it (HomTakeCoreDespawnVitals), and every HomSave erases it, so the newest value
+    // wins; the UPDATE only persists it.  Any thread, under the mutex
+    struct ROWOWHomCoreDespawnVitals
+    {
+        uint32 HP = 0;
+        uint32 SP = 0;
+        uint64 Sequence = 0; // The removal's order (HomCoreDespawnSequence)
+    };
+    mutable std::mutex HomCoreDespawnVitalsMutex;
+    mutable std::unordered_map<ObjectGuid::LowType, ROWOWHomCoreDespawnVitals> HomCoreDespawnVitalsByIdentityID;
+    uint64 HomCoreDespawnSequence = 0; // Under HomCoreDespawnVitalsMutex
+    void HomTakeCoreDespawnVitals(ROWOWHomunData& hd, ObjectGuid::LowType identityID); // The entry into hd.HP and hd.SP, then erased
+    void HomDropCoreDespawnVitals(ObjectGuid::LowType identityID) const; // HomSave and HomDelete: the entry erased
     bool IsHomunculusRespawnHeld(Player* sd) const; // A class switch or its identity re-select is under way: no auto-respawn yet
     ROWOWHomunculusDB const* GetHomunculusDB(uint32 classID) const; // homun_search
     uint64 HomGetNextExp(int32 level) const; // homun_exp_db.get_nextexp
