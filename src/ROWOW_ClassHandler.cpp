@@ -1626,6 +1626,15 @@ void ROWOWMod::ReportShedLentParts(Player* player, ROWOWIdentity const& identity
             ReportClassProgress(player, identity);
             continue;
         }
+        // The class seated as the Primary while its identity is not the body yet (an L1 drop, then the Primary's identity comes into use at this
+        // update's swap): the entry waits, so SetClassProgress's Primary branch (the character's own level follows at once) never runs for an
+        // identity that is not the one in use.  The swap's load makes it the body, and the branch above reports it.  A newer entry is kept
+        MWActiveClass const& primary = player->GetPrimaryClass();
+        if (primary.IsSet() == true && primary.cls == MWClassId(MW_WORLD_MIDGARD, classID))
+        {
+            links.LentReportsByClassID.emplace(classID, report);
+            continue;
+        }
         if (identity.Lent != nullptr && identity.Lent->IdentityID == report.IdentityID)
         {
             ReportClassProgress(player, *identity.Lent);
@@ -1690,8 +1699,12 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
         // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S2): the lent part's waiting report too (GainLentExp and its level-ups set the same flag).
         // A made part still on the body, attached or not: MW-DEV chunk 31-B23-F (TODO T547), a switch that ended the lend detached it (the core's
         // OnClassLentChanged) but its facts are still its own, and the drop that takes it off runs later in this update (its shed keeps them for
-        // ReportShedLentParts too).  ReportClassProgress skips a record that already agrees
-        if (identity->Lent != nullptr && identity->Lent->Exists == true)
+        // ReportShedLentParts too).  ReportClassProgress skips a record that already agrees.  Not when the switch seated the part's class as the
+        // Primary (the body in use is still the old one): SetClassProgress's Primary branch would move the character's own level for an identity not
+        // in use.  Its swap sheds it (the facts kept), and ReportShedLentParts reports the new body's live facts before the drift guard
+        MWActiveClass const& primary = player->GetPrimaryClass();
+        if (identity->Lent != nullptr && identity->Lent->Exists == true &&
+            (primary.IsSet() == false || primary.cls != MWClassId(MW_WORLD_MIDGARD, identity->Lent->ClassID)))
             ReportClassProgress(player, *identity->Lent);
     }
     // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588, D666; PHASEB-PLAN 5 and 6): (1) the adoption (one attempt per world tick for the server),
