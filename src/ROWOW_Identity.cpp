@@ -3323,6 +3323,17 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     // off the body put away (before its save below, so the row is saved without it).  The part stays on the body until the erase, so the save's hook
     // writes it in the same transaction (AppendLentIdentityRows), counted under its own ID too.  The swap's L2 load below reads the new body's part
     ObjectGuid::LowType lentPutAwayID = 0;
+    // MW-DEV chunk 31-B23-F fix batch (B23F-REVIEW N-1): a kept lent report of the body put away (shed, then made the body by an arrival swap, then put
+    // away by another with no settled session update between) takes the body's facts now, so ReportShedLentParts never writes older ones over a
+    // record its own reports moved since
+    if (identity->Exists == true && identity->IdentityID != 0)
+        if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+            for (auto& reportPair : links->LentReportsByClassID)
+                if (reportPair.second.IdentityID == identity->IdentityID)
+                {
+                    reportPair.second.BaseLevel = identity->BaseLevel;
+                    reportPair.second.BaseExp = identity->BaseExp;
+                }
     if (identity->Lent != nullptr)
     {
         ShedLentPart(player, *identity, "the swap");
