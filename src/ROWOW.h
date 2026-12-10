@@ -3218,6 +3218,7 @@ public:
     uint8 GetWorldOfMap(uint32 mapID) const; // ROWOW_WORLD_*
     bool IsNorrathMap(uint32 mapID) const; // One of mod-everquest's maps (false without it)
     bool IsUnitFlagHeldByEverQuest(Unit const* unit, uint32 flag) const; // MW-DEV chunk FLAG: EverQuestHoldsUnitFlag (false without it, or before it exists)
+    bool IsUnitFlagHeldElsewhere(Unit const* unit, uint32 flag) const; // MW-DEV chunk FLAG-S2: a real WoW aura of the matching type, then IsUnitFlagHeldByEverQuest
     uint32 GetEverQuestIdentityLookSpellID(Player* player) const; // The spell whose aura is the character's EverQuest look, 0 for none (the seam for the EQWOW-SoL merge)
     // City of Heroes (ROWOW_WorldIdentityCityOfHeroes.cpp, the one place that reads mod-cityofheroes; all false/nothing without it)
     bool HasCityOfHeroes() const; // mod-cityofheroes is built in and on: Primal Earth and the City of Heroes identity exist
