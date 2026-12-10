@@ -4795,7 +4795,13 @@ public:
                 count++;
             }
         }
-        std::string line = fmt::format("sclist unit={} count={} option={}", unit->GetName(), count, sc != nullptr ? sc->Option : 0);
+        // MW-DEV chunk FLAG: holds= is what ROWOWHoldsUnitFlag answers (s silenced, p pacified, - neither) and flags= what the unit has on
+        // (RO's or another module's, such as mod-everquest's Crouch)
+        std::string holds = std::string(ROWOWHoldsUnitFlag(unit, UNIT_FLAG_SILENCED) == true ? "s" : "")
+            + (ROWOWHoldsUnitFlag(unit, UNIT_FLAG_PACIFIED) == true ? "p" : "");
+        std::string flags = std::string(unit->HasUnitFlag(UNIT_FLAG_SILENCED) == true ? "s" : "") + (unit->HasUnitFlag(UNIT_FLAG_PACIFIED) == true ? "p" : "");
+        std::string line = fmt::format("sclist unit={} count={} option={} holds={} flags={}", unit->GetName(), count, sc != nullptr ? sc->Option : 0,
+            holds.empty() == true ? "-" : holds, flags.empty() == true ? "-" : flags);
         handler->SendSysMessage(line);
         LOG_INFO("module.ROWOW", ".ro sclist: {}", line);
         return true;

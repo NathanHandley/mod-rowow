@@ -27,6 +27,15 @@ unsigned char ROWOWGetOwnGender(Unit const* unit);
 // native gender, for every world.  A null player gives GENDER_NONE
 class Player;
 unsigned char ROWOWGetWorldGender(Player const* player, unsigned char world);
+// MW-DEV chunk FLAG: whether RO's status engine holds a unit flag now.  UNIT_FLAG_SILENCED and UNIT_FLAG_PACIFIED are set and cleared by more than
+// one module with no aura (RO's statuses here, mod-everquest's Crouch), so a module that clears one first asks the others whether they still hold
+// it, and leaves it on if one does.  True while the unit is alive and RO holds the flag (SILENCED while a status keeps it from casting, PACIFIED
+// while one keeps it from attacking); a flag with both bits is true when RO holds either.  False for a null or dead unit and for one with no RO
+// status block.  It reads RO's own state, never the flag bit, has no side effects and creates nothing.  mod-everquest's side is
+// EverQuestHoldsUnitFlag (EVERQUEST_HAS_HOLDS_UNIT_FLAG); SHARED.md names the holders
+#include "Define.h"
+bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag);
+#define ROWOW_HAS_HOLDS_UNIT_FLAG 1
 
 #include "Common.h"
 #include "DatabaseEnvFwd.h"
@@ -3208,6 +3217,7 @@ public:
     // Identity per world (ROWOW_WorldIdentity.cpp, and ROWOW_WorldIdentityEverQuest.cpp for the two that read mod-everquest)
     uint8 GetWorldOfMap(uint32 mapID) const; // ROWOW_WORLD_*
     bool IsNorrathMap(uint32 mapID) const; // One of mod-everquest's maps (false without it)
+    bool IsUnitFlagHeldByEverQuest(Unit const* unit, uint32 flag) const; // MW-DEV chunk FLAG: EverQuestHoldsUnitFlag (false without it, or before it exists)
     uint32 GetEverQuestIdentityLookSpellID(Player* player) const; // The spell whose aura is the character's EverQuest look, 0 for none (the seam for the EQWOW-SoL merge)
     // City of Heroes (ROWOW_WorldIdentityCityOfHeroes.cpp, the one place that reads mod-cityofheroes; all false/nothing without it)
     bool HasCityOfHeroes() const; // mod-cityofheroes is built in and on: Primal Earth and the City of Heroes identity exist

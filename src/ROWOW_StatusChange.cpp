@@ -361,6 +361,18 @@ ROWOWStatusChange const* ROWOWMod::GetStatusChange(Unit const* unit) const
     return unit != nullptr ? const_cast<Unit*>(unit)->CustomData.Get<ROWOWStatusChange>("ROWOWStatusChange") : nullptr;
 }
 
+bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag)
+{
+    // MW-DEV chunk FLAG (ROWOW.h): RO's own state (IsSilenceSet, IsPacifySet), read from the unit's status block without making one (GetStatusChange
+    // is CustomData.Get; GetDefault would create it).  The state is only refreshed by UpdateStatusChangeOptions, so a dead unit holds nothing
+    if (unit == nullptr || unit->IsAlive() == false)
+        return false;
+    ROWOWStatusChange const* sc = ROWOW->GetStatusChange(unit);
+    if (sc == nullptr)
+        return false;
+    return ((flag & UNIT_FLAG_SILENCED) != 0 && sc->IsSilenceSet == true) || ((flag & UNIT_FLAG_PACIFIED) != 0 && sc->IsPacifySet == true);
+}
+
 ROWOWStatusChangeEntry const* ROWOWMod::GetSCE(Unit const* unit, int32 type) const
 {
     ROWOWStatusChange const* sc = GetStatusChange(unit);
@@ -2980,7 +2992,8 @@ void ROWOWMod::UpdateStatusChangeOptions(Unit* bl, ROWOWStatusChange& sc)
 {
     // What the client is told of the statuses' states (clif_changeoption's part): a unit that can't move is rooted, one that can't use skills
     // is silenced, one that can't attack is pacified (WoW's own states, set without an aura), and the hidden ones (Hiding, Cloaking, Chase
-    // Walk) are stealthed, so only detectors (and Ruwach and Sight, which end it) find them
+    // Walk) are stealthed, so only detectors (and Ruwach and Sight, which end it) find them.  MW-DEV chunk FLAG: RO's state goes false when its
+    // status ends, but the silence or pacify flag stays on while mod-everquest still holds it (Crouch), and Crouch leaves it on while RO holds it
     bool isDead = bl->IsAlive() == false;
     Player* player = bl->ToPlayer();
     bool shouldRoot = (sc.Cant.Move == true || (player != nullptr && (PCCanMoveAt(player) == false || sc.FlinchEndTime > GetTick()))) && isDead == false;
@@ -2995,7 +3008,7 @@ void ROWOWMod::UpdateStatusChangeOptions(Unit* bl, ROWOWStatusChange& sc)
         sc.IsSilenceSet = shouldSilence;
         if (shouldSilence == true)
             bl->SetUnitFlag(UNIT_FLAG_SILENCED);
-        else
+        else if (IsUnitFlagHeldByEverQuest(bl, UNIT_FLAG_SILENCED) == false)
             bl->RemoveUnitFlag(UNIT_FLAG_SILENCED);
     }
     bool shouldPacify = sc.Cant.Attack == true && isDead == false;
@@ -3007,7 +3020,7 @@ void ROWOWMod::UpdateStatusChangeOptions(Unit* bl, ROWOWStatusChange& sc)
             bl->SetUnitFlag(UNIT_FLAG_PACIFIED);
             bl->AttackStop();
         }
-        else
+        else if (IsUnitFlagHeldByEverQuest(bl, UNIT_FLAG_PACIFIED) == false)
             bl->RemoveUnitFlag(UNIT_FLAG_PACIFIED);
     }
     bool shouldStealth = (sc.Option & (ROWOW_OPTION_HIDE | ROWOW_OPTION_CLOAK | ROWOW_OPTION_CHASEWALK)) != 0 && isDead == false;
@@ -3081,8 +3094,11 @@ void ROWOWMod::SendStatusChangesToClient(Unit* unit)
         sc->IsStealthSet = false;
         if (unit->HasUnitState(UNIT_STATE_ROOT) == true && sc->Cant.Move == false)
             unit->SetControlled(false, UNIT_STATE_ROOT); // (A room or a shop sets it again below)
-        unit->RemoveUnitFlag(UNIT_FLAG_SILENCED);
-        unit->RemoveUnitFlag(UNIT_FLAG_PACIFIED);
+        // MW-DEV chunk FLAG: only RO's leftovers go; a flag mod-everquest holds (Crouch) is not one, and stays
+        if (IsUnitFlagHeldByEverQuest(unit, UNIT_FLAG_SILENCED) == false)
+            unit->RemoveUnitFlag(UNIT_FLAG_SILENCED);
+        if (IsUnitFlagHeldByEverQuest(unit, UNIT_FLAG_PACIFIED) == false)
+            unit->RemoveUnitFlag(UNIT_FLAG_PACIFIED);
         UpdateStatusChangeOptions(unit, *sc);
     }
 }
