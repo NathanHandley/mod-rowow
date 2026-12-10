@@ -31,8 +31,10 @@ unsigned char ROWOWGetWorldGender(Player const* player, unsigned char world);
 // one module with no aura (RO's statuses here, mod-everquest's Crouch), so a module that clears one first asks the others whether they still hold
 // it, and leaves it on if one does.  True while the unit is alive and RO holds the flag (SILENCED while a status keeps it from casting, PACIFIED
 // while one keeps it from attacking); a flag with both bits is true when RO holds either.  False for a null or dead unit and for one with no RO
-// status block.  It reads RO's own state, never the flag bit, has no side effects and creates nothing.  mod-everquest's side is
-// EverQuestHoldsUnitFlag (EVERQUEST_HAS_HOLDS_UNIT_FLAG); SHARED.md names the holders
+// status block.  It reads RO's own state, never the flag bit, has no side effects and creates nothing.  Ask one bit at a time.  mod-everquest's side is
+// EverQuestHoldsUnitFlag (EVERQUEST_HAS_HOLDS_UNIT_FLAG); SHARED.md names the holders.  MW-DEV chunk FLAG-S2: a real WoW silence or pacify aura
+// (MOD_SILENCE, MOD_PACIFY, MOD_PACIFY_SILENCE) also holds the flag, so RO's clears keep a bit while a matching aura is on (IsUnitFlagHeldElsewhere).
+// The core's aura handlers ask no module, so RO re-asserts its own flag after such an aura ends (ReassertUnitFlagsAfterAuraRemove)
 #include "Define.h"
 bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag);
 #define ROWOW_HAS_HOLDS_UNIT_FLAG 1
@@ -3218,7 +3220,8 @@ public:
     uint8 GetWorldOfMap(uint32 mapID) const; // ROWOW_WORLD_*
     bool IsNorrathMap(uint32 mapID) const; // One of mod-everquest's maps (false without it)
     bool IsUnitFlagHeldByEverQuest(Unit const* unit, uint32 flag) const; // MW-DEV chunk FLAG: EverQuestHoldsUnitFlag (false without it, or before it exists)
-    bool IsUnitFlagHeldElsewhere(Unit const* unit, uint32 flag) const; // MW-DEV chunk FLAG-S2: a real WoW aura of the matching type, then IsUnitFlagHeldByEverQuest
+    bool IsUnitFlagHeldElsewhere(Unit const* unit, uint32 flag) const; // MW-DEV chunk FLAG-S2: a real WoW aura of the matching type, then IsUnitFlagHeldByEverQuest.  Ask one bit at a time
+    void ReassertUnitFlagsAfterAuraRemove(Unit* unit, Aura const* aura); // MW-DEV chunk FLAG-S2 fix batch: RO's SILENCED/PACIFIED back on after a real silence or pacify aura ends
     uint32 GetEverQuestIdentityLookSpellID(Player* player) const; // The spell whose aura is the character's EverQuest look, 0 for none (the seam for the EQWOW-SoL merge)
     // City of Heroes (ROWOW_WorldIdentityCityOfHeroes.cpp, the one place that reads mod-cityofheroes; all false/nothing without it)
     bool HasCityOfHeroes() const; // mod-cityofheroes is built in and on: Primal Earth and the City of Heroes identity exist

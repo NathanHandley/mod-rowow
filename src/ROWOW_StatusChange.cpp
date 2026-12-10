@@ -390,6 +390,25 @@ bool ROWOWMod::IsUnitFlagHeldElsewhere(Unit const* unit, uint32 flag) const
     return IsUnitFlagHeldByEverQuest(unit, flag);
 }
 
+void ROWOWMod::ReassertUnitFlagsAfterAuraRemove(Unit* unit, Aura const* aura)
+{
+    // MW-DEV chunk FLAG-S2 fix batch (FLAG-S2-REVIEW S1): the core's aura handlers (AuraEffect::HandleAuraModSilence / HandleAuraModPacify) clear
+    // the flag when the last real silence or pacify aura ends, asking no module, and RO only writes it on a transition of its own state, so a bit
+    // RO still holds would stay off for the rest of the status.  Runs from Unit::_UnapplyAura's OnAuraRemove, after the effect handlers, and sets
+    // the bit again per bit while ROWOWHoldsUnitFlag says RO holds it (as Crouch does for its own).  ROWOWHoldsUnitFlag is false for a dead unit
+    // (setDeathState sets the death state before RemoveAllAurasOnDeath) and for one with no status block, so nothing is set at death or for a unit
+    // RO never touched.  Setting the flag removes no aura, so this can't run itself again
+    if (IsEnabled == false || unit == nullptr || aura == nullptr)
+        return;
+    bool isSilence = aura->HasEffectType(SPELL_AURA_MOD_SILENCE) == true;
+    bool isPacify = aura->HasEffectType(SPELL_AURA_MOD_PACIFY) == true;
+    bool isPacifySilence = aura->HasEffectType(SPELL_AURA_MOD_PACIFY_SILENCE) == true;
+    if ((isSilence == true || isPacifySilence == true) && ROWOWHoldsUnitFlag(unit, UNIT_FLAG_SILENCED) == true)
+        unit->SetUnitFlag(UNIT_FLAG_SILENCED);
+    if ((isPacify == true || isPacifySilence == true) && ROWOWHoldsUnitFlag(unit, UNIT_FLAG_PACIFIED) == true)
+        unit->SetUnitFlag(UNIT_FLAG_PACIFIED);
+}
+
 ROWOWStatusChangeEntry const* ROWOWMod::GetSCE(Unit const* unit, int32 type) const
 {
     ROWOWStatusChange const* sc = GetStatusChange(unit);
