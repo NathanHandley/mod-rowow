@@ -354,7 +354,7 @@ void ROWOWMod::ClifSendPetStatus(Player* sd)
     auto foodTemplateIDIter = ItemTemplateIDsByItemID.find(pd->DB != nullptr ? pd->DB->FoodID : 0);
     if (foodTemplateIDIter != ItemTemplateIDsByItemID.end())
         foodTemplate = sObjectMgr->GetItemTemplate(foodTemplateIDIter->second);
-    SendAddonMessage(sd, fmt::format("ROWOWPET\tS\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", pd->Pet.Name, pd->Pet.Level, pd->Pet.Hungry, pd->Pet.Intimate, equipTemplate != nullptr ? equipTemplate->Name1 : "",
+    SendAddonMessage(sd, fmt::format("ROWOWPET\tS\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", GetROAddonNameText(pd->Pet.Name), pd->Pet.Level, pd->Pet.Hungry, pd->Pet.Intimate, equipTemplate != nullptr ? equipTemplate->Name1 : "",
         pd->Pet.MobID, (pd->Pet.IsRenamed == true && BattleConfig.PetRename == 0) ? 1 : 0, foodTemplate != nullptr ? foodTemplate->Name1 : ""));
 }
 

@@ -1837,6 +1837,9 @@ struct ROWOWParty
 #define ROWOW_PET_CATCH_UNIVERSAL_NO_BOSS           1
 #define ROWOW_PET_CATCH_UNIVERSAL_ALL               2
 #define ROWOW_PET_NAME_LENGTH                       23      // NAME_LENGTH
+// A player-chosen name (homunculus, pet) as an addon line's field (TODO T710): cut to 23 bytes on a UTF-8 boundary, control bytes and DEL made
+// spaces, so a saved row's name (read as it is; a rename refuses such bytes) never splits or cuts the line (ROWOW_Homunculus.cpp)
+std::string GetROAddonNameText(std::string text);
 #define ROWOW_ITEM_PET_ENCHANTMENT_SLOT             PROP_ENCHANTMENT_SLOT_0 // Where an egg names its pet, a slot the RO item code doesn't use
 #define ROWOW_ROLLOVER_ID_BLOCK                        100000u     // IDs left to the old release's process in a rollover window (identity slots, pets)
 #define ROWOW_ITEM_PET_ENCHANTMENT_START            0x40000000u // An egg's enchantment ID is this + the pet's ID: past any SpellItemEnchantment row, so it shows nothing and does nothing

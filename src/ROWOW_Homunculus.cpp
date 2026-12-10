@@ -59,19 +59,24 @@ namespace
     // so it is also cut to a rename's 23 bytes, never inside a UTF-8 character (HOMLINE-REVIEW S1: the line stays under the 255-byte addon limit)
     std::string GetHomStatusText(std::string text)
     {
-        size_t constexpr maxBytes = 23;
-        if (text.size() > maxBytes)
-        {
-            size_t cut = maxBytes;
-            while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xc0) == 0x80) // text[cut] continues a character: cut before its lead byte
-                --cut;
-            text.resize(cut);
-        }
-        for (char& character : text)
-            if ((static_cast<unsigned char>(character) & 0xe0) == 0 || static_cast<unsigned char>(character) == 0x7f)
-                character = ' ';
-        return text;
+        return GetROAddonNameText(std::move(text));
     }
+}
+
+std::string GetROAddonNameText(std::string text)
+{
+    size_t constexpr maxBytes = 23;
+    if (text.size() > maxBytes)
+    {
+        size_t cut = maxBytes;
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xc0) == 0x80) // text[cut] continues a character: cut before its lead byte
+            --cut;
+        text.resize(cut);
+    }
+    for (char& character : text)
+        if ((static_cast<unsigned char>(character) & 0xe0) == 0 || static_cast<unsigned char>(character) == 0x7f)
+            character = ' ';
+    return text;
 }
 
 ROWOWHomunculusDB const* ROWOWMod::GetHomunculusDB(uint32 classID) const
@@ -749,7 +754,7 @@ void ROWOWMod::ClifHomInfo(Player* sd)
     uint32 hp = md != nullptr && md->IsAlive() == true ? md->GetHealth() : hd->HP;
     uint32 sp = md != nullptr && md->IsAlive() == true ? md->GetPower(POWER_MANA) : hd->SP;
     int32 crit = (BattleConfig.HomSetting & ROWOW_HOMSET_DISPLAY_LUK) != 0 ? status->Stats[ROWOW_STAT_LUK] / 3 + 1 : status->Critical / 10;
-    SendAddonMessage(sd, fmt::format("ROWOWFOLLOWER\tH\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", hd->Name, hd->ClassID, hd->Level, hd->Exp,
+    SendAddonMessage(sd, fmt::format("ROWOWFOLLOWER\tH\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", GetROAddonNameText(hd->Name), hd->ClassID, hd->Level, hd->Exp,
         (hd->Level >= BattleConfig.HomMaxLevel ? 0 : hd->ExpNext), hp, status->MaxHP, sp, status->MaxSP, hd->Hunger, hd->Intimacy / 100, status->WeaponRefineAttack + status->BaseAttack, status->MagicAttackMax,
         status->Hit, crit, status->Def + status->Stats[ROWOW_STAT_VIT], status->MDef, status->Flee, status->AttackMotion, hd->SkillPoints, (hd->IsRenamed == true && BattleConfig.HomRename == 0) ? 1 : 0, hd->Vaporize,
         (hd->HP > 0) ? 1 : 0, hd->IsAutoFeed == true ? 1 : 0, (md != nullptr ? 1 : 0), hd->ClassID == hd->DB->EvoClass ? 1 : 0, skills));
