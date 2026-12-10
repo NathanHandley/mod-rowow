@@ -2108,6 +2108,15 @@ bool ROWOWMod::CanSendROStatusOutOfForm(Player* player, ROWOWIdentity const& ide
     return GetClassLinkInMemory(player, identity.ClassID) == identity.IdentityID;
 }
 
+bool ROWOWMod::IsROFormLeaveUnderWay(Player const* player, ROWOWIdentity const& identity)
+{
+    // MW-DEV chunk F-2 fix batch (F2DEP-REVIEW N2, N3): the one test of CanRaiseROStatusNow and ROWOWSTATUS field 12, so the two can't drift.  A transfer
+    // after a forced leave (IsGameFormHeld: the border switch that may unseat the class runs right after it) or .ro identity reset's leave
+    // (IsLeavingForReset: the identity is replaced right after it).  The hold is any game form's, not only Midgard's (another world's forced leave sets
+    // it too): harmless, as every arrival sends the status again (OnPlayerMapChanged -> CompleteROFormChange) with the hold already off
+    return player->IsGameFormHeld() == true || identity.IsLeavingForReset == true;
+}
+
 bool ROWOWMod::CanRaiseROStatusNow(Player* player, ROWOWIdentity const& identity) const
 {
     // MW-DEV chunk R7a2 (O-281; O-091/O-140's "anywhere"; T575: easy to switch off).  The form's own rule is unchanged (IsFormPlayerOrRefuse, then
@@ -2116,9 +2125,8 @@ bool ROWOWMod::CanRaiseROStatusNow(Player* player, ROWOWIdentity const& identity
         return false;
     if (identity.IsInForm == true)
         return true;
-    // MW-DEV chunk F-2 (R7a2-PROOF F-2): nor while the form's leave is under way: a transfer after the forced leave (IsGameFormHeld: the border switch
-    // that may unseat the class runs right after it) or .ro identity reset's leave (IsLeavingForReset: the identity is replaced right after it)
-    if (ConfigIsStatusPointsAnywhere == false || player->IsGameFormHeld() == true || identity.IsLeavingForReset == true)
+    // MW-DEV chunk F-2 (R7a2-PROOF F-2): nor while a form's leave is under way (IsROFormLeaveUnderWay, field 12's term too)
+    if (ConfigIsStatusPointsAnywhere == false || IsROFormLeaveUnderWay(player, identity) == true)
         return false;
     return CanSendROStatusOutOfForm(player, identity) == true && CanSpendROSkillsNow(player, identity) == true;
 }
@@ -2173,8 +2181,7 @@ void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
     // MW-DEV chunk F-2 (R7a2-PROOF F-2): out of the form, CanRaiseROStatusNow but for CanSpendROSkillsNow's pending terms (its other terms are
     // CanSendROStatusOutOfForm's, which this send passed above), so a capability still: the swap's own send says 1 while its select waits.  The leave's
     // own departure send (World Return: CompleteROFormChange inside the forced leave, before the border switch unseats; or a reset) says 0
-    uint32 const canRaise = (identity->IsInForm == true || (ConfigIsStatusPointsAnywhere == true && player->IsGameFormHeld() == false &&
-        identity->IsLeavingForReset == false)) ? 1 : 0;
+    uint32 const canRaise = (identity->IsInForm == true || (ConfigIsStatusPointsAnywhere == true && IsROFormLeaveUnderWay(player, *identity) == false)) ? 1 : 0;
     ROWOWJob const* job = GetJob(identity->JobID);
     ROWOWStatus const& status = identity->Status;
     std::string stats;
