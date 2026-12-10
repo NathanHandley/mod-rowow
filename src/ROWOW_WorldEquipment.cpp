@@ -470,6 +470,9 @@ InventoryResult ROWOWMod::MoveWornSlotFromClient(Player* player, uint8 fromSlot,
     if (identity->IsInForm == true)
         RefreshROForm(player);
     else
+    {
         SendEquipmentToClient(player, *identity, false);
+        SendROStatusToClient(player); // MW-DEV chunk R7a (design check S4): a change of hand changes the out-of-form status (the left weapon's ATK)
+    }
     return EQUIP_ERR_OK;
 }

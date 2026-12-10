@@ -1524,7 +1524,8 @@ int8 ROWOWMod::SkillIsCopyable(Player* sd, uint16 skillID) const
     if (identity->TreeSkillIDs.find(skillID) != identity->TreeSkillIDs.end())
         return 0;
     // Plagiarism only able to copy skill while SC_PRESERVE is not active and skill is copyable by Plagiarism
-    if ((skill->CopyOption & ROWOW_SKILL_COPY_PLAGIARISM) != 0 && PCCheckSkill(sd, ROWOW_SKILL_RG_PLAGIARISM) > 0 && GetSCE(sd, ROWOW_SC_PRESERVE) == nullptr)
+    // MW-DEV chunk 31-B23 (B23-PLAN 6.2, S2): the body's own Plagiarism (the copy is kept in the body's variables, at most at its own level)
+    if ((skill->CopyOption & ROWOW_SKILL_COPY_PLAGIARISM) != 0 && PCCheckOwnSkill(sd, ROWOW_SKILL_RG_PLAGIARISM) > 0 && GetSCE(sd, ROWOW_SC_PRESERVE) == nullptr)
         return 1;
     return 0;
 }
@@ -1535,7 +1536,7 @@ void ROWOWMod::SkillDoCopy(Unit* /*src*/, Unit* bl, uint16 skillID, uint16 skill
     // the CLONE_SKILL variables (saved with the identity); the skill's spells and the skill window follow (clif_addskill).  (Reproduce and
     // the third jobs' dummy skills, skill_dummy2skill_id, are left out)
     Player* tsd = bl->ToPlayer();
-    if (tsd == nullptr || PCCheckSkill(tsd, ROWOW_SKILL_RG_PLAGIARISM) == 0)
+    if (tsd == nullptr || PCCheckOwnSkill(tsd, ROWOW_SKILL_RG_PLAGIARISM) == 0) // (MW-DEV chunk 31-B23: own)
         return;
     // If SC_PRESERVE is active, nothing to do
     if (GetSCE(tsd, ROWOW_SC_PRESERVE) != nullptr)
@@ -1545,7 +1546,7 @@ void ROWOWMod::SkillDoCopy(Unit* /*src*/, Unit* bl, uint16 skillID, uint16 skill
     ROWOWIdentity* identity = GetIdentity(tsd);
     PCSkillPlagiarismReset(tsd);
     // Cap level to RG_PLAGIARISM level
-    int32 level = std::min<int32>(skillLevel, PCCheckSkill(tsd, ROWOW_SKILL_RG_PLAGIARISM));
+    int32 level = std::min<int32>(skillLevel, PCCheckOwnSkill(tsd, ROWOW_SKILL_RG_PLAGIARISM)); // (MW-DEV chunk 31-B23: own)
     SetIdentityVariable(*identity, ROWOW_SKILL_VAR_PLAGIARISM, skillID);
     SetIdentityVariable(*identity, ROWOW_SKILL_VAR_PLAGIARISM_LV, level);
     RefreshIdentitySkills(tsd, *identity);
@@ -2086,7 +2087,7 @@ void ROWOWMod::ClifHateInfo(Player* sd, int32 pos, int32 hateClass, int32 type) 
         return;
     std::string name;
     if (ROWOWJob const* job = (hateClass < 1000 || (hateClass >= 4000 && hateClass < 5000)) ? GetJob(uint16(hateClass)) : nullptr)
-        name = job->Name;
+        name = GetJobDisplayName(uint16(hateClass));
     else if (CreatureTemplate const* creatureTemplate = sObjectMgr->GetCreatureTemplate(GetMobCreatureEntry(uint32(hateClass))))
         name = creatureTemplate->Name;
     else

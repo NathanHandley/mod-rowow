@@ -1351,6 +1351,53 @@ void ROWOWMod::PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* sr
         MarkROProgression(player); // MW-DEV chunk 35-R1b (M1): job exp, and the level-ups' job level and skill point (base exp is marked by the core too)
 }
 
+ROWOWLentExpResult ROWOWMod::GainLentExp(Player* player, ObjectGuid::LowType identityID, uint64 baseExp, uint64 jobExp)
+{
+    // MW-DEV chunk 31-B23 (B23-PLAN 9, C10; design check S3, the E6 rule): pc_gainexp's two halves on the lent part, memory only, in or out of the form.
+    // By identity ID, with no pending term (a part loaded and attached with the right ID is credited, even in the tick after its load).  The body's own
+    // ID, or its part detached or not made, is HELD: the caller writes nothing (a second writer would be overwritten by the part's next narrow UPDATE).
+    // Fix batch (B23-REVIEW-SERVER S3): id 0, the module off or no player are HELD too (an UPDATE keyed by 0 matches nothing, and the caller would
+    // believe it credited).  NOT_LOADED licenses 37-E6's SQL only by the E6 rule (ROWOW.h, ROWOWLentExpResult): `base_exp = base_exp + n`, `job_exp =
+    // job_exp + n`, never read-modify-write or an absolute value, and only through CharacterDatabase's async queue, so it lands after a lent commit
+    // already queued for that identity (a drop's, the swap's) and before its next lent read (every load point flushes first)
+    if (IsEnabled == false || player == nullptr || identityID == 0)
+        return ROWOW_LENT_EXP_HELD;
+    ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    if (body == nullptr)
+        return ROWOW_LENT_EXP_NOT_LOADED;
+    ROWOWLoginRefusal const* refusal = player->CustomData.Get<ROWOWLoginRefusal>("ROWOWLoginRefusal");
+    bool const isLoginAccepted = refusal != nullptr && refusal->IsChecked == true && refusal->IsRefused == false;
+    if (identityID == body->IdentityID || (body->Lent != nullptr && body->Lent->IdentityID == identityID && (IsLentAttached(*body) == false || isLoginAccepted == false)))
+        return ROWOW_LENT_EXP_HELD;
+    if (body->Lent == nullptr || body->Lent->IdentityID != identityID)
+        return ROWOW_LENT_EXP_NOT_LOADED;
+    ROWOWIdentity& lent = *body->Lent;
+    // The max level's cap, as PCGainExp's
+    if (PCIsMaxBaseLevel(lent) == true)
+        baseExp = lent.BaseExp >= ROWOW_MAX_LEVEL_BASE_EXP ? 0 : std::min<uint64>(baseExp, ROWOW_MAX_LEVEL_BASE_EXP - lent.BaseExp);
+    if (PCIsMaxJobLevel(lent) == true)
+        jobExp = lent.JobExp >= ROWOW_MAX_LEVEL_JOB_EXP ? 0 : std::min<uint64>(jobExp, ROWOW_MAX_LEVEL_JOB_EXP - lent.JobExp);
+    if (baseExp != 0)
+    {
+        lent.BaseExp = uint32(std::min<uint64>(uint64(lent.BaseExp) + baseExp, std::numeric_limits<uint32>::max()));
+        lent.IsLentBaseChanged = true;
+        if (PCCheckBaseLevelUp(player, lent) == false)
+            ReportClassProgress(player, lent); // Its base exp is its class record's (the Secondary's)
+    }
+    if (jobExp != 0)
+    {
+        lent.JobExp = uint32(std::min<uint64>(uint64(lent.JobExp) + jobExp, std::numeric_limits<uint32>::max()));
+        lent.IsLentJobChanged = true;
+        PCCheckJobLevelUp(player, lent);
+    }
+    if (baseExp != 0 || jobExp != 0)
+    {
+        UpdateLentSummary(player, lent); // (It marks the Progression summary: 0x57C's jobXp.  No ROWOWSTATUS for exp alone: field 2 is the body's)
+        MarkROProgression(player);
+    }
+    return ROWOW_LENT_EXP_CREDITED;
+}
+
 void ROWOWMod::SendROExpGainToClient(Player* player, uint64 baseExp, uint64 jobExp, Unit* src)
 {
     // What the player gained (its own share of a party's, after its bonuses and the max level's cap), one line each for base and job exp, sent as the
@@ -1374,8 +1421,15 @@ void ROWOWMod::SendROExpGainToClient(Player* player, uint64 baseExp, uint64 jobE
 
 bool ROWOWMod::PCCheckBaseLevelUp(Player* player)
 {
-    // pc_checkbaselevelup
-    ROWOWIdentity* identity = GetIdentity(player);
+    // pc_checkbaselevelup (MW-DEV chunk 31-B23: the body's, the target form below)
+    return PCCheckBaseLevelUp(player, *GetIdentity(player));
+}
+
+bool ROWOWMod::PCCheckBaseLevelUp(Player* player, ROWOWIdentity& target)
+{
+    // pc_checkbaselevelup.  MW-DEV chunk 31-B23 (B23-PLAN 9, C10): the target is the body or its lent part (the loop and the status points the same; the
+    // lent part's tail below: no heal, angel, effect or pet, never the body)
+    ROWOWIdentity* identity = &target;
     uint64 next = PCNextBaseExp(*identity);
     if (next == 0 || identity->BaseExp < next || PCIsMaxBaseLevel(*identity) == true)
         return false;
@@ -1404,6 +1458,17 @@ bool ROWOWMod::PCCheckBaseLevelUp(Player* player)
         }
     } while ((next = PCNextBaseExp(*identity)) > 0 && identity->BaseExp >= next);
 
+    if (identity->IsLent == true)
+    {
+        // MW-DEV chunk 31-B23: its row's base level, base exp and status points (the narrow UPDATE), its Ragnarok class record (the Secondary's), its summary
+        // (Worldwalker reads the summaries) and the Progression row
+        identity->IsLentBaseChanged = true;
+        UpdateLentSummary(player, *identity);
+        ReportClassProgress(player, *identity);
+        GrantMidgardAchievements(player);
+        MarkROProgression(player);
+        return true;
+    }
     // status_calc_pc and status_percent_heal(sd, 100, 100), then the level up effect
     RefreshROForm(player);
     if (player->IsAlive() == true)
@@ -1421,8 +1486,14 @@ bool ROWOWMod::PCCheckBaseLevelUp(Player* player)
 
 bool ROWOWMod::PCCheckJobLevelUp(Player* player)
 {
-    // pc_checkjoblevelup
-    ROWOWIdentity* identity = GetIdentity(player);
+    // pc_checkjoblevelup (MW-DEV chunk 31-B23: the body's, the target form below)
+    return PCCheckJobLevelUp(player, *GetIdentity(player));
+}
+
+bool ROWOWMod::PCCheckJobLevelUp(Player* player, ROWOWIdentity& target)
+{
+    // pc_checkjoblevelup.  MW-DEV chunk 31-B23 (B23-PLAN 9): the target is the body or its lent part
+    ROWOWIdentity* identity = &target;
     uint64 next = PCNextJobExp(*identity);
     if (next == 0 || identity->JobExp < next || PCIsMaxJobLevel(*identity) == true)
         return false;
@@ -1445,6 +1516,26 @@ bool ROWOWMod::PCCheckJobLevelUp(Player* player)
         }
     } while ((next = PCNextJobExp(*identity)) > 0 && identity->JobExp >= next);
 
+    if (identity->IsLent == true)
+    {
+        // MW-DEV chunk 31-B23 (B23-PLAN 9, Q13): its job level, exp and skill points (the narrow UPDATE); the lent tree may open skills (the merged levels,
+        // the status with them, the lent tree to the client); its summary; the effect in the form, and QI5's line
+        identity->IsLentJobChanged = true;
+        ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+        if (body != nullptr && body->Lent.get() == identity)
+        {
+            RefreshLentSkills(*body);
+            RefreshROForm(player);
+            SendLentTreesToClient(player, *body, false);
+            if (body->IsInForm == true && player->IsInWorld() == true)
+                CastLevelUpEffect(player, ROWOW_SPELL_JOB_LEVEL_UP);
+        }
+        UpdateLentSummary(player, *identity);
+        GrantMidgardAchievements(player);
+        ROWOWJob const* job = GetJob(identity->JobID);
+        ChatHandler(player->GetSession()).PSendSysMessage("Your {} job level is now {}.", job != nullptr ? GetJobDisplayName(identity->JobID) : "?", identity->JobLevel);
+        return true;
+    }
     RefreshROForm(player);
     CastLevelUpEffect(player, ROWOW_SPELL_JOB_LEVEL_UP);
     GrantMidgardAchievements(player); // Midgard Worldwalker: a Transcendent second job's Job level 70
@@ -1864,6 +1955,9 @@ void ROWOWMod::UpdateSkillSPCosts(Player* player, uint32 diff)
         for (std::map<uint16, uint16> const* skillLevels : { &identity->TempSkillLevelsByID, &identity->ItemSkillLevelsByID })
             for (auto const& [skillID, level] : *skillLevels)
                 levelsBySkillID[skillID] = std::max(levelsBySkillID[skillID], level);
+        if (IsLentAttached(*identity) == true) // MW-DEV chunk 31-B23 (B23-PLAN 6.4): the lent tree's levels, the higher per skill
+            for (auto const& [skillID, level] : identity->LentSkillLevelsByID)
+                levelsBySkillID[skillID] = std::max(levelsBySkillID[skillID], level);
         for (auto const& [skillID, maxLevel] : levelsBySkillID)
         {
             for (uint16 level = 1; level <= maxLevel; level++)
@@ -1981,15 +2075,85 @@ void ROWOWMod::UpdateRestingRestorationPart(Player* player, uint32 diff, bool is
     }
 }
 
-void ROWOWMod::SendROStatusToClient(Player* player)
+uint32 ROWOWMod::GetROStatusClassKey(Player const* player, ROWOWIdentity const& identity)
+{
+    // MW-DEV chunk R7a (R7a-DESIGN-CHECK S1, S2): the seat GetActiveROClassID names (the Primary when it is a Ragnarok class, else the Secondary), and its
+    // record key only when that seat's class is the identity's.  A Midgard pair whose order changed waits for the session update's swap: until then the
+    // identity in use is the other seat's, so 0 (out of the form nothing is sent; in the form field 11 is 0)
+    if (player == nullptr || identity.ClassID == 0)
+        return 0;
+    for (MWActiveClass const* slot : { &player->GetPrimaryClass(), &player->GetSecondaryClass() })
+        if (slot->IsSet() && slot->cls.world == MW_WORLD_MIDGARD)
+            return slot->cls.id == identity.ClassID ? slot->key : 0;
+    return 0;
+}
+
+bool ROWOWMod::CanSendROStatusOutOfForm(Player* player, ROWOWIdentity const& identity) const
+{
+    // MW-DEV chunk R7a (R7a-PLAN 2.2; R7a-DESIGN-CHECK M2, S2): memory only, never GetIdentity, GetClassLinks or IsLoginRefused (each may read the
+    // database).  The identity in use is made and read (AreRowsLoaded: IsLoaded is set before the rows are), not the empty one, its worn set is in use, and
+    // it is the linked identity of the ACTIVE seated Ragnarok class.  No IsIdentitySelectPending term: UseClassIdentity's own send (inside the swap, before
+    // UpdateClassIdentity clears the flag) is the one a swap produces
+    if (IsEnabled == false || player == nullptr || identity.IsLoaded == false || identity.AreRowsLoaded == false || identity.Exists == false ||
+        identity.IdentityID == 0 || identity.ClassID == 0 || identity.IsWorldEquipmentActivationPending == true)
+        return false;
+    if (player->GetClassSet().loaded == false || GetClassLinksInMemory(player) == nullptr)
+        return false;
+    // A refused login: nothing of the module runs for it.  Not decided yet: nothing either (35-R1b's rule)
+    ROWOWLoginRefusal const* refusal = player->CustomData.Get<ROWOWLoginRefusal>("ROWOWLoginRefusal");
+    if (refusal == nullptr || refusal->IsChecked == false || refusal->IsRefused == true)
+        return false;
+    if (GetActiveROClassID(player) != identity.ClassID || GetROStatusClassKey(player, identity) == 0)
+        return false;
+    return GetClassLinkInMemory(player, identity.ClassID) == identity.IdentityID;
+}
+
+void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
 {
     // "ROWOWSTATUS\t<job>\t<base level>,<base exp>,<next base exp>,<job level>,<job exp>,<next job exp>,<status points>,<skill points>\t
     // <STR>,..,<LUK>\t<bonus STR>,..\t<raise cost STR>,..\t<the status window's right side>", the window's values as rAthena's
     // pre-renewal clif_couplestatus (the bonus is the battle status's stat over the base stat: job bonus, gear and statuses) and
     // pc_leftside_* / pc_rightside_* show them
-    ROWOWIdentity* identity = GetIdentity(player);
-    if (identity->IsInForm == false)
+    // MW-DEV chunk R7a (R7a-DESIGN-CHECK M2): memory only, from the first line.  Before, GetIdentity here was a lazy load (the refusal's read, the identity's
+    // rows, its worn set put in use) even with the module off; now an identity not in memory is sent nothing
+    if (IsEnabled == false || player == nullptr)
         return;
+    ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    if (identity == nullptr || identity->IsLoaded == false)
+        return;
+    if (identity->IsInForm == true)
+        identity->OutOfFormStatusComputedAt = 0; // The form's status (with its statuses) is never reused out of it
+    else
+    {
+        // MW-DEV chunk R7a (research 15e W.2, D641; R7a-PLAN 2.2): out of the form, the Ragnarok character's own numbers with its worn Ragnarok gear,
+        // worked out here (no change site can leave them stale).  Read-only: CalculateIdentityStatus writes only derived memory (BaseStatus, Status),
+        // which every unit-side reader takes only in the form (the max HP/SP hooks, SetAttackTime, StatusCalcBL's SC gate), and the form's entry works
+        // out again.  Declared differences from the form (R7a-PLAN D2): no Ragnarok status (cleared at the leave), no running autobonus
+        // (StatusCalcPCAutoBonuses, design check M3), no Peco (PCIsRiding is form-only: design check S5)
+        if (identity->IsOutOfFormStatusComputing == true || CanSendROStatusOutOfForm(player, *identity) == false)
+            return;
+        uint64 const now = GetTick();
+        // Design check S7: a request (.ro status, .ro sync) within 1 s of the last out-of-form compute sends that one again (a spam is one compute a
+        // second); a change site always works it out
+        if (isRequest == false || identity->OutOfFormStatusComputedAt == 0 || now < identity->OutOfFormStatusComputedAt ||
+            now - identity->OutOfFormStatusComputedAt >= 1000)
+        {
+            // A worn item's script whose setter sends (set StatusPoint) sends nothing inside it.  MW-DEV chunk R7a fix batch (R7a-REVIEW N2): cleared by a
+            // scope guard, so nothing thrown under the compute can leave every later out-of-form send silent
+            struct ComputingGuard
+            {
+                bool& IsComputing;
+                explicit ComputingGuard(bool& isComputing) : IsComputing(isComputing) { IsComputing = true; }
+                ~ComputingGuard() { IsComputing = false; }
+                ComputingGuard(ComputingGuard const&) = delete;
+                ComputingGuard& operator=(ComputingGuard const&) = delete;
+            } computingGuard(identity->IsOutOfFormStatusComputing);
+            CalculateIdentityStatus(player, *identity);
+            identity->OutOfFormStatusComputedAt = std::max<uint64>(1, now);
+        }
+    }
+    // MW-DEV chunk R7a (design check S1): field 11, the active seat's class key (0 in the form when it isn't this identity's class)
+    uint32 const classKey = GetROStatusClassKey(player, *identity);
     ROWOWJob const* job = GetJob(identity->JobID);
     ROWOWStatus const& status = identity->Status;
     std::string stats;
@@ -2008,13 +2172,14 @@ void ROWOWMod::SendROStatusToClient(Player* player)
     // addon gives the client (roAttackRange) for walking into range of an attack.  Then "\t<Vulture's Eye level>\t<Snake Eye level>", the cells
     // they add to the skills RO marks AlterRangeVulture and AlterRangeSnakeEye (skill_get_range2), which the addon gives the client (roVultureRange,
     // roSnakeEyeRange) for those skills' range (Nathan 2026-11-14: Vulture's Eye reached further with attacks but not Double Strafe)
-    std::string addonMessage = fmt::format("ROWOWSTATUS\t{}\t{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{},{},{},{},{},{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{}",
-        job != nullptr ? job->Name : "?", identity->BaseLevel, identity->BaseExp, PCNextBaseExp(*identity), identity->JobLevel, identity->JobExp, PCNextJobExp(*identity),
+    // MW-DEV chunk R7a: then "\t<classKey>" (field 11; it stays LAST: a later field is appended after it)
+    std::string addonMessage = fmt::format("ROWOWSTATUS\t{}\t{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{},{},{},{},{},{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{}\t{}",
+        job != nullptr ? GetJobDisplayName(identity->JobID) : "?", identity->BaseLevel, identity->BaseExp, PCNextBaseExp(*identity), identity->JobLevel, identity->JobExp, PCNextJobExp(*identity),
         identity->StatusPoints, identity->SkillPoints, stats, bonusStats, raiseCosts,
         status.BaseAttack + status.WeaponAttack + status.LeftWeaponAttack, status.WeaponRefineAttack + status.LeftWeaponRefineAttack, status.MagicAttackMin,
         status.MagicAttackMax, status.Def, status.Def2, status.MDef, status.MDef2 - (status.Stats[ROWOW_STAT_VIT] / 2), status.Hit, status.Flee, status.Flee2 / 10,
         status.Critical / 10, (2000 - status.AttackMotion) / 10, isDevilBlind == true ? 1 : 0, std::max<int32>(1, status.Range),
-        PCCheckSkill(*identity, ROWOW_SKILL_AC_VULTURE), PCCheckSkill(*identity, ROWOW_SKILL_GS_SNAKEEYE));
+        PCCheckSkill(*identity, ROWOW_SKILL_AC_VULTURE), PCCheckSkill(*identity, ROWOW_SKILL_GS_SNAKEEYE), classKey);
     WorldPacket data;
     ChatHandler::BuildChatPacket(data, CHAT_MSG_SYSTEM, LANG_ADDON, nullptr, nullptr, addonMessage);
     player->SendDirectMessage(&data);

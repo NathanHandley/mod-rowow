@@ -435,7 +435,13 @@ public:
         if (isROMap == true && identity->IsInForm == true)
             ROWOW->SendROFormClientSpellsAndActions(player, *identity); // From one RO map to another: the form's again
         else if (isROMap == true)
+        {
+            // MW-DEV chunk 31-B23 (B23-PLAN 5.1 L1, C4; design check S2): the lent part before the form's spells and buttons, only when the form is being
+            // entered here (the core's login load is silent: GetWantedLentID reads IsClassLent).  An arrival already in the form leaves a waiting change
+            // to the session update, which regrants and sends (L3).  A World Travel arrival read it inside the swap above (L2); this then has nothing to do
+            ROWOW->UpdateLentIdentity(player, *identity, "the arrival", ROWOW_LENT_LOAD_ARRIVAL);
             ROWOW->EnterROForm(player);
+        }
         else if (identity->IsInForm == true)
             ROWOW->LeaveROForm(player);
         ROWOW->SendWorldTravelSpellsToClient(player); // The client was just sent every spell, the travel spells too
@@ -530,6 +536,9 @@ public:
             ROWOW->ClearFormEntryPending(player, "logout"); // MW-DEV chunk R3 (R3-DESIGN-CHECK S5): memory only
         // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): a start store still waiting at the logout (in the form or not: a .ro create off the RO world
         // too) has its unworn items mailed, no bag (the next login's refill gives them).  A mail, not W2.3 (never asked from a logout hook)
+        // (T532, reviewed in RO-GCD-refusal's proof, GCD-PROOF F-1: no guard for a logout without the save.  Both ways an identity is made, .ro create and
+        // the first arrival, save it right after its start items, so the next login never makes it again and this mail is its store's only delivery: skipping
+        // it would lose the unworn items.  A double give needs GM .mwdebug nosavelogout marked BEFORE the identity is made (its save then writes nothing))
         if (ROWOW->IsEnabled == true && ROWOW->IsLoginRefused(player) == false)
             if (ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"); identity != nullptr && identity->IsStartStorePending == true)
                 ROWOW->MailStartStoreItems(player, *identity, "the character logged out first");
@@ -771,6 +780,7 @@ public:
             return;
         ROWOW->SaveIdentity(player, trans, values.IsInventorySaved);
         ROWOW->AppendPendingTripReturnPosition(player, trans); // MW-DEV chunk R3's fix batch (R3-REVIEW S1 b): a deferred Midgard entry's way back
+        ROWOW->AppendLentIdentityRows(player, trans); // MW-DEV chunk 31-B23 (B23-PLAN 4.2): the lent part's narrow rows, in the same transaction
     }
 
     bool OnPlayerCanLoseDurability(Player* player) override
@@ -1256,8 +1266,11 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
     SpellCastResult CheckTravel()
     {
         Player* player = GetCaster() != nullptr ? GetCaster()->ToPlayer() : nullptr;
+        // MW-DEV chunk RO-GCD-refusal (T515, T519): World Travel and World Return start the client's global cooldown, and the client skips
+        // RemoveStartCooldown for SPELL_FAILED_DONT_REPORT (Spell_C.cpp:6890 before :6932), leaving ~1.5 s of client-only GCD.  CUSTOM_ERROR with
+        // SPELL_CUSTOM_ERROR_NONE (0) resets it and shows no text: this relies on SPELL_FAILED_CUSTOM_ERROR_0 never being added to GlobalStrings.lua
         if (player == nullptr || ROWOW->IsEnabled == false)
-            return SPELL_FAILED_DONT_REPORT;
+            return SPELL_FAILED_CUSTOM_ERROR;
         Map* map = player->GetMap();
         if (map->IsDungeon() == true || map->IsBattlegroundOrArena() == true)
             return SPELL_FAILED_NOT_HERE;
@@ -1265,7 +1278,7 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
         if (ROWOW->IsROMap(player->GetMapId()) == false && ROWOW->HasRagnarokContent(player) == false)
         {
             ROWOW->SendRagnarokContentMissingMessage(player);
-            return SPELL_FAILED_DONT_REPORT;
+            return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal: the chat line is the only message; no client GCD left)
         }
         // (R4, research 15e W.4, D643: cast from the book, a button or a macro in every world, as from the Ragnarok page's Enter; combat is the spell's
         // attribute, refused by the core before this)
@@ -1273,7 +1286,7 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
         if (ROWOW->IsROMap(player->GetMapId()) == false && player->GetTransport() != nullptr)
         {
             ChatHandler(player->GetSession()).SendSysMessage("You can't travel to Ragnarok Online from a boat or zeppelin. Wait until you are ashore.");
-            return SPELL_FAILED_DONT_REPORT;
+            return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal: the chat line is the only message; no client GCD left)
         }
         ROWOWPosition destination;
         if (ROWOW->GetWorldTravelDestination(player, destination) == false)
@@ -1311,6 +1324,13 @@ public:
         static ChatCommandTable identityCommandTable =
         {
             { "reset", HandleROIdentityResetCommand, SEC_GAMEMASTER, Console::No },
+        };
+
+        // MW-DEV chunk 31-B23 (B23-PLAN 11): the lent part of the selected player (or your own)
+        static ChatCommandTable lentCommandTable =
+        {
+            { "info", HandleROLentInfoCommand, SEC_GAMEMASTER, Console::No },
+            { "exp",  HandleROLentExpCommand,  SEC_GAMEMASTER, Console::No },
         };
 
         // MW-DEV chunk R1 (research 15e 4.4): the placement of the selected player's (or your own) Ragnarok identities; online only
@@ -1368,6 +1388,7 @@ public:
         static ChatCommandTable roCommandTable =
         {
             { "sync",     HandleROSyncCommand,   SEC_PLAYER,     Console::No },
+            { "status",   HandleROStatusCommand, SEC_PLAYER,     Console::No }, // MW-DEV chunk R7a: SEC_PLAYER (a player account must reach it)
             { "hair",     HandleROHairCommand,   SEC_PLAYER,     Console::No },
             { "approachpath", HandleROApproachPathCommand, SEC_PLAYER, Console::No },
             { "view",     HandleROViewCommand,   SEC_PLAYER,     Console::No },
@@ -1419,6 +1440,7 @@ public:
             { "cardremove", HandleROCardRemoveCommand, SEC_PLAYER, Console::No },
             { "skillup",  HandleROSkillUpCommand, SEC_PLAYER,    Console::No },
             { "skillplan", HandleROSkillPlanCommand, SEC_PLAYER, Console::No },
+            { "lentplan", HandleROLentPlanCommand, SEC_PLAYER, Console::No }, // MW-DEV chunk 31-B23
             { "skills",   HandleROSkillsCommand, SEC_PLAYER,     Console::No },
             { "cart",     HandleROCartCommand,   SEC_PLAYER,     Console::No },
             { "cartadd",  HandleROCartAddCommand, SEC_PLAYER,    Console::No },
@@ -1493,6 +1515,7 @@ public:
             { "sclist",   HandleROStatusChangeListCommand, SEC_GAMEMASTER, Console::No },
             { "striprate", HandleROStripRateCommand, SEC_GAMEMASTER, Console::No },
             { "identity", identityCommandTable },
+            { "lent",     lentCommandTable },
             { "placement", placementCommandTable },
             { "carried",  carriedCommandTable },
             { "npc",      npcCommandTable },
@@ -1507,6 +1530,24 @@ public:
         return commandTable;
     }
 
+    static bool HandleROStatusCommand(ChatHandler* handler, Tail /*ignored*/)
+    {
+        // MW-DEV chunk R7a fix batch (R7a-REVIEW N3): any text after it is taken and ignored (Tail), so the command is true on every input and never
+        // prints the .ro help
+        // MW-DEV chunk R7a (R7a-PLAN Answers, Lane UI Q5; R7a-DESIGN-CHECK M1, M2): the addon-free status request.  FrameXML sends it once per login (on the
+        // core's addon command channel: SendAddonMessage("AzerothCore", "i<4-char counter>ro status", "WHISPER", <self>), only when no ROWOWSTATUS came
+        // first.  Its only reply of its own is the ROWOWSTATUS addon message (SendROStatusToClient), and only when there is one to send; every realm gets it,
+        // so it is SILENT on every other path: true always (false would print the .ro help), no refusal helper, no line, the module checked first.  On the
+        // addon channel the core still answers "a" and "o" under the AzerothCore prefix, never in chat.  Read-only and idempotent: memory only (never
+        // GetIdentity, no database), and twice gives the same message
+        WorldSession* session = handler->GetSession();
+        Player* player = session != nullptr ? session->GetPlayer() : nullptr;
+        if (player == nullptr || ROWOW->IsEnabled == false)
+            return true;
+        ROWOW->SendROStatusToClient(player, true); // Sends nothing for no identity in memory, the empty one, an unmade one or an unseated class
+        return true;
+    }
+
     static bool HandleROSyncCommand(ChatHandler* handler)
     {
         // The RO_Identity addon asks for the form state once it's loaded (after a login or a reload of the interface)
@@ -1514,7 +1555,7 @@ public:
         if (player == nullptr)
             return false;
         ROWOW->SendROFormStateToClient(player);
-        ROWOW->SendROStatusToClient(player);
+        ROWOW->SendROStatusToClient(player, true); // MW-DEV chunk R7a: a request (out of the form, one compute a second at most)
         ROWOW->SendHairToClient(player);
         ROWOW->SendSavePlaceToClient(player, true); // The tooltips' "Your save is in" (ROWOW_ReturnTether.cpp; a command is the world thread)
         ROWOW->SendReturnTetherToClient(player, true); // ... and the return tether's place, on its aura's tooltip
@@ -1522,7 +1563,10 @@ public:
         ROWOW->SendJobNamesToClient(player); // The jobs' names, for the unit tooltip (ROWOW_WorldIdentity.cpp)
         ROWOW->SendROSkillViewCapability(player); // MW-DEV chunk 35-R1b: "ROWOWSKILLVIEW<tab>C<tab>1", .ro skills <classKey> is answered (module on only)
         if (ROWOWIdentity* spCostIdentity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"))
+        {
             spCostIdentity->IsSkillSPCostsSent = false; // The skills' SP costs again, at the next update (UpdateSkillSPCosts)
+            ROWOW->SendLentTreesToClient(player, *spCostIdentity, true); // MW-DEV chunk 31-B23 (B23-PLAN 8.1): the lent tree (or an empty one) and ROWOWTREES
+        }
         if (ROWOW->IsInROForm(player) == true)
         {
             ROWOW->SendEquipmentToClient(player, *ROWOW->GetIdentity(player), true);
@@ -1667,39 +1711,112 @@ public:
         return true;
     }
 
+    // MW-DEV chunk 31-B23 (B23-PLAN 8.2; OUTOFFORM H1, H4; design check S6): the body's tree is spent anywhere it can be spent now (CanSpendROSkillsNow:
+    // made, the active Ragnarok class's, nothing waiting; no form term, O-140).  Else one line (QI5's), and the trees again only when the body is the
+    // active seat's (GetROStatusClassKey: a body a swap still waits to replace would be filed under the wrong key).  Null when refused
+    static ROWOWIdentity* GetSpendableBodyOrRefuse(ChatHandler* handler, Player* player)
+    {
+        if (IsModuleOffRefused(handler) == true || player == nullptr)
+            return nullptr;
+        ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+        bool const isLoaded = body != nullptr && body->IsLoaded == true && body->AreRowsLoaded == true;
+        if (isLoaded == true && ROWOW->CanSpendROSkillsNow(player, *body) == true)
+            return body;
+        handler->SendErrorMessage("Your Ragnarok skills can't be changed right now.");
+        SendTreesAgain(player, body);
+        return nullptr;
+    }
+
+    // MW-DEV chunk 31-B23: both trees and ROWOWTREES again (a refusal's, a plan's end), only for a made body that is the active seat's (design check S6)
+    static void SendTreesAgain(Player* player, ROWOWIdentity* body)
+    {
+        if (player == nullptr || body == nullptr || body->IsLoaded == false || body->AreRowsLoaded == false || body->Exists == false || body->IdentityID == 0 ||
+            ROWOWMod::GetROStatusClassKey(player, *body) == 0)
+            return;
+        ROWOW->SendSkillsToClient(player, *body, true);
+        ROWOW->SendLentTreesToClient(player, *body, true);
+    }
+
+    // A plan, "<skill ID>:<levels>,..." with the needed skills first, raised level by level on the target (the body or its lent part) until the first
+    // refused level.  MW-DEV chunk 31-B23 (design check N4): the tree per level (PCSkillUp), the refresh and the sends once at the end.  True when no
+    // level was refused.  Fix batch (B23-REVIEW-SERVER N9): a malformed entry (no "id:levels", skill 0) is a refusal too, so .ro lentplan says so
+    static bool RaiseSkillPlan(Player* player, ROWOWIdentity& target, std::string const& planText)
+    {
+        bool isRefused = false;
+        bool isRaised = false;
+        for (std::string_view entryText : Acore::Tokenize(planText, ',', false))
+        {
+            std::vector<std::string_view> fields = Acore::Tokenize(entryText, ':', false);
+            uint16 skillID = fields.size() == 2 ? uint16(strtoul(std::string(fields[0]).c_str(), nullptr, 10)) : 0;
+            uint32 levelCount = fields.size() == 2 ? uint32(strtoul(std::string(fields[1]).c_str(), nullptr, 10)) : 0;
+            if (skillID == 0)
+            {
+                isRefused = true;
+                break;
+            }
+            for (uint32 levelIndex = 0; levelIndex < levelCount && isRefused == false; levelIndex++)
+            {
+                isRefused = ROWOW->PCSkillUp(player, target, skillID) == false;
+                isRaised = isRaised == true || isRefused == false;
+            }
+            if (skillID == 0 || isRefused == true)
+                break;
+        }
+        if (isRaised == true)
+            ROWOW->RefreshROForm(player); // In the form the spells and the window; out of it the status (R7a)
+        return isRefused == false;
+    }
+
     static bool HandleROSkillUpCommand(ChatHandler* handler, std::string skillName)
     {
-        // The Skill window's + buttons: one more level of a skill (by skill_db Name or ID), for a skill point (rAthena's clif_parse_SkillUp)
+        // The Skill window's + buttons: one more level of a skill (by skill_db Name or ID), for a skill point (rAthena's clif_parse_SkillUp).  MW-DEV chunk
+        // 31-B23 (B23-PLAN 8.2, OUTOFFORM H5): in or out of the form; the tree is sent after a success too
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
+        ROWOWIdentity* body = GetSpendableBodyOrRefuse(handler, player);
+        if (body == nullptr)
             return false;
         uint16 skillID = ROWOW->GetSkillIDByName(skillName);
         if (skillID == 0)
             skillID = uint16(strtoul(skillName.c_str(), nullptr, 10));
-        if (ROWOW->PCSkillUp(player, skillID) == false)
-            ROWOW->SendSkillsToClient(player, *ROWOW->GetIdentity(player), true); // Refused: the window shows the tree again
+        if (ROWOW->PCSkillUp(player, *body, skillID) == true)
+            ROWOW->RefreshROForm(player);
+        ROWOW->SendSkillsToClient(player, *body, true); // Refused: the window shows the tree again; raised: the new tree (in and out of the form)
         return true;
     }
 
     static bool HandleROSkillPlanCommand(ChatHandler* handler, std::string planText)
     {
         // The Skill window's Apply: the skill points it planned, "<skill ID>:<levels>,..." with the needed skills first, each level raised as
-        // .ro skillup raises it (one command, as one chat line per level would trip the chat flood limit).  It stops at the first refused level
+        // .ro skillup raises it (one command, as one chat line per level would trip the chat flood limit).  It stops at the first refused level.
+        // MW-DEV chunk 31-B23 (B23-PLAN 8.2): the body's, in or out of the form
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
+        ROWOWIdentity* body = GetSpendableBodyOrRefuse(handler, player);
+        if (body == nullptr)
             return false;
-        bool isRefused = false;
-        for (std::string_view entryText : Acore::Tokenize(planText, ',', false))
+        RaiseSkillPlan(player, *body, planText);
+        ROWOW->SendSkillsToClient(player, *body, true);
+        return true;
+    }
+
+    static bool HandleROLentPlanCommand(ChatHandler* handler, uint32 classKey, std::string planText)
+    {
+        // MW-DEV chunk 31-B23 (B23-PLAN 8.3): the lent tree's Apply (the Progression screen's Secondary row), "<skill ID>:<levels>,..." as .ro skillplan,
+        // on the seated Secondary named by its record key only (the client never names an identity: a stale window fails the key test).  Accepted only
+        // while the lent tree can be spent now (CanSpendLentSkillsNow); else, or at the first refused level, one line, and both trees again
+        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
+        if (IsModuleOffRefused(handler) == true || player == nullptr)
+            return false;
+        ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+        bool const isLoaded = body != nullptr && body->IsLoaded == true && body->AreRowsLoaded == true;
+        if (isLoaded == false || ROWOW->CanSpendLentSkillsNow(player, *body) == false || ROWOW->GetLiveLentClassKey(player, *body) != classKey)
         {
-            std::vector<std::string_view> fields = Acore::Tokenize(entryText, ':', false);
-            uint16 skillID = fields.size() == 2 ? uint16(strtoul(std::string(fields[0]).c_str(), nullptr, 10)) : 0;
-            uint32 levelCount = fields.size() == 2 ? uint32(strtoul(std::string(fields[1]).c_str(), nullptr, 10)) : 0;
-            for (uint32 levelIndex = 0; levelIndex < levelCount && isRefused == false; levelIndex++)
-                isRefused = ROWOW->PCSkillUp(player, skillID) == false;
-            if (skillID == 0 || isRefused == true)
-                break;
+            handler->SendErrorMessage("Your Ragnarok skills can't be changed right now.");
+            SendTreesAgain(player, body);
+            return false;
         }
-        ROWOW->SendSkillsToClient(player, *ROWOW->GetIdentity(player), true);
+        if (RaiseSkillPlan(player, *body->Lent, planText) == false)
+            handler->SendSysMessage("Your Ragnarok skills can't be changed right now.");
+        SendTreesAgain(player, body);
         return true;
     }
 
@@ -3403,9 +3520,13 @@ public:
             ROWOW->RequestROSkillView(player, *classKey);
             return true;
         }
-        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
+        // MW-DEV chunk 31-B23 (B23-PLAN 8.2; closes 35-R1b's declared deviation): bare, the body's tree, the lent tree and ROWOWTREES, in or out of the
+        // form while the body can be spent now; else the line (and the trees only for the active seat's made body: design check S6, OUTOFFORM H4)
+        ROWOWIdentity* body = GetSpendableBodyOrRefuse(handler, player);
+        if (body == nullptr)
             return false;
-        ROWOW->SendSkillsToClient(player, *ROWOW->GetIdentity(player), true);
+        ROWOW->SendSkillsToClient(player, *body, true);
+        ROWOW->SendLentTreesToClient(player, *body, true);
         return true;
     }
 
@@ -3811,7 +3932,7 @@ public:
         }
         ROWOWJob const* job = ROWOW->GetJob(identity->JobID);
         handler->PSendSysMessage("{}: {} ({}) base {} ({} exp), job {} ({} exp), {} status points, {} skill points, STR {} AGI {} VIT {} INT {} DEX {} LUK {}, {} zeny, {}",
-            player->GetName(), job != nullptr ? job->Name : "?", identity->JobID, identity->BaseLevel, identity->BaseExp, identity->JobLevel, identity->JobExp,
+            player->GetName(), job != nullptr ? ROWOW->GetJobDisplayName(identity->JobID) : "?", identity->JobID, identity->BaseLevel, identity->BaseExp, identity->JobLevel, identity->JobExp,
             identity->StatusPoints, identity->SkillPoints, identity->Stats[0], identity->Stats[1], identity->Stats[2], identity->Stats[3], identity->Stats[4],
             identity->Stats[5], identity->IsInForm == true ? player->GetMoney() : identity->Zeny, identity->IsInForm == true ? "in the form" : "not in the form");
         handler->PSendSysMessage("Bank {}", player->GetSession()->IsPlayerBanker() == true ? "in reach" : "out of reach");
@@ -3879,6 +4000,42 @@ public:
         return true;
     }
 
+    // MW-DEV chunk 31-B23 (B23-PLAN 11): GM .ro lent info, the lent part of the selected player (or your own): its line, its learned skills, the levels
+    // in both trees and its flags.  Memory only
+    static bool HandleROLentInfoCommand(ChatHandler* handler)
+    {
+        if (IsModuleOffRefused(handler) == true)
+            return false;
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr)
+            return false;
+        std::vector<std::string> lines;
+        ROWOW->AddLentInfoLines(player, lines, true);
+        for (std::string const& line : lines)
+            handler->SendSysMessage(line);
+        return true;
+    }
+
+    // MW-DEV chunk 31-B23 (B23-PLAN 9, 11; C10): GM .ro lent exp <base> <job>, exp credited to the selected player's (or your own) lent part, as 37-E6
+    // will (GainLentExp), in or out of the form.  For proofs
+    static bool HandleROLentExpCommand(ChatHandler* handler, uint32 baseExp, uint32 jobExp)
+    {
+        if (IsModuleOffRefused(handler) == true)
+            return false;
+        Player* player = handler->getSelectedPlayerOrSelf();
+        ROWOWIdentity const* body = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+        ObjectGuid::LowType const lentID = body != nullptr && body->Lent != nullptr ? body->Lent->IdentityID : 0;
+        if (lentID == 0)
+        {
+            handler->SendErrorMessage("{} has no lent Ragnarok Online character.", player != nullptr ? player->GetName() : std::string("?"));
+            return false;
+        }
+        ROWOWLentExpResult const result = ROWOW->GainLentExp(player, lentID, baseExp, jobExp);
+        handler->PSendSysMessage("Lent identity {}: {} base and {} job exp {}.", lentID, baseExp, jobExp, result == ROWOW_LENT_EXP_CREDITED ? "credited" :
+            (result == ROWOW_LENT_EXP_HELD ? "held (detached or not made: nothing written)" : "not loaded"));
+        return true;
+    }
+
     static bool HandleROIdentityResetCommand(ChatHandler* handler)
     {
         // MW-DEV chunk W3b phase B (Nathan O-162: "identity reset shouldn't delete the player's bags or items, just reset progress"; O-223..O-227;
@@ -3939,7 +4096,11 @@ public:
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
         player->SaveToDB(trans, false, false);
         ROWOW->DeleteIdentityProgressRows(oldIdentity->IdentityID, trans);
-        CharacterDatabase.CommitTransaction(trans); // Before the new identity's save, which is queued after it
+        // Before the new identity's save, which is queued after it.  MW-DEV chunk 31-B23 (B23-PLAN 5.6; design check N2): the save above wrote the body's
+        // lent part (the hook), which dies with the body below: its ID is counted (CountedCommit, the same queue and order), so a view read of it waits for
+        // this commit.  The lent identity's rows stay (only the body is reset); the session update reads the part again for the new body
+        ObjectGuid::LowType const lentID = oldIdentity->Lent != nullptr && oldIdentity->Lent->Exists == true ? oldIdentity->Lent->IdentityID : 0;
+        ROWOW->CountedCommit(player, trans, { lentID }, "HandleROIdentityResetCommand");
         ROWOWScriptVariables accountVariables = oldIdentity->AccountVariables;
         bool const isAccountDeleted = oldIdentity->IsAccountDeleted; // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW Q1): kept with the account's variables
         ObjectGuid::LowType identityID = oldIdentity->IdentityID;
@@ -4001,6 +4162,12 @@ public:
         ROWOW->ActivateIdentityEquipment(player, *identity);
         if (wasInForm == true)
             ROWOW->EnterROForm(player);
+        if (ROWOWClassLinks* links = ROWOW->GetClassLinksInMemory(player)) // MW-DEV chunk 31-B23 (B23-PLAN 5.6): the lent part back at the session update
+        {
+            links->IsLentSelectPending = true;
+            links->LentRetryTick = 0; // Fix batch (B23-REVIEW-SERVER N2): due at once, as the override's (no wait left from an earlier deferral)
+        }
+        ROWOW->SendLentTreesToClient(player, *identity, true); // (The part went with the old body: an empty lent tree, ROWOWTREES lent 0)
         ROWOW->SendSpriteJobsToClient(player); // With no identity left in any slot, the options page's job sprite is off
         ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M6): the reset identity's row (not made: count 0) and its summary gone
         LOG_INFO("module.ROWOW", "{} ({}): Ragnarok identity {} reset (progress only, O-162): its bags, items, worn set, cart ({} slots used) and family are kept",
@@ -4115,7 +4282,7 @@ public:
         // A job change, as rAthena's @job makes it (job level 1, the skills and skill points kept).  MW-DEV stage 10 chunk 10.3: a GM's change is not held
         // to a linked identity's job line (logged by PCJobChange)
         ROWOW->PCJobChange(player, jobID, true);
-        handler->PSendSysMessage("{} is now a {}.", player->GetName(), job->Name);
+        handler->PSendSysMessage("{} is now a {}.", player->GetName(), ROWOW->GetJobDisplayName(jobID));
         return true;
     }
 
@@ -4199,7 +4366,10 @@ public:
         if (identity->IsInForm == true)
             ROWOW->RefreshROForm(player);
         else
-            ROWOW->CalculateIdentityStatus(player, *identity);
+        {
+            ROWOW->CalculateIdentityStatus(player, *identity); // (What is printed below, sendable or not)
+            ROWOW->SendROStatusToClient(player); // MW-DEV chunk R7a (R7a-PLAN A4): the out-of-form status with the new stats
+        }
         ROWOWStatus const& status = identity->Status;
         handler->PSendSysMessage("{}: STR {} AGI {} VIT {} INT {} DEX {} LUK {}, HP {} SP {}, ATK {} + {}, MATK {} ~ {}, DEF {} + {}, MDEF {} + {}, HIT {}, FLEE {} + {}, "
             "CRIT {}, ASPD {} (amotion {})", player->GetName(), status.Stats[0], status.Stats[1], status.Stats[2], status.Stats[3], status.Stats[4], status.Stats[5],

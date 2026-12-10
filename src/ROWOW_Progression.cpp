@@ -57,15 +57,22 @@ void ROWOWMod::MarkROProgression(Player* player) const
 bool ROWOWMod::CanSpendROSkillsNow(Player* player, ROWOWIdentity const& identity) const
 {
     // The one predicate (35R1b-PLAN 2.1): the identity made (never the empty one), the active Ragnarok class's, no identity select or form entry
-    // waiting (the identity in use may change at the next session update), and in the form.  O-140 (confirmed "editable anywhere", B23-PLAN Rev 2):
-    // B23 drops the IsInForm term when its out-of-form spend lands.  Memory only (the links by CustomData.Get)
+    // waiting (the identity in use may change at the next session update).  MW-DEV chunk 31-B23 (B23-PLAN section 0 item 1, 8.2; O-140, "editable
+    // anywhere"): the IsInForm term is dropped, the out-of-form spend is in.  Memory only (the links by CustomData.Get)
     if (IsEnabled == false || player == nullptr || identity.Exists == false || identity.IdentityID == 0 || identity.ClassID == 0 ||
         identity.ClassID != GetActiveROClassID(player))
         return false;
     ROWOWClassLinks const* links = GetClassLinksInMemory(player);
-    if (links == nullptr || links->IsIdentitySelectPending == true || links->IsFormEntryPending == true)
+    return links != nullptr && links->IsIdentitySelectPending == false && links->IsFormEntryPending == false;
+}
+
+bool ROWOWMod::CanSpendLentSkillsNow(Player* player, ROWOWIdentity const& body) const
+{
+    // MW-DEV chunk 31-B23 (B23-PLAN section 0 item 2, 8.3): the body spendable now, and its lent part made, attached, the seated Secondary's class
+    // (record key and class: GetLiveLentClassKey, which also asks no lent select waiting), and the core still lends it.  Memory only
+    if (CanSpendROSkillsNow(player, body) == false || GetLiveLentClassKey(player, body) == 0)
         return false;
-    return identity.IsInForm == true;
+    return player->IsClassLent(MW_CLASS_SLOT_SECONDARY) == true;
 }
 
 void ROWOWMod::FillROProgressionSummary(Player* player, MWProgressionSummary& summary) const
@@ -97,10 +104,13 @@ void ROWOWMod::FillROProgressionSummary(Player* player, MWProgressionSummary& su
         uint16 const classID = active.cls.id;
         ObjectGuid::LowType const linkID = GetClassLinkInMemory(player, classID);
 
-        // The source: the identity in use (memory), else the link's summary, else none
+        // The source: the identity in use (memory), else the link's summary, else none.  MW-DEV chunk 31-B23 (B23-PLAN section 0 item 3): the Secondary
+        // row of a lent pair is the lent part, from memory (no summary lag)
         bool const isInUse = linkID != 0 && linkID == identity->IdentityID && identity->Exists == true;
+        ROWOWIdentity const* lent = row.slot == MW_PROGRESSION_SLOT_SECONDARY && isInUse == false && linkID != 0 && identity->Lent != nullptr &&
+            identity->Lent->IdentityID == linkID && identity->Lent->Exists == true ? identity->Lent.get() : nullptr;
         ROWOWIdentitySummary const* source = nullptr;
-        if (isInUse == false && linkID != 0)
+        if (isInUse == false && lent == nullptr && linkID != 0)
         {
             auto summaryIter = summaries->ByID.find(linkID);
             if (summaryIter != summaries->ByID.end() && linkID != identity->IdentityID)
@@ -110,18 +120,19 @@ void ROWOWMod::FillROProgressionSummary(Player* player, MWProgressionSummary& su
         MWProgressionSystem& system = row.GetOrAddSystem(MW_PROGRESSION_KIND_RAGNAROK_SKILLS);
         system.count = 0;
         system.flags = MW_PROGRESSION_FLAG_READ_ONLY;
-        if (isInUse == false && source == nullptr)
+        if (isInUse == false && lent == nullptr && source == nullptr)
             continue; // No link, or an identity not made: count 0, read-only, the job fields 0, the core's xp and xpForNext
 
-        uint16 const jobID = isInUse == true ? identity->JobID : source->Facts.JobID;
-        uint32 const baseLevel = isInUse == true ? identity->BaseLevel : source->Facts.BaseLevel;
-        uint32 const baseExp = isInUse == true ? identity->BaseExp : source->Facts.BaseExp;
-        uint32 const jobLevel = isInUse == true ? identity->JobLevel : source->Facts.JobLevel;
-        uint32 const jobExp = isInUse == true ? identity->JobExp : source->JobExp;
-        uint32 const skillPoints = isInUse == true ? identity->SkillPoints : source->SkillPoints;
+        ROWOWIdentity const* memory = isInUse == true ? identity : lent;
+        uint16 const jobID = memory != nullptr ? memory->JobID : source->Facts.JobID;
+        uint32 const baseLevel = memory != nullptr ? memory->BaseLevel : source->Facts.BaseLevel;
+        uint32 const baseExp = memory != nullptr ? memory->BaseExp : source->Facts.BaseExp;
+        uint32 const jobLevel = memory != nullptr ? memory->JobLevel : source->Facts.JobLevel;
+        uint32 const jobExp = memory != nullptr ? memory->JobExp : source->JobExp;
+        uint32 const skillPoints = memory != nullptr ? memory->SkillPoints : source->SkillPoints;
 
         system.count = uint16(std::min<uint32>(skillPoints, 0xFFFF));
-        if (isInUse == true && CanSpendROSkillsNow(player, *identity) == true)
+        if ((isInUse == true && CanSpendROSkillsNow(player, *identity) == true) || (lent != nullptr && CanSpendLentSkillsNow(player, *identity) == true))
             system.flags = skillPoints > 0 ? uint8(MW_PROGRESSION_FLAG_CAN_SPEND | MW_PROGRESSION_FLAG_ADDS_TO_TOTAL) : uint8(0);
 
         if (PCIsMaxBaseLevel(jobID, baseLevel) == true)
@@ -183,11 +194,11 @@ namespace
     }
 
     // The variables the tree reads (PCCalcSkillTree, GetSkillUpLimitPoints, IsSkillPermGranted): jobchange_level, the Plagiarism copy (design check S-3)
-    // and granted_skill_<id>.  The query selects the same set (a prefix compare, no LIKE); this repeats it on the rows read
+    // and granted_skill_<id>.  The query selects the same set (a prefix compare, no LIKE); this repeats it on the rows read.  MW-DEV chunk 31-B23: the
+    // test is ROWOWMod::IsSkillTreeVariableName (below), which the lent part's load (LoadLentIdentity) shares
     bool IsTreeVariableName(std::string const& lowerName)
     {
-        return lowerName == "jobchange_level" || lowerName == ToLowerText(ROWOW_SKILL_VAR_PLAGIARISM) || lowerName == ToLowerText(ROWOW_SKILL_VAR_PLAGIARISM_LV) ||
-            lowerName.rfind("granted_skill_", 0) == 0;
+        return ROWOWMod::IsSkillTreeVariableName(lowerName);
     }
 
     // From memory only (IsLoginRefused may read the database at its first call): true when decided and not refused
@@ -408,6 +419,30 @@ namespace
             SendScratchTree(player, *scratch, classKey);
             return;
         }
+        // MW-DEV chunk 31-B23 (B23-PLAN 8.4, C6; design check N3): step 2b, the body's lent part (detached or not, as D1), from memory: no read, so a part
+        // loaded or just changed is never answered from a stale row.  Its tree at the body's base level (Q3).  A part not made: H 2
+        if (identity->Lent != nullptr && linkID == identity->Lent->IdentityID)
+        {
+            ROWOWIdentity const& lent = *identity->Lent;
+            if (lent.Exists == false)
+            {
+                SendSkillViewHeader(player, classKey, ROWOW_SKILL_VIEW_NOT_MADE);
+                return;
+            }
+            std::unique_ptr<ROWOWIdentity> scratch = std::make_unique<ROWOWIdentity>();
+            scratch->CharacterGUID = player->GetGUID().GetCounter();
+            scratch->IdentityID = lent.IdentityID;
+            scratch->ClassID = classID;
+            scratch->Exists = true;
+            scratch->JobID = lent.JobID;
+            scratch->BaseLevel = identity->BaseLevel;
+            scratch->JobLevel = lent.JobLevel;
+            scratch->SkillPoints = lent.SkillPoints;
+            scratch->SkillLevelsByID = lent.SkillLevelsByID;
+            scratch->Variables = lent.Variables;
+            SendScratchTree(player, *scratch, classKey);
+            return;
+        }
         // Step 3: another identity, made (its summary) or not
         if (summaries->ByID.find(linkID) == summaries->ByID.end())
         {
@@ -444,6 +479,13 @@ namespace
     }
 }
 
+bool ROWOWMod::IsSkillTreeVariableName(std::string const& lowerName)
+{
+    // MW-DEV chunk 35-R1b's set (moved here by MW-DEV chunk 31-B23, unchanged): jobchange_level, the Plagiarism pair and granted_skill_<id>
+    return lowerName == "jobchange_level" || lowerName == ToLowerText(ROWOW_SKILL_VAR_PLAGIARISM) || lowerName == ToLowerText(ROWOW_SKILL_VAR_PLAGIARISM_LV) ||
+        lowerName.rfind("granted_skill_", 0) == 0;
+}
+
 void ROWOWMod::RequestROSkillView(Player* player, uint32 classKey)
 {
     // The command's, the world thread: the state is made here (design check N-4), so a callback on a map thread never adds to CustomData
@@ -472,7 +514,7 @@ std::shared_ptr<ROWOWSkillViewShared> ROWOWMod::GetROSkillViewShared(Player* pla
 }
 
 void ROWOWMod::NoteROPutAwayCommitDone(WorldSession* session, ObjectGuid guid, std::shared_ptr<ROWOWSkillViewShared> const& shared, ObjectGuid::LowType putAwayID,
-    bool isCommitted)
+    bool isCommitted, char const* why)
 {
     // The put away's AfterComplete (the session's callbacks: the world thread, or the player's map thread).  The count first, on the object the swap
     // counted on, whatever became of the player (never below 0, never another state's)
@@ -485,8 +527,8 @@ void ROWOWMod::NoteROPutAwayCommitDone(WorldSession* session, ObjectGuid guid, s
             shared->PendingPutAwayCommits.erase(pendingIter);
     }
     if (isCommitted == false)
-        LOG_ERROR("module.ROWOW", "ROWOWMod::SwapIdentityInUse: the save of identity {} put away by character {} did not commit (the database logged why)", putAwayID,
-            guid.GetCounter());
+        LOG_ERROR("module.ROWOW", "ROWOWMod::{}: the save of identity {} put away by character {} did not commit (the database logged why)", // (MW-DEV chunk 31-B23,
+            why != nullptr ? why : "SwapIdentityInUse", putAwayID, guid.GetCounter()); // design check N5: the counted commit's caller, SwapIdentityInUse for the swap)
     if (shared->IsReading == false || shared->WaitingID != putAwayID || shared->PendingPutAwayCommits.count(putAwayID) != 0)
         return;
     // A view read of that identity waited for this commit: issued now, if the player can still be answered

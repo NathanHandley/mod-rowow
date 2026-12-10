@@ -1652,7 +1652,7 @@ void ROWOWMod::UpdateIdentitySummary(Player* player, ROWOWIdentity const& identi
     summary.Facts.BaseExp = identity.BaseExp;
     summary.Facts.JobLevel = identity.JobLevel;
     summary.Facts.AdvJobID = uint32(std::clamp<int64>(GetIdentityVariable(identity, "ADVJOB"), 0, int64(0xFFFFFFFF)));
-    summary.HasRiding = PCCheckSkill(identity, ROWOW_SKILL_KN_RIDING) > 0;
+    summary.HasRiding = PCCheckOwnSkill(identity, ROWOW_SKILL_KN_RIDING) > 0; // MW-DEV chunk 31-B23 (S8 c): its own Riding, never a lent one
     summary.SavePoint = identity.SavePoint; // MW-DEV chunk R3 (R3-PLAN C6, R3-DESIGN-CHECK S10)
     summary.LastPosition = identity.LastPosition;
     summary.ReturnPosition = identity.ReturnPosition;
@@ -2049,9 +2049,7 @@ void ROWOWMod::SendSpriteJobsToClient(Player* player)
         identity->IsAutolootEnabled == true ? 1 : 0, identity->IsWarcraftHPRegen == true ? 0 : 1, identity->IsFiveSecondRuleSPRegen == true ? 1 : 0);
     for (uint16 jobID : spriteJobIDs)
     {
-        std::string jobName = GetJob(jobID)->Name;
-        std::replace(jobName.begin(), jobName.end(), '_', ' ');
-        addonMessage += fmt::format("\t{}:{}", jobID, jobName);
+        addonMessage += fmt::format("\t{}:{}", jobID, GetJobDisplayName(jobID));
     }
     WorldPacket data;
     ChatHandler::BuildChatPacket(data, CHAT_MSG_SYSTEM, LANG_ADDON, nullptr, nullptr, addonMessage);
@@ -2683,7 +2681,7 @@ void ROWOWMod::CompleteROFormChange(Player* player)
             }
 
             ROWOWJob const* job = GetJob(identity->JobID);
-            ChatHandler(player->GetSession()).PSendSysMessage("You are a Ragnarok Online {}, base level {} and job level {}.", job != nullptr ? job->Name : "?",
+            ChatHandler(player->GetSession()).PSendSysMessage("You are a Ragnarok Online {}, base level {} and job level {}.", job != nullptr ? GetJobDisplayName(identity->JobID) : "?",
                 identity->BaseLevel, identity->JobLevel);
 
             // The Midgard achievements of an identity already past their levels (any save slot's)
@@ -2691,6 +2689,11 @@ void ROWOWMod::CompleteROFormChange(Player* player)
 
             // The statuses kept from the last time in the RO world (RO's login), once the character's own buffs are gone
             RestoreStatusChanges(player, *identity);
+            // MW-DEV chunk 31-B23 (design check S1): the safety net of every path that saved the body while a lent part was detached (a logout during a
+            // border's wait): what the merged skills do not allow comes off now that the saved statuses are back.  Not while a lent load is pending (the
+            // part it may bring could allow it): the session update's resolution runs the same check (UpdateLentIdentity)
+            if (ROWOWClassLinks const* lentLinks = GetClassLinksInMemory(player); lentLinks == nullptr || lentLinks->IsLentSelectPending == false)
+                CheckLentOnlyCompanions(player, *identity);
         }
         else
             StatusChangeClearOnChangeMap(player); // From one RO map to another
@@ -2749,6 +2752,7 @@ void ROWOWMod::CompleteROFormChange(Player* player)
     if (identity->IsInForm == true)
     {
         SendSkillsToClient(player, *identity, true);
+        SendLentTreesToClient(player, *identity, true); // MW-DEV chunk 31-B23 (B23-PLAN 8.1; design check MUST-1): after the grant, at form entry
         SendCartToClient(player, *identity, true);
         // clif_parse_LoadEndAck: arriving on a map makes the player invincible for a moment (pc_setinvincibletimer), and its pet arrives with it
         PCSetInvincibleTimer(player);
@@ -3184,7 +3188,7 @@ void ROWOWMod::SendRagnarokPageToClient(Player* player)
         if (lookJobKey.empty() == true)
             lookJobKey = GetIdentityLookJobKey(player);
         addonMessage = fmt::format("ROWOWPAGE\tC\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{},{},{},{},{},{}\t{}",
-            lookJobKey, job != nullptr ? job->Name : "?", identity->BaseLevel, identity->JobLevel, identity->Zeny, identity->BaseExp,
+            lookJobKey, job != nullptr ? GetJobDisplayName(identity->JobID) : "?", identity->BaseLevel, identity->JobLevel, identity->Zeny, identity->BaseExp,
             identity->HP, identity->SP, identity->Stats[0], identity->Stats[1], identity->Stats[2], identity->Stats[3], identity->Stats[4], identity->Stats[5],
             identity->PageAreaName);
     }
@@ -3245,6 +3249,7 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
     SendEquipmentToClient(player, *identity, true);
     SendItemCardsToClient(player, *identity, true);
     SendHairToClient(player);
+    SendROStatusToClient(player); // MW-DEV chunk R7a (the R7a-PLAN 2.3 writer list): made out of the form (the Ragnarok page), its first status with its start gear
     return true;
 }
 
@@ -3314,6 +3319,16 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     // upserted when made, erased when not.  What PickAdoptedClassIdentity reads from memory on the map thread (this save is queued; R1's fix batch).
     // (The empty identity has none: UpdateIdentitySummary skips 0)
     ObjectGuid::LowType guid = player->GetGUID().GetCounter();
+    // MW-DEV chunk 31-B23 (B23-PLAN 5.6 step 0 and 1; design check S1, S5): the body's lent part lends nothing from here on, and what only it allowed comes
+    // off the body put away (before its save below, so the row is saved without it).  The part stays on the body until the erase, so the save's hook
+    // writes it in the same transaction (AppendLentIdentityRows), counted under its own ID too.  The swap's L2 load below reads the new body's part
+    ObjectGuid::LowType lentPutAwayID = 0;
+    if (identity->Lent != nullptr)
+    {
+        ShedLentPart(player, *identity, "the swap");
+        UpdateLentSummary(player, *identity->Lent);
+        lentPutAwayID = identity->Lent->Exists == true ? identity->Lent->IdentityID : 0;
+    }
     UpdateIdentitySummary(player, *identity);
 
     // One transaction saves the character as it is now (this identity's rows and the bags') and the caller's rows.  It's queued (a save can't be
@@ -3332,21 +3347,9 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
         // by identityID (the one coming into use).  The callback holds the session (its owner: it never outlives it), the GUID and the shared view
         // state only, never the Player or the identity; a callback that comes after a logout only lowers that state's count.  No session (never on
         // the swap's paths, the world thread inside the session's update): the old commit, uncounted, and a view read of it does not wait.  The
-        // AfterComplete is always set before the session's next callback pass (this thread is the session's)
-        WorldSession* session = player->GetSession();
-        if (session != nullptr)
-        {
-            ObjectGuid::LowType const putAwayID = identity->IdentityID;
-            std::shared_ptr<ROWOWSkillViewShared> viewShared = GetROSkillViewShared(player);
-            ++viewShared->PendingPutAwayCommits[putAwayID];
-            ObjectGuid const playerGUID = player->GetGUID();
-            session->AddTransactionCallback(CharacterDatabase.AsyncCommitTransaction(trans)).AfterComplete([session, playerGUID, viewShared, putAwayID](bool isCommitted)
-            {
-                ROWOW->NoteROPutAwayCommitDone(session, playerGUID, viewShared, putAwayID, isCommitted);
-            });
-        }
-        else
-            CharacterDatabase.CommitTransaction(trans);
+        // AfterComplete is always set before the session's next callback pass (this thread is the session's).  MW-DEV chunk 31-B23 (B23-PLAN 4.3): the
+        // lent part put away with the body is counted by its own ID as well (CountedCommit: one callback, each ID lowered once)
+        CountedCommit(player, trans, { identity->IdentityID, lentPutAwayID }, "SwapIdentityInUse");
     }
 
     // The identity in this one's place, with what the identities share: the head (the identity's own rows keep only a copy), the job history, the job
@@ -3412,6 +3415,9 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
         identity->Zeny = StartZeny;
         identity->IsZenyShared = true;
     }
+    // MW-DEV chunk 31-B23 (B23-PLAN 5.1 L2, C4, C15): the new body's lent part, read after the flush above (a Primary change that keeps the lent Secondary
+    // gets no core callback: the part is read again here).  Derived only; the caller's flow sends (UseClassIdentity's tail, the arrival's form entry)
+    UpdateLentIdentity(player, *identity, "the swap", ROWOW_LENT_LOAD_SWAP);
     MarkROProgression(player); // MW-DEV chunk 35-R1b (M6): the rows' sources changed (the identity put away reads its summary now, the other its memory)
     return identity;
 }
@@ -3439,6 +3445,395 @@ void ROWOWMod::AppendPendingTripReturnPosition(Player* player, CharacterDatabase
     ROWOWPosition const& returnPosition = identity->ReturnPosition;
     trans->Append("UPDATE `mod_rowow_identity` SET `return_map` = {}, `return_x` = {}, `return_y` = {}, `return_z` = {}, `return_o` = {} WHERE `guid` = {}",
         GetPositionMapValue(returnPosition), returnPosition.X, returnPosition.Y, returnPosition.Z, returnPosition.O, linkID);
+}
+
+// MW-DEV chunk 31-B23 (B23-PLAN Revision 1 sections 2-5 and 7; B23-REV1-DESIGN-CHECK S1, S3, N1, N2, N5): the lent part.  A Ragnarok Primary and a
+// Ragnarok Secondary the core lends (Player::IsClassLent, 31-B22) are one Ragnarok character: the identity in use (the Primary's link) is the body, the
+// Secondary's link is loaded beside it (ROWOWIdentity::Lent) and lends its job tree, its learned levels and its free skill points.  No link row
+// changes; no row is made, moved or merged; nothing writes the lent identity's other columns.  Loads and drops run only here (UpdateLentIdentity), on
+// the world thread: the arrival (L1), the body swap (L2) and the session update (L3); never in GetIdentity, EnterROForm or the core's callback
+namespace
+{
+    // From memory only (IsLoginRefused may read the database at its first call): true when decided and not refused
+    bool IsLentLoginAcceptedInMemory(Player const* player)
+    {
+        ROWOWLoginRefusal const* refusal = player != nullptr ? player->CustomData.Get<ROWOWLoginRefusal>("ROWOWLoginRefusal") : nullptr;
+        return refusal != nullptr && refusal->IsChecked == true && refusal->IsRefused == false;
+    }
+}
+
+ObjectGuid::LowType ROWOWMod::GetWantedLentID(Player* player, ROWOWIdentity const& body) const
+{
+    // B23-PLAN 2.2 (C1, C15): memory only (the links by CustomData.Get).  Made is not asked: a body not made yet is made by EnterROForm after the arrival's
+    // load, and nothing would load the part then (its tree is tested at the body's base level, 1 for a new Novice).  Only the spend guards ask made
+    if (IsEnabled == false || player == nullptr || body.IdentityID == 0 || player->IsClassLent(MW_CLASS_SLOT_SECONDARY) == false)
+        return 0;
+    MWClassId const lentClass = player->GetLentClass();
+    MWActiveClass const& primary = player->GetPrimaryClass();
+    if (lentClass.world != MW_WORLD_MIDGARD || primary.IsSet() == false || primary.cls.world != MW_WORLD_MIDGARD)
+        return 0;
+    ROWOWClassLinks const* links = GetClassLinksInMemory(player);
+    if (links == nullptr)
+        return 0;
+    auto bodyIter = links->LinksByClassID.find(primary.cls.id);
+    auto lentIter = links->LinksByClassID.find(lentClass.id);
+    if (bodyIter == links->LinksByClassID.end() || bodyIter->second.IdentityID != body.IdentityID || lentIter == links->LinksByClassID.end())
+        return 0;
+    ObjectGuid::LowType const lentID = lentIter->second.IdentityID;
+    return lentID != 0 && lentID != body.IdentityID ? lentID : 0;
+}
+
+bool ROWOWMod::LoadLentIdentity(Player* player, ROWOWIdentity& body, ObjectGuid::LowType lentID)
+{
+    // B23-PLAN 3 (N3): the world thread, after the caller's flush.  Never id 0, never the body's, never for a refused login.  Its own row's job, levels,
+    // exp and points; its skill rows; its own variables that the tree reads (35-R1b's set: never its account's, never LIKE).  Nothing else: no stats, HP,
+    // SP, zeny, positions, look, options, gear, statuses, cart, memo, tether, quests, pet, followers, family or markers.  No row: not made, lends nothing
+    // (no row is ever made for a lent part: 3.1).
+    // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S1): every read is anchored, so a null result is a failed read and never "nothing there": the
+    // row through a one-row LEFT JOIN (a null guid is "not made"), the skills and the variables through 35-R1b's LEFT JOIN from the identity's row
+    // (IssueSkillViewRead, its S-4).  A failed read attaches nothing (a made part with a half-read tree would have its skills wiped by its next
+    // spend's DELETE + INSERT): an ERROR line, and the load stays pending with LentRetryTick stamped, so L3 tries again
+    if (lentID == 0 || lentID == body.IdentityID || IsLentLoginAcceptedInMemory(player) == false)
+        return false;
+    auto failRead = [this, player, lentID](char const* what) -> bool
+    {
+        LOG_ERROR("module.ROWOW", "{} ({}): the read of lent identity {}'s {} failed: nothing attached, tried again from the session update", player->GetName(),
+            player->GetGUID().GetCounter(), lentID, what);
+        if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+        {
+            links->IsLentSelectPending = true;
+            links->LentRetryTick = std::max<uint64>(GetTick(), 1);
+        }
+        return false;
+    };
+    std::unique_ptr<ROWOWIdentity> lent = std::make_unique<ROWOWIdentity>();
+    lent->IsLoaded = true;
+    lent->IsLent = true;
+    lent->CharacterGUID = player->GetGUID().GetCounter(); // PCIsTaekwonRanker reads the character's (fame's lists name the character)
+    lent->IdentityID = lentID;
+    if (ROWOWClassLinks const* links = GetClassLinksInMemory(player))
+        for (auto const& linkPair : links->LinksByClassID)
+            if (linkPair.second.IdentityID == lentID)
+                lent->ClassID = linkPair.first;
+    QueryResult result = CharacterDatabase.Query("SELECT i.`guid`, i.`job`, i.`base_level`, i.`base_exp`, i.`job_level`, i.`job_exp`, i.`status_points`, i.`skill_points` "
+        "FROM (SELECT 1 AS `one`) AS a LEFT JOIN `mod_rowow_identity` i ON i.`guid` = {}", lentID);
+    if (result == nullptr)
+        return failRead("row");
+    if (Field* fields = result->Fetch(); fields[0].IsNull() == false)
+    {
+        lent->Exists = true;
+        lent->JobID = fields[1].Get<uint16>();
+        lent->BaseLevel = fields[2].Get<uint8>();
+        lent->BaseExp = fields[3].Get<uint32>();
+        lent->JobLevel = fields[4].Get<uint8>();
+        lent->JobExp = fields[5].Get<uint32>();
+        lent->StatusPoints = fields[6].Get<uint16>();
+        lent->SkillPoints = fields[7].Get<uint16>();
+        QueryResult skillResult = CharacterDatabase.Query("SELECT i.`guid`, s.`skill_id`, s.`level` FROM `mod_rowow_identity` i LEFT JOIN `mod_rowow_identity_skill` s "
+            "ON s.`guid` = i.`guid` AND s.`level` > 0 WHERE i.`guid` = {}", lentID);
+        if (skillResult == nullptr)
+            return failRead("skills");
+        do
+        {
+            Field* skillFields = skillResult->Fetch();
+            if (skillFields[1].IsNull() == false)
+                lent->SkillLevelsByID[skillFields[1].Get<uint16>()] = skillFields[2].Get<uint16>();
+        } while (skillResult->NextRow());
+        QueryResult variableResult = CharacterDatabase.Query("SELECT i.`guid`, v.`name`, v.`value` FROM `mod_rowow_identity` i LEFT JOIN `mod_rowow_identity_variable` v "
+            "ON v.`guid` = i.`guid` AND v.`index` = 0 AND (LOWER(v.`name`) IN ('jobchange_level', 'clone_skill', 'clone_skill_lv') OR LOWER(LEFT(v.`name`, 14)) = "
+            "'granted_skill_') WHERE i.`guid` = {}", lentID);
+        if (variableResult == nullptr)
+            return failRead("variables");
+        do
+        {
+            Field* variableFields = variableResult->Fetch();
+            if (variableFields[1].IsNull() == true)
+                continue;
+            std::string const name = ToLower(variableFields[1].Get<std::string>());
+            if (IsSkillTreeVariableName(name) == true)
+                lent->Variables.Set(name, 0, ROWOWScriptValue::FromNumber(variableFields[2].Get<int64>()));
+        } while (variableResult->NextRow());
+    }
+    lent->AreRowsLoaded = true;
+    PCCalcSkillTree(*lent, body.BaseLevel); // Q3: at the body's base level
+    body.Lent = std::move(lent);
+    return true;
+}
+
+void ROWOWMod::AppendLentRows(Player* player, ROWOWIdentity const& body, ROWOWIdentity& lent, CharacterDatabaseTransaction trans) const
+{
+    // B23-PLAN 4.1 and 12b: memory only, any thread.  Skipped for a part not made, id 0 or the body's, and a refused login (from memory).  A detached part
+    // is written too (N4).  The flags are cleared here (N8: a failed transaction loses the change whole, as the body's)
+    if (lent.Exists == false || lent.IdentityID == 0 || lent.IdentityID == body.IdentityID || IsLentLoginAcceptedInMemory(player) == false)
+        return;
+    ObjectGuid::LowType const guid = lent.IdentityID;
+    if (lent.IsLentJobChanged == true)
+    {
+        trans->Append("UPDATE `mod_rowow_identity` SET `job_level` = {}, `job_exp` = {}, `skill_points` = {} WHERE `guid` = {}", lent.JobLevel, lent.JobExp, lent.SkillPoints,
+            guid);
+        lent.IsLentJobChanged = false;
+    }
+    if (lent.IsLentBaseChanged == true)
+    {
+        trans->Append("UPDATE `mod_rowow_identity` SET `base_level` = {}, `base_exp` = {}, `status_points` = {} WHERE `guid` = {}", lent.BaseLevel, lent.BaseExp,
+            lent.StatusPoints, guid);
+        lent.IsLentBaseChanged = false;
+    }
+    if (lent.AreSkillsChanged == true)
+    {
+        // INSERT ... SELECT from its identity row: nothing when that row is gone (no orphan skill rows)
+        trans->Append("DELETE FROM `mod_rowow_identity_skill` WHERE `guid` = {}", guid);
+        for (auto const& levelBySkillID : lent.SkillLevelsByID)
+            trans->Append("INSERT INTO `mod_rowow_identity_skill` (`guid`, `skill_id`, `level`) SELECT `guid`, {}, {} FROM `mod_rowow_identity` WHERE `guid` = {}",
+                levelBySkillID.first, levelBySkillID.second, guid);
+        lent.AreSkillsChanged = false;
+    }
+}
+
+void ROWOWMod::AppendLentIdentityRows(Player* player, CharacterDatabaseTransaction trans) const
+{
+    // B23-PLAN 4.2: the character's save hook (OnPlayerSaveCharacterValues), after SaveIdentity: every save writes the lent part in the body's transaction
+    // (autosave, logout, .save, a class switch's, the swap's, the reset's)
+    if (IsEnabled == false || player == nullptr)
+        return;
+    ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    if (body != nullptr && body->Lent != nullptr)
+        AppendLentRows(player, *body, *body->Lent, trans);
+}
+
+void ROWOWMod::UpdateLentSummary(Player* player, ROWOWIdentity const& lent) const
+{
+    // B23-PLAN 7: memory only, the player's own thread.  Only an existing entry (a part not made has none); its job, memo and positions are left alone
+    ROWOWIdentitySummaries* summaries = player != nullptr ? player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries") : nullptr;
+    if (summaries == nullptr || lent.Exists == false)
+        return;
+    auto summaryIter = summaries->ByID.find(lent.IdentityID);
+    if (summaryIter == summaries->ByID.end())
+        return;
+    ROWOWIdentitySummary& summary = summaryIter->second;
+    summary.Facts.BaseLevel = lent.BaseLevel;
+    summary.Facts.BaseExp = lent.BaseExp;
+    summary.Facts.JobLevel = lent.JobLevel;
+    summary.JobExp = lent.JobExp;
+    summary.SkillPoints = lent.SkillPoints;
+    // Fix batch (B23-REVIEW-SERVER N5): the part's tree is built at the body's base level (Q3), not its own; Riding has no base-level need, so this
+    // equals the identity's own summary.  A future base-level-gated summary fact must rebuild the tree at lent.BaseLevel first
+    summary.HasRiding = PCCheckOwnSkill(lent, ROWOW_SKILL_KN_RIDING) > 0;
+    MarkROProgression(player);
+}
+
+void ROWOWMod::CountedCommit(Player* player, CharacterDatabaseTransaction trans, std::vector<ObjectGuid::LowType> const& countedIDs, char const* why)
+{
+    // 35-R1b's put away count (Lane Core Q4 b), for every identity whose rows this transaction writes: a read-only view of one of them (.ro skills
+    // <classKey>, step 3) waits for this commit's AfterComplete, never the queue's order.  The callback holds the session, the GUID and the shared view
+    // state only.  No session, or nothing to count: the plain commit (same queue, same order).  The world thread (the state may be made here)
+    std::vector<ObjectGuid::LowType> ids;
+    for (ObjectGuid::LowType id : countedIDs)
+        if (id != 0 && std::find(ids.begin(), ids.end(), id) == ids.end())
+            ids.push_back(id);
+    WorldSession* session = player != nullptr ? player->GetSession() : nullptr;
+    if (session == nullptr || ids.empty() == true)
+    {
+        CharacterDatabase.CommitTransaction(trans);
+        return;
+    }
+    std::shared_ptr<ROWOWSkillViewShared> viewShared = GetROSkillViewShared(player);
+    for (ObjectGuid::LowType id : ids)
+        ++viewShared->PendingPutAwayCommits[id];
+    ObjectGuid const playerGUID = player->GetGUID();
+    std::string const whyText = why != nullptr ? why : "SwapIdentityInUse";
+    session->AddTransactionCallback(CharacterDatabase.AsyncCommitTransaction(trans)).AfterComplete([session, playerGUID, viewShared, ids, whyText](bool isCommitted)
+    {
+        for (ObjectGuid::LowType id : ids)
+            ROWOW->NoteROPutAwayCommitDone(session, playerGUID, viewShared, id, isCommitted, whyText.c_str());
+    });
+}
+
+void ROWOWMod::ShedLentPart(Player* player, ROWOWIdentity& body, char const* why, bool isCompanionCheck)
+{
+    // B23-PLAN 5.6 step 0 and 5.2 step 4 (design check S1: one routine for both drops): the part lends nothing from here on (detached, its derived
+    // levels cleared).  The part itself stays on the body until the caller's save has written it (the swap's save; the drop saved before this).
+    // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S4): isCompanionCheck false when another part is loaded next (UpdateLentIdentity's replace): the
+    // Peco, falcon and cart check then waits for the merged set with the new part, so a cart the new part also allows is not taken off for nothing
+    if (body.Lent == nullptr)
+        return;
+    body.Lent->IsLentDetached = true;
+    body.LentSkillLevelsByID.clear();
+    LOG_INFO("module.ROWOW", "{} ({}): the lent identity {} lends nothing from now on, for {}", player->GetName(), player->GetGUID().GetCounter(), body.Lent->IdentityID,
+        why != nullptr ? why : "?");
+    // The M1 shed (B23-PLAN 6.6; design check S1): tested with the merged reads, which have no lent part now
+    if (isCompanionCheck == true)
+        CheckLentOnlyCompanions(player, body);
+}
+
+void ROWOWMod::CheckLentOnlyCompanions(Player* player, ROWOWIdentity& body)
+{
+    // PCJobChange's tail block, for what a lent tree allowed.  In the form: the live setters (their sends are the form's).  Out of it (design check S1):
+    // the setters would not do it (PCSetCart reads the live status, which is off out of the form) or would send (PCSetFalcon's chat line, inside a
+    // swap), so the saved state is edited: the Option bits, and SC_PUSH_CART in SavedStatusChanges (RestoreStatusChanges would put it back).  The
+    // homunculus is never lent (O-222): only its body's own Call Homunculus keeps it out
+    if (body.IsInForm == true)
+    {
+        if (PCCheckSkill(body, ROWOW_SKILL_KN_RIDING) == 0)
+            PCSetRiding(player, false);
+        if (PCCheckSkill(body, ROWOW_SKILL_HT_FALCON) == 0)
+            PCSetFalcon(player, false);
+        if (PCIsCartOn(player) == true && PCCheckSkill(body, ROWOW_SKILL_MC_PUSHCART) == 0)
+            PCSetCart(player, 0);
+        if (HomIsActive(GetHomunculus(player)) == true && PCCheckOwnSkill(body, ROWOW_SKILL_AM_CALLHOMUN) == 0)
+            HomVaporize(player, ROWOW_HOM_ST_ACTIVE);
+        return;
+    }
+    if (PCCheckSkill(body, ROWOW_SKILL_KN_RIDING) == 0)
+        body.Option &= ~uint32(ROWOW_OPTION_RIDING);
+    if (PCCheckSkill(body, ROWOW_SKILL_HT_FALCON) == 0)
+        body.Option &= ~uint32(ROWOW_OPTION_FALCON);
+    if (PCCheckSkill(body, ROWOW_SKILL_MC_PUSHCART) == 0)
+    {
+        size_t const savedCount = body.SavedStatusChanges.size();
+        body.SavedStatusChanges.erase(std::remove_if(body.SavedStatusChanges.begin(), body.SavedStatusChanges.end(),
+            [](ROWOWSavedStatusChange const& saved) { return saved.Type == ROWOW_SC_PUSH_CART; }), body.SavedStatusChanges.end());
+        if (body.SavedStatusChanges.size() != savedCount)
+            body.AreStatusChangesChanged = true;
+    }
+}
+
+bool ROWOWMod::IsLentOnlyHomunculusSkillRefused(Player* player, uint16 skillID) const
+{
+    // O-222 (B23-PLAN 6.6): Call Homunculus, Homunculus Resurrection and Vaporize only from the body's own tree.  QI5's line, verbatim
+    if (skillID != ROWOW_SKILL_AM_CALLHOMUN && skillID != ROWOW_SKILL_AM_RESURRECTHOMUN && skillID != ROWOW_SKILL_AM_REST)
+        return false;
+    ROWOWIdentity const* body = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+    if (body == nullptr || PCCheckOwnSkill(*body, skillID) != 0 || GetLentSkillLevel(*body, skillID) == 0)
+        return false;
+    ChatHandler(player->GetSession()).PSendSysMessage("That skill is lent; the homunculus belongs to {} only.",
+        sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, body->Lent->ClassID)));
+    return true;
+}
+
+void ROWOWMod::UpdateLentIdentity(Player* player, ROWOWIdentity& body, char const* why, uint8 loadPoint)
+{
+    // B23-PLAN 5.2 with the design check's S2, S3, N1: the one place a lent part is loaded or dropped.  The world thread with the maps idle (the arrival,
+    // the swap, the session update), so no map-thread reader of LentSkillLevelsByID runs meanwhile
+    if (IsEnabled == false || player == nullptr || body.IsLoaded == false || body.AreRowsLoaded == false || IsLentLoginAcceptedInMemory(player) == false)
+        return;
+    ROWOWClassLinks* links = GetClassLinksInMemory(player);
+    // Step 1
+    ObjectGuid::LowType const wantedID = GetWantedLentID(player, body);
+    ObjectGuid::LowType const currentID = body.Lent != nullptr ? body.Lent->IdentityID : 0;
+    // Step 2: nothing to do (the same part, attached; or none wanted and none there)
+    if ((wantedID != 0 && wantedID == currentID && body.Lent->IsLentDetached == false) || (wantedID == 0 && body.Lent == nullptr))
+    {
+        bool const wasPending = links != nullptr && links->IsLentSelectPending == true;
+        if (links != nullptr)
+            links->IsLentSelectPending = false;
+        // The form-entry check waits while a load is pending (CompleteROFormChange): it runs here when that wait ends with nothing to load or drop
+        if (wasPending == true && loadPoint == ROWOW_LENT_LOAD_SESSION && body.IsInForm == true)
+            CheckLentOnlyCompanions(player, body);
+        return;
+    }
+    // Step 3 (S6 a): not while casting or being teleported, in the world (the arrival and the swap run with the player in no map)
+    if (player->IsInWorld() == true && (player->IsNonMeleeSpellCast(false) == true || player->IsBeingTeleported() == true))
+    {
+        if (links != nullptr)
+        {
+            links->IsLentSelectPending = true;
+            links->LentRetryTick = std::max<uint64>(GetTick(), 1);
+        }
+        return;
+    }
+    // Step 4: the old part.  Its own save when dirty (counted, design check N2/N5), its summary, then it lends nothing (the shed) and goes
+    bool isCompanionCheckDue = false;
+    if (body.Lent != nullptr)
+    {
+        ROWOWIdentity& oldLent = *body.Lent;
+        if (oldLent.IsLentJobChanged == true || oldLent.IsLentBaseChanged == true || oldLent.AreSkillsChanged == true)
+        {
+            CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+            AppendLentRows(player, body, oldLent, trans);
+            CountedCommit(player, trans, { oldLent.IdentityID }, "UpdateLentIdentity");
+        }
+        UpdateLentSummary(player, oldLent);
+        // Fix batch S4: a pure drop sheds and checks at once; a replace checks after step 5's load (below), with the new part's levels merged
+        ShedLentPart(player, body, why, wantedID == 0);
+        isCompanionCheckDue = wantedID != 0;
+        body.Lent.reset();
+    }
+    // N1: done now, not one update later.  Cleared before the load: a failed read sets it again, with LentRetryTick (fix batch S1)
+    if (links != nullptr)
+        links->IsLentSelectPending = false;
+    // Step 5: the new part, after everything queued for the character is written (the swap flushed already)
+    if (wantedID != 0)
+    {
+        if (loadPoint != ROWOW_LENT_LOAD_SWAP)
+            FlushCharacterWrites(player->GetGUID().GetCounter());
+        LoadLentIdentity(player, body, wantedID);
+    }
+    MarkROProgression(player);
+    // Step 7: one line
+    ROWOWIdentity const* lent = body.Lent.get();
+    MWClassId const lentClass = player->GetLentClass();
+    if (lent != nullptr)
+        LOG_INFO("module.ROWOW", "{} ({}): the lent identity is {} ({}) for its Secondary {} {}, in place of {}, for {}", player->GetName(), player->GetGUID().GetCounter(),
+            lent->IdentityID, lent->Exists == true ? "made" : "not made", lentClass.id, sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, lentClass.id)),
+            currentID == 0 ? std::string("none") : std::to_string(currentID), why != nullptr ? why : "?");
+    else
+        LOG_INFO("module.ROWOW", "{} ({}): the lent identity is none, in place of {}, for {}", player->GetName(), player->GetGUID().GetCounter(),
+            currentID == 0 ? std::string("none") : std::to_string(currentID), why != nullptr ? why : "?");
+    // Step 6: the arrival and the swap only derive (the caller's flow sends); the session update refreshes and sends
+    RefreshLentSkills(body);
+    // Fix batch S4: the replace's deferred check, on the merged set with the new part (or none, when its read failed).  In the form at the session
+    // update the check below runs it; anywhere else here (the arrival, the swap, out of the form) it edits the saved state now
+    if (isCompanionCheckDue == true && (loadPoint != ROWOW_LENT_LOAD_SESSION || body.IsInForm == false))
+        CheckLentOnlyCompanions(player, body);
+    if (loadPoint != ROWOW_LENT_LOAD_SESSION)
+        return;
+    RefreshROForm(player);
+    SendLentTreesToClient(player, body, true); // B23-PLAN 8.1 (design check MUST-1): the lent tree, or the empty one at a drop, and ROWOWTREES
+    if (body.IsInForm == true)
+    {
+        CheckLentOnlyCompanions(player, body); // (The form-entry check skipped while this load was pending: CompleteROFormChange)
+        SendIdentityActionButtons(player, body); // The bar-order rule after a late load (C5)
+        body.IsSkillSPCostsSent = false;
+    }
+}
+
+void ROWOWMod::AddLentInfoLines(Player* player, std::vector<std::string>& lines, bool isFull) const
+{
+    // B23-PLAN 11: .mwclass info's line (no word of the regressions' filter: "slot", "dormant", "level", "roles"), and .ro lent info's (isFull)
+    ROWOWIdentity const* body = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+    ROWOWIdentity const* lent = body != nullptr ? body->Lent.get() : nullptr;
+    if (lent == nullptr)
+        lines.push_back("Ragnarok identity lent: none");
+    else
+    {
+        ROWOWJob const* job = GetJob(lent->JobID);
+        std::string const className = sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, lent->ClassID));
+        if (lent->Exists == false)
+            lines.push_back(Acore::StringFormat("Ragnarok identity lent: {}, not made: lends nothing; for class {} {}", lent->IdentityID, lent->ClassID, className));
+        else
+            lines.push_back(Acore::StringFormat("Ragnarok identity lent: {}, made, job {} {}, job lv {}, base lv {}, skill points {}, {} skills; for class {} {}", lent->IdentityID,
+                lent->JobID, job != nullptr ? GetJobDisplayName(lent->JobID) : "?", lent->JobLevel, lent->BaseLevel, lent->SkillPoints, lent->SkillLevelsByID.size(), lent->ClassID, className));
+    }
+    if (isFull == false)
+        return;
+    if (lent != nullptr)
+    {
+        std::string skillsText;
+        for (auto const& levelBySkillID : lent->SkillLevelsByID)
+            skillsText += Acore::StringFormat("{}{}:{}", skillsText.empty() == true ? "" : ",", levelBySkillID.first, levelBySkillID.second);
+        lines.push_back(Acore::StringFormat("Ragnarok lent skills: {}", skillsText.empty() == true ? std::string("none") : skillsText));
+        std::string mergedText;
+        for (auto const& levelBySkillID : body->LentSkillLevelsByID)
+            if (body->SkillLevelsByID.count(levelBySkillID.first) != 0)
+                mergedText += Acore::StringFormat("{}{}:{}", mergedText.empty() == true ? "" : ",", levelBySkillID.first, PCCheckSkill(*body, levelBySkillID.first));
+        lines.push_back(Acore::StringFormat("Ragnarok merged (in both trees): {}", mergedText.empty() == true ? std::string("none") : mergedText));
+        if (lent->IsLentDetached == true)
+            lines.push_back("Ragnarok lent part: detached");
+    }
+    ROWOWClassLinks const* links = player->CustomData.Get<ROWOWClassLinks>("ROWOWClassLinks");
+    if (links != nullptr && links->IsLentSelectPending == true)
+        lines.push_back("Ragnarok lent part: pending");
 }
 
 void ROWOWMod::StartWorldTravel(Player* player)
@@ -3513,7 +3908,18 @@ void ROWOWMod::RefreshROForm(Player* player)
     // PCJobChange, the resets, the level-ups, .ro skillpoints, .ro level, .mwclass level)
     MarkROProgression(player);
     if (identity->IsInForm == false)
+    {
+        // MW-DEV chunk R7a fix batch (R7a-REVIEW N1): the tree first (a job change or a level drop changes it; the passives' stats and field 9 read it).
+        // pc_calc_skilltree is memory only and derived (the clone skill is read again from its variable); unlike RefreshIdentitySkills it grants no
+        // spell.  The gear is NOT checked out of the form (PCCheckItem is the form's): declared under D2
+        if (CanSendROStatusOutOfForm(player, *identity) == true)
+        {
+            RefreshLentSkills(*identity); // MW-DEV chunk 31-B23 (B23-PLAN 6.1, C9): the out-of-form status has the lent passives too
+            PCCalcSkillTree(*identity);
+        }
+        SendROStatusToClient(player); // MW-DEV chunk R7a (R7a-PLAN A1): the out-of-form status with the change (memory only; nothing when not sendable)
         return;
+    }
     PCCheckItem(player, *identity);
     RefreshIdentitySkills(player, *identity);
     RefreshROFormValues(player, *identity);
@@ -3825,6 +4231,14 @@ void ROWOWMod::GrantIdentitySkillSpells(Player* player, ROWOWIdentity& identity)
                     for (uint16 level = 1; level <= levelBySkillID.second && level <= tempSkill->SpellIDsByLevel.size(); level++)
                         if (tempSkill->SpellIDsByLevel[level - 1] != 0 && sSpellMgr->GetSpellInfo(tempSkill->SpellIDsByLevel[level - 1]) != nullptr)
                             spellIDs.push_back(tempSkill->SpellIDsByLevel[level - 1]);
+        // MW-DEV chunk 31-B23 (B23-PLAN 6.3): the attached lent part's learned skills, each level up to its own, in the same one list (sorted and unique
+        // below: a skill in both trees gives one set of spells up to the higher level; a second call would take away the other's shared spells)
+        if (IsLentAttached(identity) == true)
+            for (auto const& levelBySkillID : identity.LentSkillLevelsByID)
+                if (ROWOWSkill const* lentSkill = GetSkill(levelBySkillID.first))
+                    for (uint16 level = 1; level <= levelBySkillID.second && level <= lentSkill->SpellIDsByLevel.size(); level++)
+                        if (lentSkill->SpellIDsByLevel[level - 1] != 0 && sSpellMgr->GetSpellInfo(lentSkill->SpellIDsByLevel[level - 1]) != nullptr)
+                            spellIDs.push_back(lentSkill->SpellIDsByLevel[level - 1]);
         // The skill Plagiarism copied, each level up to the copied one
         if (ROWOWSkill const* cloneSkill = GetSkill(identity.CloneSkillID))
             for (uint16 level = 1; level <= identity.CloneSkillLevel && level <= cloneSkill->SpellIDsByLevel.size(); level++)

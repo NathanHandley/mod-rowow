@@ -52,7 +52,10 @@ public:
             if (ROWOW->IsInROForm(player) == true)
                 ROWOW->RefreshROForm(player); // With what it wears now
             else
+            {
                 ROWOW->SendEquipmentToClient(player, *loadedIdentity, true);
+                ROWOW->SendROStatusToClient(player); // MW-DEV chunk R7a (R7a-PLAN A2): the out-of-form status with the set now worn
+            }
         }
         if (ROWOW->IsInROForm(player) == false)
             return;

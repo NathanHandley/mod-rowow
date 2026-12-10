@@ -145,20 +145,11 @@ namespace
         return false;
     }
 
-    // A job's name as players read it: the owner's name of its step on a line (mw_class_stage.name: "High Mage", not rAthena's Mage_High), else the job
-    // table's with "_" made spaces (a Baby job, Bard and Dancer, Clown and Gypsy, a job on no line)
+    // A job's name as players read it (ROWOWMod::GetJobDisplayName's one rule, T549), "job <ID>" for no job
     std::string GetROJobNameText(uint16 jobID)
     {
-        ROWOWJob const* job = ROWOW->GetJob(jobID);
-        if (job != nullptr && job->IsBaby == false)
-            for (MWClassId const& cls : sMWClassMgr->GetClassIds())
-                if (cls.world == MW_WORLD_MIDGARD)
-                    for (MWClassStage const& stage : sMWClassMgr->GetClassStages(cls))
-                        if (stage.StageId == jobID && stage.StageIdFemale == 0 && stage.Name.empty() == false)
-                            return stage.Name;
-        std::string name = job != nullptr ? job->Name : Acore::StringFormat("job {}", jobID);
-        std::replace(name.begin(), name.end(), '_', ' ');
-        return name;
+        std::string name = ROWOW->GetJobDisplayName(jobID);
+        return name.empty() == false ? name : Acore::StringFormat("job {}", jobID);
     }
 
     // MW-DEV chunk R1 (research 15e 4.2): one row of mod_rowow_identity_placement
@@ -454,6 +445,24 @@ namespace
             links->IsRefillPending = true;
         }
 
+        // MW-DEV chunk 31-B23 (B23-PLAN 5.4, C2, C3; core 31-B22's final answers 3a-3d): the lent Secondary changed.  Flags only, memory accessors only, on
+        // whatever thread runs the player (a switch's tail, a border's old map after the form was left, a setter, possibly in a form): no database, no
+        // switch, no setter, no packet, no spell or status refresh, no mark.  The session update drops and loads (UpdateLentIdentity), or the body swap
+        // does.  A detached part lends nothing at once (the merged skill reads test it).  LendsSecondaryClass is not overridden: every Ragnarok class lends
+        void OnClassLentChanged(Player* player, uint8 slot, MWClassId cls, bool lent) override
+        {
+            if (ROWOW->IsEnabled == false || player == nullptr || cls.world != MW_WORLD_MIDGARD || slot != MW_CLASS_SLOT_SECONDARY)
+                return;
+            ROWOWClassLinks* links = ROWOW->GetClassLinksInMemory(player);
+            if (links == nullptr)
+                return;
+            links->IsLentSelectPending = true;
+            links->LentRetryTick = 0;
+            if (lent == false)
+                if (ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"); body != nullptr && body->Lent != nullptr && body->Lent->ClassID == cls.id)
+                    body->Lent->IsLentDetached = true;
+        }
+
         bool OwnsClassProgress(uint16 /*classId*/) const override { return true; }
 
         bool SetClassLevelByCore(Player* player, MWClassId cls, uint8 level, std::string* refusal) override
@@ -547,7 +556,7 @@ namespace
             lines.push_back(Acore::StringFormat("Ragnarok identity in use: none (the empty identity); zeny {}; {}", zeny, recordText));
         else
             lines.push_back(Acore::StringFormat("Ragnarok identity in use: {}, {}, job {} {}, base {} exp {}, job lv {}; {}; zeny {}; {}", identity->IdentityID,
-                identity->Exists == true ? "made" : "not made yet", identity->JobID, job != nullptr ? job->Name : "?", identity->BaseLevel, identity->BaseExp, identity->JobLevel,
+                identity->Exists == true ? "made" : "not made yet", identity->JobID, job != nullptr ? ROWOW->GetJobDisplayName(identity->JobID) : "?", identity->BaseLevel, identity->BaseExp, identity->JobLevel,
                 identity->ClassID != 0 ? Acore::StringFormat("linked to class {} {}", identity->ClassID, GetROClassName(identity->ClassID)) : std::string("unaligned"), zeny,
                 recordText));
         // MW-DEV chunk R2 (R2-PLAN C7): the summaries (every made identity but the one in use, which the line above reads) and what the readers moved to
@@ -572,6 +581,7 @@ namespace
         }
         else
             lines.push_back("Ragnarok identities known: the summaries are not loaded");
+        ROWOW->AddLentInfoLines(player, lines, false); // MW-DEV chunk 31-B23 (B23-PLAN 11): "Ragnarok identity lent: ..."
         if (links == nullptr || links->LinksByClassID.empty() == true)
         {
             lines.push_back(Acore::StringFormat("Ragnarok classes: none linked{}", links == nullptr ? " (links not loaded)" : ""));
@@ -597,6 +607,7 @@ namespace
             std::string recordText = row != nullptr ? Acore::StringFormat("record ({}, {}) L{} xp {} peak {}", uint32(MW_WORLD_MIDGARD), classID, uint32(row->level), row->xp,
                 uint32(row->peakLevel)) : Acore::StringFormat("record ({}, {}) NONE", uint32(MW_WORLD_MIDGARD), classID);
             bool const isInUse = link.IdentityID == identity->IdentityID;
+            bool const isLent = identity->Lent != nullptr && link.IdentityID == identity->Lent->IdentityID; // MW-DEV chunk 31-B23 (B23-PLAN 11)
             uint32 jobID = 0;
             uint32 baseLevel = 0;
             uint32 baseExp = 0;
@@ -622,7 +633,7 @@ namespace
                 if (recordSummaries->RecordedSlotIdentityIDs[slotIndex] == link.IdentityID)
                     placeText = Acore::StringFormat("save {}", slotIndex + 1);
             lines.push_back(Acore::StringFormat("Ragnarok class {} {}: {} / identity {} ({}, {}, {}) job {} base {} exp {}: {}; linked by {} at {}", classID,
-                GetROClassName(classID), recordText, link.IdentityID, isInUse == true ? "in use" : "held", placeText, isInUse == true && hasValues == true ? "memory" :
+                GetROClassName(classID), recordText, link.IdentityID, isInUse == true ? "in use" : (isLent == true ? "lent" : "held"), placeText, isInUse == true && hasValues == true ? "memory" :
                 (hasValues == true ? "its row" : "no row"), jobID, baseLevel, baseExp, compareText, link.Source == ROWOW_CLASS_LINK_SOURCE_FILL ? "the fill" :
                 (link.Source == ROWOW_CLASS_LINK_SOURCE_NEW ? "a class taken new" : (link.Source == ROWOW_CLASS_LINK_SOURCE_PLACEMENT ? "placement" :
                 "a class taken (adopted)")), link.LinkedAt));
@@ -1087,7 +1098,7 @@ bool ROWOWMod::CanSeatROClassOnMap(Player const* player, uint16 classID, uint8 s
     // So on a Ragnarok map a Ragnarok class becomes the Primary only when it is played by the identity in use: its link is that identity, or it has no
     // link and the identity in use is open to it (IsInUseIdentityOpenForClass: LinkClassIdentity then links it to that identity).  A class linked to
     // another identity (made or not: the form would play the identity in use under another's level) is refused.  A Secondary never selects an
-    // identity (D404).  reason: the player's text.  Memory only: links not read yet answer yes (as before).  MW-DEV chunk R1: "open" is the one
+    // identity (D404): MW-DEV chunk 31-B23 (B23-PLAN 10.1), a Secondary selects the lent part, which the session update loads.  reason: the player's text.  Memory only: links not read yet answer yes (as before).  MW-DEV chunk R1: "open" is the one
     // eligibility test (IsIdentityEligibleForClass: a Baby as its adult job, the Valkyrie's memo, the roles and alignment), so the gate and the linker agree
     if (IsEnabled == false || player == nullptr || slot != MW_CLASS_SLOT_PRIMARY || IsROMap(mapID) == false)
         return true;
@@ -1440,7 +1451,7 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
         for (uint16 classID : member.Candidates)
             candidateText += Acore::StringFormat("{}{}", candidateText.empty() == true ? "" : ",", classID);
         std::string const describeText = Acore::StringFormat("identity {} ({}, job {} {}, base {} job {}, step {}, {}, memo {}{})", member.IdentityID, slotText,
-            member.Facts.JobID, job != nullptr ? job->Name : std::string("?"), member.Facts.BaseLevel, member.Facts.JobLevel, member.Step, job != nullptr && job->IsBaby == true ?
+            member.Facts.JobID, job != nullptr ? GetJobDisplayName(member.Facts.JobID) : std::string("?"), member.Facts.BaseLevel, member.Facts.JobLevel, member.Step, job != nullptr && job->IsBaby == true ?
             "Baby" : "adult", member.Facts.AdvJobID, member.IsMemoContradicted == true ? " fitting none of its lines: any line, D530" : "");
         std::string const outcomeText = Acore::StringFormat("outcome {} ({}), class {}: {}", uint32(member.Outcome), GetPlacementOutcomeName(member.Outcome),
             member.ClassID != 0 ? Acore::StringFormat("{} {}", member.ClassID, GetROClassName(member.ClassID)) : std::string("none"), member.Reason);
@@ -1522,12 +1533,25 @@ void ROWOWMod::ReportClassProgress(Player* player, ROWOWIdentity const& identity
 {
     // The linked identity's base level and base exp to its class record.  Only the identity's own values in memory, never the unit's level or experience
     // (in or out of the form: TODO T193's lesson), and only for the identity this character has loaded.  A switch pending (the core refuses a report
-    // then): sent again at the next update
+    // then): sent again at the next update.
+    // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S2; Lane Core's conditions for the seated Secondary in the form): (1) never SetClassProgress
+    // while a class switch is pending (the core refuses it with an ERROR): tested first, and the report waits for UpdateClassIdentity's pending
+    // block, which reports the body and its attached lent part (the lent part's record, the Secondary's, no longer lags); (2) mod-rowow has no
+    // OnClassLevelChanged override, so nothing re-enters here; (3) the direct callers are the player's own update (the map thread: PCGainExp,
+    // GainLentExp, the commands); the deferred report runs from the session update (the world thread with the maps idle), as the body's always has.
+    // That one is NOT the map thread; Lane Core confirmed it (B23-BUILD.md: re-checked pending, in the world, the held-class branch); (4) the level sent is the identity's own BaseLevel, never
+    // GetClassEffectiveLevel (clamped to the Primary's play level); (5) nothing here calls GiveLevel.  Every other refusal of SetClassProgress is
+    // ruled out before the call (the class set loaded, Midgard owns its progress, level >= 1, key = class id).  The pending path reads the links in
+    // memory only (no DB read on the map thread: E6's kill credit reaches here through GainLentExp)
     if (IsEnabled == false || identity.ClassID == 0 || identity.Exists == false || identity.IsLoaded == false || player->GetClassSet().loaded == false)
         return;
     if (player->IsClassSwitchPending() == true)
     {
-        GetClassLinks(player)->IsReportPending = true;
+        if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+            links->IsReportPending = true;
+        else
+            LOG_WARN("module.ROWOW", "{} ({}): identity {}'s class progress waits for a class switch, but its links are not loaded: its record follows at its next load",
+                player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID);
         return;
     }
     uint8 level = uint8(std::clamp<uint32>(identity.BaseLevel, 1, 255));
@@ -1572,7 +1596,8 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     // refused login never)
     if (links == nullptr || (links->IsCheckPending == false && links->IsReportPending == false && links->IsIdentitySelectPending == false &&
         links->ClosedClassIDsToMail.empty() == true && links->IsClosedCheckPending == false && links->AdoptionClassIDs.empty() == true &&
-        links->IsRefillPending == false && links->IsStartStorePending == false && links->IsFormEntryPending == false) || IsLoginRefused(player) == true)
+        links->IsRefillPending == false && links->IsStartStorePending == false && links->IsFormEntryPending == false &&
+        links->IsLentSelectPending == false) || IsLoginRefused(player) == true) // (MW-DEV chunk 31-B23: the lent part, B23-PLAN 5.3)
         return;
     if (player->IsInWorld() == false || player->IsBeingTeleported() == true || player->IsClassSwitchPending() == true || player->IsProfileSwapReloading() == true ||
         player->GetSession() == nullptr || player->GetSession()->PlayerLoading() == true || player->GetSession()->PlayerLogout() == true)
@@ -1589,6 +1614,10 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     {
         links->IsReportPending = false;
         ReportClassProgress(player, *identity);
+        // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S2): the lent part's waiting report too (GainLentExp and its level-ups set the same flag).
+        // Only a made, attached part (its Secondary seated and lent); ReportClassProgress skips a record that already agrees
+        if (IsLentAttached(*identity) == true && identity->Lent->Exists == true)
+            ReportClassProgress(player, *identity->Lent);
     }
     // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588, D666; PHASEB-PLAN 5 and 6): (1) the adoption (one attempt per world tick for the server),
     // (2) a new identity's start store, (3) the refill of the adopted classes' empty bag places.  Before the closed-class mail and the identity select
@@ -1633,6 +1662,19 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
             links->ClosedClassIDsToMail.erase(classID);
             links->ClosedMailSaveRequests = 0; // Done with this class however it ended: the next one gets its own two saves
         }
+    }
+    // MW-DEV chunk 31-B23 (B23-PLAN 5.1 L3, 5.3; design check S6 a): the lent part, when the body already is the wanted one (the active Ragnarok class's
+    // link is the identity in use).  When the body must change first, the swap below reads the part (L2).  A load or drop UpdateLentIdentity deferred
+    // (a cast, a teleport) is tried again every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS from LentRetryTick.  Before the identity select's same-ID branch, which
+    // clears IsIdentitySelectPending and returns
+    if (links->IsLentSelectPending == true || links->IsIdentitySelectPending == true)
+    {
+        uint16 const activeClassID = GetActiveROClassID(player);
+        ObjectGuid::LowType const activeLinkID = activeClassID != 0 ? GetClassLinkInMemory(player, activeClassID) : 0;
+        bool const isRetryDue = links->IsIdentitySelectPending == true || links->LentRetryTick == 0 ||
+            GetTick() - links->LentRetryTick >= ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS;
+        if (activeLinkID == identity->IdentityID && (activeClassID == 0 || links->LinksByClassID.count(activeClassID) != 0) && isRetryDue == true)
+            UpdateLentIdentity(player, *identity, "the session update", ROWOW_LENT_LOAD_SESSION);
     }
     // MW-DEV chunk R3's fix batch (R3-REVIEW S4): a pending form entry goes on too (a retry: the identity select was done, EnterROForm was refused)
     bool const isFormEntryRetry = links->IsIdentitySelectPending == false;
@@ -1785,6 +1827,7 @@ bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID, 
     if (wasPageShown == true)
         SendRagnarokPageToClient(player);
     SendROStatusToClient(player);
+    SendLentTreesToClient(player, *identity, true); // MW-DEV chunk 31-B23 (B23-PLAN 5.2 step 6, L2): the new body's lent tree (or an empty one) and ROWOWTREES
     SendHairToClient(player);
     SendSpriteJobsToClient(player);
     return true;
@@ -2066,6 +2109,10 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
         if (identity.IsPageShown == true)
             SendRagnarokPageToClient(player);
         RefreshWorldIdentityLook(player);
+        // MW-DEV chunk R7a (design check S4): its worn items left; out of the form the status without them (nothing when its class is no longer the
+        // active seat's, CanSendROStatusOutOfForm)
+        if (identity.IsInForm == false)
+            SendROStatusToClient(player);
     }
     player->FinishClassEquipmentMail(plan);
     LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed: its identity {} ({}) had its {} worn items mailed (its bags are its class inventory's, mailed by "
@@ -2351,7 +2398,10 @@ ROWOWMod::ROWOWAdoptionResult ROWOWMod::RunAdoption(Player* player, ROWOWIdentit
         if (identity.IsInForm == true)
             RefreshROForm(player);
         else
+        {
             SendEquipmentToClient(player, identity, true);
+            SendROStatusToClient(player); // MW-DEV chunk R7a (design check S4): the migrated worn rows count in the out-of-form status
+        }
     }
     // S8: a class closed by the roles or the alignment and in no slot (adopted by its rows): its inventory leaves now, as a closed class's does
     if (mode == MW_ADOPT_MODE_ROWS && IsROClassInSlot(player, classID) == false && player->HasClassMatrixAttributes() == true)
@@ -2452,10 +2502,8 @@ std::string ROWOWMod::GetBabyLineEndText(Player* player, ROWOWIdentity const& id
         // The registry's name, but the gender's own job for a step that differs by gender ("Bard / Dancer"): the job table's
         if (stage.StageIdFemale == 0)
             return stage.Name;
-        ROWOWJob const* job = GetJob(isMale == true ? stage.StageId : stage.StageIdFemale);
-        std::string name = job != nullptr ? job->Name : stage.Name;
-        std::replace(name.begin(), name.end(), '_', ' ');
-        return name;
+        std::string name = GetJobDisplayName(isMale == true ? stage.StageId : stage.StageIdFemale);
+        return name.empty() == false ? name : stage.Name;
     };
     auto getLineEndName = [this, isMale, &getStageName](std::vector<MWClassStage> const& stages)
     {

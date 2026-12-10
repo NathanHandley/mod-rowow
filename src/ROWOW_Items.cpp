@@ -335,6 +335,10 @@ void ROWOWMod::LoadItemScriptData()
     });
     ROWOWSCRIPT->RegisterCommand("itemheal", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
+        // MW-DEV chunk R7a fix batch (R7a-REVIEW S1): never from a worn item's bonus script (its status calculation runs it again and again, out of the
+        // form too: it would heal the WoW character), as sc_start
+        if (context.BonusStatus != nullptr)
+            return ROWOWScriptValue::FromNumber(0);
         if (context.Potion != nullptr)
         {
             // A thrown potion (potion_flag 1): only what it heals
@@ -350,6 +354,10 @@ void ROWOWMod::LoadItemScriptData()
     });
     ROWOWSCRIPT->RegisterCommand("percentheal", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
+        // MW-DEV chunk R7a fix batch (R7a-REVIEW S1): never from a worn item's bonus script (its status calculation runs it again and again, out of the
+        // form too: it would heal the WoW character), as sc_start
+        if (context.BonusStatus != nullptr)
+            return ROWOWScriptValue::FromNumber(0);
         if (context.Potion != nullptr)
         {
             context.Potion->PerHP = GetArgumentNumber(arguments, 0, 0);
@@ -361,6 +369,10 @@ void ROWOWMod::LoadItemScriptData()
     });
     ROWOWSCRIPT->RegisterCommand("heal", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
+        // MW-DEV chunk R7a fix batch (R7a-REVIEW S1): never from a worn item's bonus script (its status calculation runs it again and again, out of the
+        // form too: it would heal the WoW character), as sc_start
+        if (context.BonusStatus != nullptr)
+            return ROWOWScriptValue::FromNumber(0);
         if (context.AttachedPlayer != nullptr)
             StatusHeal(context.AttachedPlayer, GetArgumentNumber(arguments, 0, 0), GetArgumentNumber(arguments, 1, 0));
         return ROWOWScriptValue::FromNumber(0);
@@ -608,7 +620,7 @@ void ROWOWMod::LoadItemScriptData()
     {
         if (context.AttachedPlayer == nullptr || arguments.empty() == true || arguments[0].IsString == true)
             return ROWOWScriptValue::FromNumber(0);
-        return ROWOWScriptValue::FromNumber(PCCheckSkill(context.AttachedPlayer, uint16(arguments[0].GetNumber())));
+        return ROWOWScriptValue::FromNumber(PCCheckOwnSkill(context.AttachedPlayer, uint16(arguments[0].GetNumber()))); // MW-DEV chunk 31-B23 (S1): own
     });
     ROWOWSCRIPT->RegisterCommand("getcharid", [](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
@@ -949,6 +961,7 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
     if (identity->IsInForm == false)
     {
         SendEquipmentToClient(player, *identity, false); // The Ragnarok page's slots
+        SendROStatusToClient(player); // MW-DEV chunk R7a (R7a-PLAN A3): the out-of-form status with it on (once: the take-offs above send nothing, flag 2)
         return true;
     }
     RefreshROForm(player);
@@ -1036,7 +1049,12 @@ bool ROWOWMod::PCUnequipItem(Player* player, uint32 equipPosition, int32 flag, u
     if (identity->IsInForm == false)
     {
         if ((flag & 2) == 0)
+        {
             SendEquipmentToClient(player, *identity, false); // The Ragnarok page's slots (an equip taking it off sends them itself)
+            // MW-DEV chunk R7a (R7a-PLAN A3; design check S3): the out-of-form status without it, only here (flag 2: an equip or a script's take-off
+            // loop sends once itself, PCEquipItem's or RefreshROForm's)
+            SendROStatusToClient(player);
+        }
         return true;
     }
     if ((flag & 1) != 0)
