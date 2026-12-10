@@ -536,7 +536,10 @@ public:
             ROWOW->ClearFormEntryPending(player, "logout"); // MW-DEV chunk R3 (R3-DESIGN-CHECK S5): memory only
         // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): a start store still waiting at the logout (in the form or not: a .ro create off the RO world
         // too) has its unworn items mailed, no bag (the next login's refill gives them).  A mail, not W2.3 (never asked from a logout hook)
-        if (ROWOW->IsEnabled == true && ROWOW->IsLoginRefused(player) == false)
+        // MW-DEV chunk RO-GCD-refusal (T532, T534; Lane CoH): not on a logout without the save (8c1's SetLogoutWithoutSave): the pending state is memory
+        // only and nothing of this session is saved, so the next login makes the identity and its start store again; a mail now would give them twice
+        if (ROWOW->IsEnabled == true && ROWOW->IsLoginRefused(player) == false &&
+            (player->GetSession() == nullptr || player->GetSession()->IsLogoutWithoutSave() == false))
             if (ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"); identity != nullptr && identity->IsStartStorePending == true)
                 ROWOW->MailStartStoreItems(player, *identity, "the character logged out first");
         // unit_remove_map's skill_clear_unitgroup and vending_closevending (no autotrade), its pet going with it, and party_send_logout
@@ -1263,8 +1266,11 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
     SpellCastResult CheckTravel()
     {
         Player* player = GetCaster() != nullptr ? GetCaster()->ToPlayer() : nullptr;
+        // MW-DEV chunk RO-GCD-refusal (T515, T519): World Travel and World Return start the client's global cooldown, and the client skips
+        // RemoveStartCooldown for SPELL_FAILED_DONT_REPORT (Spell_C.cpp:6890 before :6932), leaving ~1.5 s of client-only GCD.  CUSTOM_ERROR with
+        // SPELL_CUSTOM_ERROR_NONE (0) resets it and shows no text: this relies on SPELL_FAILED_CUSTOM_ERROR_0 never being added to GlobalStrings.lua
         if (player == nullptr || ROWOW->IsEnabled == false)
-            return SPELL_FAILED_DONT_REPORT;
+            return SPELL_FAILED_CUSTOM_ERROR;
         Map* map = player->GetMap();
         if (map->IsDungeon() == true || map->IsBattlegroundOrArena() == true)
             return SPELL_FAILED_NOT_HERE;
@@ -1272,7 +1278,7 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
         if (ROWOW->IsROMap(player->GetMapId()) == false && ROWOW->HasRagnarokContent(player) == false)
         {
             ROWOW->SendRagnarokContentMissingMessage(player);
-            return SPELL_FAILED_DONT_REPORT;
+            return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal: the chat line is the only message; no client GCD left)
         }
         // (R4, research 15e W.4, D643: cast from the book, a button or a macro in every world, as from the Ragnarok page's Enter; combat is the spell's
         // attribute, refused by the core before this)
@@ -1280,7 +1286,7 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
         if (ROWOW->IsROMap(player->GetMapId()) == false && player->GetTransport() != nullptr)
         {
             ChatHandler(player->GetSession()).SendSysMessage("You can't travel to Ragnarok Online from a boat or zeppelin. Wait until you are ashore.");
-            return SPELL_FAILED_DONT_REPORT;
+            return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal: the chat line is the only message; no client GCD left)
         }
         ROWOWPosition destination;
         if (ROWOW->GetWorldTravelDestination(player, destination) == false)

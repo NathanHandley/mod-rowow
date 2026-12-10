@@ -1548,7 +1548,7 @@ void ROWOWMod::ReportClassProgress(Player* player, ROWOWIdentity const& identity
     // block, which reports the body and its attached lent part (the lent part's record, the Secondary's, no longer lags); (2) mod-rowow has no
     // OnClassLevelChanged override, so nothing re-enters here; (3) the direct callers are the player's own update (the map thread: PCGainExp,
     // GainLentExp, the commands); the deferred report runs from the session update (the world thread with the maps idle), as the body's always has.
-    // That one is NOT the map thread: an open question to Lane Core (fix batch); (4) the level sent is the identity's own BaseLevel, never
+    // That one is NOT the map thread; Lane Core confirmed it (B23-BUILD.md: re-checked pending, in the world, the held-class branch); (4) the level sent is the identity's own BaseLevel, never
     // GetClassEffectiveLevel (clamped to the Primary's play level); (5) nothing here calls GiveLevel.  Every other refusal of SetClassProgress is
     // ruled out before the call (the class set loaded, Midgard owns its progress, level >= 1, key = class id).  The pending path reads the links in
     // memory only (no DB read on the map thread: E6's kill credit reaches here through GainLentExp)
