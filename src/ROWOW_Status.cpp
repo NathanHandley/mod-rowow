@@ -1533,7 +1533,7 @@ bool ROWOWMod::PCCheckJobLevelUp(Player* player, ROWOWIdentity& target)
         UpdateLentSummary(player, *identity);
         GrantMidgardAchievements(player);
         ROWOWJob const* job = GetJob(identity->JobID);
-        ChatHandler(player->GetSession()).PSendSysMessage("Your {} job level is now {}.", job != nullptr ? job->Name : "?", identity->JobLevel);
+        ChatHandler(player->GetSession()).PSendSysMessage("Your {} job level is now {}.", job != nullptr ? GetJobDisplayName(identity->JobID) : "?", identity->JobLevel);
         return true;
     }
     RefreshROForm(player);
@@ -2174,7 +2174,7 @@ void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
     // roSnakeEyeRange) for those skills' range (Nathan 2026-11-14: Vulture's Eye reached further with attacks but not Double Strafe)
     // MW-DEV chunk R7a: then "\t<classKey>" (field 11; it stays LAST: a later field is appended after it)
     std::string addonMessage = fmt::format("ROWOWSTATUS\t{}\t{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{},{},{},{},{},{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{}\t{}",
-        job != nullptr ? job->Name : "?", identity->BaseLevel, identity->BaseExp, PCNextBaseExp(*identity), identity->JobLevel, identity->JobExp, PCNextJobExp(*identity),
+        job != nullptr ? GetJobDisplayName(identity->JobID) : "?", identity->BaseLevel, identity->BaseExp, PCNextBaseExp(*identity), identity->JobLevel, identity->JobExp, PCNextJobExp(*identity),
         identity->StatusPoints, identity->SkillPoints, stats, bonusStats, raiseCosts,
         status.BaseAttack + status.WeaponAttack + status.LeftWeaponAttack, status.WeaponRefineAttack + status.LeftWeaponRefineAttack, status.MagicAttackMin,
         status.MagicAttackMax, status.Def, status.Def2, status.MDef, status.MDef2 - (status.Stats[ROWOW_STAT_VIT] / 2), status.Hit, status.Flee, status.Flee2 / 10,

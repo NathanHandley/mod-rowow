@@ -145,20 +145,11 @@ namespace
         return false;
     }
 
-    // A job's name as players read it: the owner's name of its step on a line (mw_class_stage.name: "High Mage", not rAthena's Mage_High), else the job
-    // table's with "_" made spaces (a Baby job, Bard and Dancer, Clown and Gypsy, a job on no line)
+    // A job's name as players read it (ROWOWMod::GetJobDisplayName's one rule, T549), "job <ID>" for no job
     std::string GetROJobNameText(uint16 jobID)
     {
-        ROWOWJob const* job = ROWOW->GetJob(jobID);
-        if (job != nullptr && job->IsBaby == false)
-            for (MWClassId const& cls : sMWClassMgr->GetClassIds())
-                if (cls.world == MW_WORLD_MIDGARD)
-                    for (MWClassStage const& stage : sMWClassMgr->GetClassStages(cls))
-                        if (stage.StageId == jobID && stage.StageIdFemale == 0 && stage.Name.empty() == false)
-                            return stage.Name;
-        std::string name = job != nullptr ? job->Name : Acore::StringFormat("job {}", jobID);
-        std::replace(name.begin(), name.end(), '_', ' ');
-        return name;
+        std::string name = ROWOW->GetJobDisplayName(jobID);
+        return name.empty() == false ? name : Acore::StringFormat("job {}", jobID);
     }
 
     // MW-DEV chunk R1 (research 15e 4.2): one row of mod_rowow_identity_placement
@@ -565,7 +556,7 @@ namespace
             lines.push_back(Acore::StringFormat("Ragnarok identity in use: none (the empty identity); zeny {}; {}", zeny, recordText));
         else
             lines.push_back(Acore::StringFormat("Ragnarok identity in use: {}, {}, job {} {}, base {} exp {}, job lv {}; {}; zeny {}; {}", identity->IdentityID,
-                identity->Exists == true ? "made" : "not made yet", identity->JobID, job != nullptr ? job->Name : "?", identity->BaseLevel, identity->BaseExp, identity->JobLevel,
+                identity->Exists == true ? "made" : "not made yet", identity->JobID, job != nullptr ? ROWOW->GetJobDisplayName(identity->JobID) : "?", identity->BaseLevel, identity->BaseExp, identity->JobLevel,
                 identity->ClassID != 0 ? Acore::StringFormat("linked to class {} {}", identity->ClassID, GetROClassName(identity->ClassID)) : std::string("unaligned"), zeny,
                 recordText));
         // MW-DEV chunk R2 (R2-PLAN C7): the summaries (every made identity but the one in use, which the line above reads) and what the readers moved to
@@ -1460,7 +1451,7 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
         for (uint16 classID : member.Candidates)
             candidateText += Acore::StringFormat("{}{}", candidateText.empty() == true ? "" : ",", classID);
         std::string const describeText = Acore::StringFormat("identity {} ({}, job {} {}, base {} job {}, step {}, {}, memo {}{})", member.IdentityID, slotText,
-            member.Facts.JobID, job != nullptr ? job->Name : std::string("?"), member.Facts.BaseLevel, member.Facts.JobLevel, member.Step, job != nullptr && job->IsBaby == true ?
+            member.Facts.JobID, job != nullptr ? GetJobDisplayName(member.Facts.JobID) : std::string("?"), member.Facts.BaseLevel, member.Facts.JobLevel, member.Step, job != nullptr && job->IsBaby == true ?
             "Baby" : "adult", member.Facts.AdvJobID, member.IsMemoContradicted == true ? " fitting none of its lines: any line, D530" : "");
         std::string const outcomeText = Acore::StringFormat("outcome {} ({}), class {}: {}", uint32(member.Outcome), GetPlacementOutcomeName(member.Outcome),
             member.ClassID != 0 ? Acore::StringFormat("{} {}", member.ClassID, GetROClassName(member.ClassID)) : std::string("none"), member.Reason);
@@ -2511,10 +2502,8 @@ std::string ROWOWMod::GetBabyLineEndText(Player* player, ROWOWIdentity const& id
         // The registry's name, but the gender's own job for a step that differs by gender ("Bard / Dancer"): the job table's
         if (stage.StageIdFemale == 0)
             return stage.Name;
-        ROWOWJob const* job = GetJob(isMale == true ? stage.StageId : stage.StageIdFemale);
-        std::string name = job != nullptr ? job->Name : stage.Name;
-        std::replace(name.begin(), name.end(), '_', ' ');
-        return name;
+        std::string name = GetJobDisplayName(isMale == true ? stage.StageId : stage.StageIdFemale);
+        return name.empty() == false ? name : stage.Name;
     };
     auto getLineEndName = [this, isMale, &getStageName](std::vector<MWClassStage> const& stages)
     {

@@ -1385,8 +1385,9 @@ void ROWOWMod::SendSkillsToClient(Player* player, ROWOWIdentity& identity, bool 
     std::string jobIDsText;
     for (uint16 jobID : GetSkillTreeJobIDs(identity.JobID))
     {
-        ROWOWJob const* job = GetJob(jobID);
-        jobIDsText += fmt::format("{}{}:{}", jobIDsText.empty() == true ? "" : ",", jobID, job != nullptr ? job->Name : "");
+        // T549: the plain name (Mage_High as "Mage High"), never the class line's step name: SpellBookFrame keys its job tabs on this text
+        // (RAGNAROK_SPELLBOOK_JOB_VARIANTS, the name lowercased with no spaces or underscores, as the converter writes it from rAthena's)
+        jobIDsText += fmt::format("{}{}:{}", jobIDsText.empty() == true ? "" : ",", jobID, GetJobPlainDisplayName(jobID));
     }
     int32 firstJobSkillPoints = 0;
     int32 secondJobSkillPoints = 0;

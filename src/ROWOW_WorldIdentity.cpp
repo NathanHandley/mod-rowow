@@ -24,6 +24,7 @@
 #include "Log.h"
 #include "Map.h"
 #include "MapWorlds.h"
+#include "MWClasses.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -1125,6 +1126,23 @@ private:
 };
 
 std::string ROWOWMod::GetJobDisplayName(uint16 jobID) const
+{
+    // T549: a player never sees rAthena's underscore.  The owner's name of the job's step on a Midgard class line (mw_class_stage.name: "High Mage",
+    // not Mage_High), else the job table's with "_" made spaces (a Baby job, Bard and Dancer, Clown and Gypsy, a job on no line).  The registry and
+    // the job table are frozen at startup: any thread
+    ROWOWJob const* job = GetJob(jobID);
+    if (job == nullptr)
+        return "";
+    if (job->IsBaby == false)
+        for (MWClassId const& cls : sMWClassMgr->GetClassIds())
+            if (cls.world == MW_WORLD_MIDGARD)
+                for (MWClassStage const& stage : sMWClassMgr->GetClassStages(cls))
+                    if (stage.StageId == jobID && stage.StageIdFemale == 0 && stage.Name.empty() == false)
+                        return stage.Name;
+    return GetJobPlainDisplayName(jobID);
+}
+
+std::string ROWOWMod::GetJobPlainDisplayName(uint16 jobID) const
 {
     ROWOWJob const* job = GetJob(jobID);
     if (job == nullptr)

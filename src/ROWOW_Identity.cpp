@@ -2049,9 +2049,7 @@ void ROWOWMod::SendSpriteJobsToClient(Player* player)
         identity->IsAutolootEnabled == true ? 1 : 0, identity->IsWarcraftHPRegen == true ? 0 : 1, identity->IsFiveSecondRuleSPRegen == true ? 1 : 0);
     for (uint16 jobID : spriteJobIDs)
     {
-        std::string jobName = GetJob(jobID)->Name;
-        std::replace(jobName.begin(), jobName.end(), '_', ' ');
-        addonMessage += fmt::format("\t{}:{}", jobID, jobName);
+        addonMessage += fmt::format("\t{}:{}", jobID, GetJobDisplayName(jobID));
     }
     WorldPacket data;
     ChatHandler::BuildChatPacket(data, CHAT_MSG_SYSTEM, LANG_ADDON, nullptr, nullptr, addonMessage);
@@ -2683,7 +2681,7 @@ void ROWOWMod::CompleteROFormChange(Player* player)
             }
 
             ROWOWJob const* job = GetJob(identity->JobID);
-            ChatHandler(player->GetSession()).PSendSysMessage("You are a Ragnarok Online {}, base level {} and job level {}.", job != nullptr ? job->Name : "?",
+            ChatHandler(player->GetSession()).PSendSysMessage("You are a Ragnarok Online {}, base level {} and job level {}.", job != nullptr ? GetJobDisplayName(identity->JobID) : "?",
                 identity->BaseLevel, identity->JobLevel);
 
             // The Midgard achievements of an identity already past their levels (any save slot's)
@@ -3190,7 +3188,7 @@ void ROWOWMod::SendRagnarokPageToClient(Player* player)
         if (lookJobKey.empty() == true)
             lookJobKey = GetIdentityLookJobKey(player);
         addonMessage = fmt::format("ROWOWPAGE\tC\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{},{},{},{},{},{}\t{}",
-            lookJobKey, job != nullptr ? job->Name : "?", identity->BaseLevel, identity->JobLevel, identity->Zeny, identity->BaseExp,
+            lookJobKey, job != nullptr ? GetJobDisplayName(identity->JobID) : "?", identity->BaseLevel, identity->JobLevel, identity->Zeny, identity->BaseExp,
             identity->HP, identity->SP, identity->Stats[0], identity->Stats[1], identity->Stats[2], identity->Stats[3], identity->Stats[4], identity->Stats[5],
             identity->PageAreaName);
     }
@@ -3815,7 +3813,7 @@ void ROWOWMod::AddLentInfoLines(Player* player, std::vector<std::string>& lines,
             lines.push_back(Acore::StringFormat("Ragnarok identity lent: {}, not made: lends nothing; for class {} {}", lent->IdentityID, lent->ClassID, className));
         else
             lines.push_back(Acore::StringFormat("Ragnarok identity lent: {}, made, job {} {}, job lv {}, base lv {}, skill points {}, {} skills; for class {} {}", lent->IdentityID,
-                lent->JobID, job != nullptr ? job->Name : "?", lent->JobLevel, lent->BaseLevel, lent->SkillPoints, lent->SkillLevelsByID.size(), lent->ClassID, className));
+                lent->JobID, job != nullptr ? GetJobDisplayName(lent->JobID) : "?", lent->JobLevel, lent->BaseLevel, lent->SkillPoints, lent->SkillLevelsByID.size(), lent->ClassID, className));
     }
     if (isFull == false)
         return;

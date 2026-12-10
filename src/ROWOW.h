@@ -3229,7 +3229,8 @@ public:
     Aura* AddWorldIdentityAura(Player* player, uint32 spellID); // A look's aura: client hidden, on a dead character too
     void UpdateWorldIdentity(Player* player, uint32 diffInMS); // Once a second: the look, and the client told of any change
     void SendWorldIdentityToClient(Player* player, bool isForced); // ROWOWIDENT
-    std::string GetJobDisplayName(uint16 jobID) const; // An RO job as players read it (Lord_Knight as "Lord Knight"), empty for no job
+    std::string GetJobDisplayName(uint16 jobID) const; // An RO job as players read it, empty for no job: its step's name on a class line (Mage_High as "High Mage"), else the job table's with "_" made spaces (Lord_Knight as "Lord Knight").  Every job name a player sees goes through it (T549)
+    std::string GetJobPlainDisplayName(uint16 jobID) const; // The job table's name with "_" made spaces (Mage_High as "Mage High"), empty for no job: only where the client keys on the name (ROWOWSKILLS' job list, SpellBookFrame's RAGNAROK_SPELLBOOK_JOB_VARIANTS)
     std::string GetPlayerJobDisplayName(Player* player); // The job a player in the RO form shows (who list, unit tooltip), empty out of the form
     void UpdateJobField(Player* player); // Every update: PLAYER_FIELD_MW_RO_JOB, the job every client's unit tooltip names (job + 1 in the form, else 0)
     void SendJobNamesToClient(Player* player); // ROWOWJOBNAMES, at ".ro sync": the jobs' names by ID, which UnitRagnarokJob gives

@@ -2087,7 +2087,7 @@ void ROWOWMod::ClifHateInfo(Player* sd, int32 pos, int32 hateClass, int32 type) 
         return;
     std::string name;
     if (ROWOWJob const* job = (hateClass < 1000 || (hateClass >= 4000 && hateClass < 5000)) ? GetJob(uint16(hateClass)) : nullptr)
-        name = job->Name;
+        name = GetJobDisplayName(uint16(hateClass));
     else if (CreatureTemplate const* creatureTemplate = sObjectMgr->GetCreatureTemplate(GetMobCreatureEntry(uint32(hateClass))))
         name = creatureTemplate->Name;
     else

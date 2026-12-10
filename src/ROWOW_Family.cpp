@@ -619,8 +619,7 @@ bool ROWOWMod::PCAdoption(Player* p1, Player* p2, Player* baby)
         SendText(player, text);
         SendFamilyToClient(player);
     }
-    std::string newJobName = newJob != nullptr ? newJob->Name : "Baby";
-    std::replace(newJobName.begin(), newJobName.end(), '_', ' '); // Baby_Swordman as Baby Swordman
+    std::string newJobName = newJob != nullptr ? GetJobDisplayName(uint16(babyJobID)) : "Baby"; // Baby_Swordman as Baby Swordman
     SendText(baby, "You are now a " + newJobName + ", with your levels, stats and skills.");
     return true;
 }

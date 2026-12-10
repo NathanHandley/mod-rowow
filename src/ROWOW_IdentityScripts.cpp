@@ -3932,7 +3932,7 @@ public:
         }
         ROWOWJob const* job = ROWOW->GetJob(identity->JobID);
         handler->PSendSysMessage("{}: {} ({}) base {} ({} exp), job {} ({} exp), {} status points, {} skill points, STR {} AGI {} VIT {} INT {} DEX {} LUK {}, {} zeny, {}",
-            player->GetName(), job != nullptr ? job->Name : "?", identity->JobID, identity->BaseLevel, identity->BaseExp, identity->JobLevel, identity->JobExp,
+            player->GetName(), job != nullptr ? ROWOW->GetJobDisplayName(identity->JobID) : "?", identity->JobID, identity->BaseLevel, identity->BaseExp, identity->JobLevel, identity->JobExp,
             identity->StatusPoints, identity->SkillPoints, identity->Stats[0], identity->Stats[1], identity->Stats[2], identity->Stats[3], identity->Stats[4],
             identity->Stats[5], identity->IsInForm == true ? player->GetMoney() : identity->Zeny, identity->IsInForm == true ? "in the form" : "not in the form");
         handler->PSendSysMessage("Bank {}", player->GetSession()->IsPlayerBanker() == true ? "in reach" : "out of reach");
@@ -4282,7 +4282,7 @@ public:
         // A job change, as rAthena's @job makes it (job level 1, the skills and skill points kept).  MW-DEV stage 10 chunk 10.3: a GM's change is not held
         // to a linked identity's job line (logged by PCJobChange)
         ROWOW->PCJobChange(player, jobID, true);
-        handler->PSendSysMessage("{} is now a {}.", player->GetName(), job->Name);
+        handler->PSendSysMessage("{} is now a {}.", player->GetName(), ROWOW->GetJobDisplayName(jobID));
         return true;
     }
 
