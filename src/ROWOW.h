@@ -17,14 +17,15 @@
 #ifndef ROWOW_H
 #define ROWOW_H
 
-// MergedWorlds (Nathan 2026-11-22): a unit's own sex: a player's character sex (Player::GetNativeGender), never the sex of the look it
-// shows.  getGender() follows the shown display, so an opposite sex look flipped every look picked after it (a sprite flipping back and
-// forth, a job change or a guise coming back as the other sex), and RO's Sex, job change and partner checks read the look's
+// MergedWorlds (Nathan 2026-11-22): a unit's own sex, never the sex of the look it shows.  getGender() follows the shown display, so an opposite
+// sex look flipped every look picked after it (a sprite flipping back and forth, a job change or a guise coming back as the other sex), and RO's
+// Sex, job change and partner checks read the look's.  MW-DEV chunk 18.6 (18.6-PLAN 2.3): a player's is its Midgard gender, the Ragnarok
+// character's (Player::GetIdentityGender(MW_WORLD_MIDGARD): world 1's identity row, set at creation; the native gender with no row)
 class Unit;
 unsigned char ROWOWGetOwnGender(Unit const* unit);
 // MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): a player's gender in one world (an MWWorld), for a reader that belongs to a world other than Midgard or
-// Azeroth (ROWOWGetOwnGender becomes the Midgard identity's gender in 18.6; an Azeroth reader reads Player::GetNativeGender directly).  Today the
-// native gender, for every world.  A null player gives GENDER_NONE
+// Azeroth (an Azeroth reader reads Player::GetNativeGender directly).  MW-DEV chunk 18.6: Player::GetIdentityGender(world), which never fails (a
+// world with no identity row, or world 0, gives the native gender).  A null player gives GENDER_NONE
 class Player;
 unsigned char ROWOWGetWorldGender(Player const* player, unsigned char world);
 // MW-DEV chunk FLAG: whether RO's status engine holds a unit flag now.  UNIT_FLAG_SILENCED and UNIT_FLAG_PACIFIED are set and cleared by more than
@@ -68,6 +69,7 @@ bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag);
 
 struct MWClassStage; // MWClasses.h (MW-DEV chunk R1: ROWOWMod::GetBabyLineEndStep)
 struct MWProgressionSummary; // MWProgression.h (MW-DEV chunk 35-R1b: ROWOWMod::FillROProgressionSummary)
+struct MWCreateBlock; // MWCreateBlock.h (MW-DEV chunk 18.6: the core create block, 18.4a; ROWOWMod::CheckCreateSections)
 struct SummonPropertiesEntry; // DBCStructure.h (MW-DEV4 RO-QUEUE 21a: ROWOWMod::HomunculusProperties)
 
 class Aura;
@@ -3552,6 +3554,19 @@ public:
     // MW-DEV chunk R1: isInUseRowsLoaded false from the login's repair (SelectActiveClassIdentityAtLoad), which runs before the identity in use's rows
     // are loaded: its job, levels and memo are read from its rows then
     ObjectGuid::LowType LinkClassIdentity(Player* player, ROWOWIdentity& identity, uint16 classID, char const* why, bool isInUseRowsLoaded = true);
+    // MW-DEV chunk 18.6 (18.6-PLAN 2.1, 2.2; the core's 18.4a create block, section 2 = MW_CREATE_SECTION_RAGNAROK: hair style, hair color).  The
+    // world thread, the creation's session callback; startup data only, no lock, no read (ROWOW_Identity.cpp).
+    // CheckCreateSections: the PlayerScript hook CanCreateCharacterWithSections (after the core's own checks; a not-offered world is dropped already).
+    //   False refuses the creation, reason set (logged once by the core; no errgate words).  Module off, or world 1 not set up: true, the sections
+    //   left ignored (logged)
+    // AppendCreateRows: the hook OnPlayerCreateSave (right after the creation's SaveToDB, before its commit): the character's head and start zeny
+    //   (mod_rowow_identity_character), its Ragnarok class's link to a new identity ID and that link's placement row, appended to trans, from the
+    //   block and the new GUID only.  Nothing when the module is off, world 1 is not set up, or the core holds no Midgard record for the class
+    // AppendCreationClassLink (ROWOW_ClassHandler.cpp: the placement row writer is file-local there): ++LastIdentityID, the link (source NEW) and its
+    //   placement row (outcome LINKED_BEFORE, a Novice's facts, "linked at creation") appended to trans; the new identity ID
+    bool CheckCreateSections(MWCreateBlock const& block, std::string const& name, std::string& reason) const;
+    void AppendCreateRows(Player* newChar, CharacterDatabaseTransaction trans);
+    ObjectGuid::LowType AppendCreationClassLink(ObjectGuid::LowType guid, uint16 classID, uint32 linkedAt, CharacterDatabaseTransaction trans);
     // MW-DEV chunk 10.12, re-made by R1 (research 15e 3.5's last paragraph, D536): LinkClassIdentity's choice of a waiting identity of the character (not
     // the one in use) for a class with no link: the deepest eligible one (IsIdentityEligibleForClass, Babies included), 0 for none.  R1's fix batch
     // (R1-REVIEW S2): isLoginRepair (the world thread, the caller flushed) reads the rows; else (a class taken: the player's map thread) MW-DEV chunk R2:

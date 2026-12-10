@@ -16,6 +16,7 @@
 
 #include "MWStandby.h"
 #include "MWClasses.h"
+#include "MWCreateBlock.h"
 #include "Bag.h"
 #include "Chat.h"
 #include "DBCStores.h"
@@ -3225,8 +3226,10 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
         SendRagnarokPageToClient(player);
         return false;
     }
-    // One head for every save slot (Nathan 2026-11-09): the hair is picked for the character's first identity only, and one made beside others has theirs
-    bool isHairPicked = HasOtherIdentity(player, *identity) == false;
+    // One head for every save slot (Nathan 2026-11-09): the hair is picked for the character's first identity only, and one made beside others has theirs.
+    // MW-DEV chunk 18.6 (18.6-PLAN 2.4): a stored head (mod_rowow_identity_character's, written at character creation: IsHairShared) wins too, and the
+    // arguments are ignored
+    bool isHairPicked = HasOtherIdentity(player, *identity) == false && identity->IsHairShared == false;
     if (isHairPicked == true && HeadSpellIDsByKey.find(GetHeadKey(hairStyle, hairColor, ROWOWGetOwnGender(player) == GENDER_MALE)) == HeadSpellIDsByKey.end())
         return false;
     if (player->IsInCombat() == true || player->IsAlive() == false || player->IsBeingTeleported() == true)
@@ -3243,7 +3246,7 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
     player->SaveToDB(false, false);
     UpdatePageAreaName(*identity);
     LOG_INFO("module.ROWOW", "{} made a Ragnarok Online character on the Ragnarok page (hair {} {}, {})", player->GetName(), identity->HairStyle, identity->HairColor,
-        isHairPicked == true ? "picked" : "its other identities'");
+        isHairPicked == true ? "picked" : "the character's stored head");
     SendSpriteJobsToClient(player);
     SendRagnarokPageToClient(player);
     SendEquipmentToClient(player, *identity, true);
@@ -3251,6 +3254,123 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
     SendHairToClient(player);
     SendROStatusToClient(player); // MW-DEV chunk R7a (the R7a-PLAN 2.3 writer list): made out of the form (the Ragnarok page), its first status with its start gear
     return true;
+}
+
+bool ROWOWMod::CheckCreateSections(MWCreateBlock const& block, std::string const& name, std::string& reason) const
+{
+    // MW-DEV chunk 18.6 (18.6-PLAN 2.1, V0-V8): character creation with a Ragnarok class (the core's 18.4a create block; research 18 screen 4: the
+    // Midgard gender, the head, one job line).  The core checked sections 1, 4 and 5 first and dropped a not-offered world's class and section 4 entry
+    // (section 2's raw bytes stay); it refuses section 2 without world 1 set up, a set-up world without its class, a section 2 under 2 bytes, a gender
+    // past female and a Midgard class in a slot other than 3, so V2, V4, V5 and V8 are guards.  The reasons are a player's creation's log line (the
+    // core's INFO "Character creation stopped by a module"): no errgate words.  The world thread; startup data only (the head table, the registry)
+    MWCreateClass const* cls = block.GetClass(MW_WORLD_MIDGARD);
+    MWCreateIdentity const* midgard = block.GetIdentity(MW_WORLD_MIDGARD);
+    std::vector<uint8> const* head = block.GetSection(MW_CREATE_SECTION_RAGNAROK);
+    // V0: the module is off.  The core ignored world 1 already (not offered: no record, no identity row)
+    if (IsEnabled == false)
+    {
+        if (cls != nullptr || midgard != nullptr || head != nullptr)
+            LOG_INFO("module.ROWOW", "creation of {}: the Ragnarok sections are ignored (mod-rowow is off)", name);
+        return true;
+    }
+    // V1: world 1 is not set up.  With section 2 still there, the core dropped the class as not offered (with section 2 and no world 1 sent, its shape
+    // check would have stopped the creation): the head is ignored and nothing is written (AppendCreateRows keys on the same entry)
+    if (cls == nullptr)
+    {
+        if (head != nullptr)
+            LOG_INFO("module.ROWOW", "creation of {}: the Ragnarok sections are ignored (Midgard is not set up: its class is not offered)", name);
+        return true;
+    }
+    // V2 (a guard: the core drops a class that is not offered before this hook)
+    MWClassId const midgardClass(MW_WORLD_MIDGARD, cls->classId);
+    if (sMWClassMgr->IsClassOffered(midgardClass) == false)
+    {
+        LOG_INFO("module.ROWOW", "creation of {}: the Ragnarok sections are ignored (Ragnarok class {} is not offered: {})", name, cls->classId,
+            sMWClassMgr->GetClassNotOfferedReason(midgardClass));
+        return true;
+    }
+    // V3: world 1 set up with its class needs the head (the core does not check this direction)
+    if (head == nullptr)
+    {
+        reason = Acore::StringFormat("Midgard is set up with class {} but no Ragnarok head (section 2)", cls->classId);
+        return false;
+    }
+    // V4 (a guard: the core's reader stops a section 2 under 2 bytes).  A longer one is fine: its tail is a later version's (the append rule)
+    if (head->size() < 2)
+    {
+        reason = Acore::StringFormat("the Ragnarok head section has {} bytes, 2 needed", head->size());
+        return false;
+    }
+    // V5 (a guard: the core's shape check stops a gender past female, and a class of a world it does not set up)
+    if (midgard == nullptr || (midgard->gender != GENDER_MALE && midgard->gender != GENDER_FEMALE))
+    {
+        reason = Acore::StringFormat("Midgard gender {} is not male or female", midgard != nullptr ? std::to_string(midgard->gender) : std::string("none"));
+        return false;
+    }
+    // V6: the head, in the Midgard gender (mod_rowow_head: styles 1-42, colors 0-8; style 0 is "no head" to LoadIdentityCharacter, never in the table)
+    uint32 const hairStyle = (*head)[0];
+    uint32 const hairColor = (*head)[1];
+    bool const isMale = midgard->gender == GENDER_MALE;
+    if (HeadSpellIDsByKey.find(GetHeadKey(hairStyle, hairColor, isMale)) == HeadSpellIDsByKey.end())
+    {
+        reason = Acore::StringFormat("no Ragnarok head {}/{} for a {} Midgard character", hairStyle, hairColor, isMale == true ? "male" : "female");
+        return false;
+    }
+    // V7: the class has a line (LinkClassIdentity's own guard)
+    if (sMWClassMgr->GetClassInfo(midgardClass) == nullptr || sMWClassMgr->GetClassStages(midgardClass).empty() == true)
+    {
+        reason = Acore::StringFormat("Ragnarok class {} has no line", cls->classId);
+        return false;
+    }
+    // V8 (a guard: the core's shape check allows only slot 3, the world's held Primary, for world 1)
+    if (cls->slot != MW_CREATE_SLOT_HELD)
+    {
+        reason = Acore::StringFormat("Ragnarok class {} is in slot {}; Midgard takes only slot 3", cls->classId, uint32(cls->slot));
+        return false;
+    }
+    return true;
+}
+
+void ROWOWMod::AppendCreateRows(Player* newChar, CharacterDatabaseTransaction trans)
+{
+    // MW-DEV chunk 18.6 (18.6-PLAN 2.2): a creation that passed CheckCreateSections with world 1 set up, right after the new character's SaveToDB and
+    // before the creation's commit (the world thread).  Three rows, appended to the creation's transaction, from the block (Player::Create's copy,
+    // after the core's drop of a not-offered class) and the new GUID only: the head and the start zeny (mod_rowow_identity_character: the row makes the
+    // zeny shared, so InitNewIdentity skips StartZeny and the column's default is 0), the class's link to a new identity ID and its placement row
+    // (AppendCreationClassLink).  The held class record and the identity rows (flags 5) are the core's (InitClassSetAtCreate, _SaveClassSet,
+    // _SaveIdentities); no mw_* row here.  No identity row, job history, item or memory state: the Novice is made at its first arrival in Midgard
+    // (EnterROForm -> MakeNewIdentity), wearing this head in the Midgard gender.  The same keys as CheckCreateSections: nothing when the module is off,
+    // or world 1 is not set up (its class dropped: section 2's raw bytes left alone)
+    if (IsEnabled == false || newChar == nullptr)
+        return;
+    MWCreateBlock const& block = newChar->GetMWCreateBlock();
+    MWCreateClass const* cls = block.GetClass(MW_WORLD_MIDGARD);
+    MWCreateIdentity const* midgard = block.GetIdentity(MW_WORLD_MIDGARD);
+    std::vector<uint8> const* head = block.GetSection(MW_CREATE_SECTION_RAGNAROK);
+    if (cls == nullptr || midgard == nullptr || head == nullptr || head->size() < 2 || cls->slot != MW_CREATE_SLOT_HELD ||
+        sMWClassMgr->IsClassOffered(MWClassId(MW_WORLD_MIDGARD, cls->classId)) == false)
+        return;
+    ObjectGuid::LowType const guid = newChar->GetGUID().GetCounter();
+    // The core's held record (InitClassSetAtCreate: level 1, progressMarked, so the save above wrote it).  This catches a MISSING record only: after the
+    // save the mark is cleared either way, so an unwritten one is the proof's to catch (18.6-CASES C1's hard gate).  A link with no record is the one
+    // path to a doubled class (184-A5-CHECK N2): nothing is written, and the class stays the core's alone (a record with no link is safe)
+    if (newChar->GetClassRecord(MW_WORLD_MIDGARD, cls->classId) == nullptr)
+    {
+        LOG_ERROR("module.ROWOW", "{} ({}): no held Midgard record for class {} at creation: no Ragnarok rows written; the first arrival seats the first usable "
+            "Midgard class by list order, which may be another class", newChar->GetName(), guid, cls->classId);
+        return;
+    }
+    uint32 const hairStyle = (*head)[0];
+    uint32 const hairColor = (*head)[1];
+    // A plain INSERT: a row left by an earlier character on this GUID stops the creation (CHAR_CREATE_ERROR), never hidden
+    trans->Append("INSERT INTO `mod_rowow_identity_character` (`guid`, `zeny`, `hair_style`, `hair_color`) VALUES ({}, {}, {}, {})", guid, StartZeny, hairStyle,
+        hairColor);
+    uint32 const linkedAt = uint32(GameTime::GetGameTime().count());
+    ObjectGuid::LowType const identityID = AppendCreationClassLink(guid, cls->classId, linkedAt, trans);
+    // Logged before the commit: "written with" the creation, which may still not commit (then nothing exists)
+    LOG_INFO("module.ROWOW", "{} ({}): Ragnarok rows written with the creation: class {} {}, identity {} (head {}/{}, Midgard {}, zeny {}); made at its first arrival",
+        newChar->GetName(), guid, cls->classId, sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, cls->classId)), identityID, hairStyle, hairColor,
+        midgard->gender == GENDER_MALE ? "male" : "female", StartZeny);
 }
 
 char const* ROWOWMod::GetIdentityChangeBlockedText(Player* player, ROWOWIdentity const& identity) const
@@ -4365,26 +4485,24 @@ Item* ROWOWMod::GetIdentityEquippedItem(Player* player, uint32 equipPosition) co
     return nullptr;
 }
 
-// MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): this is the Midgard gender, the Ragnarok character's.  Today a player's native gender; 18.6 makes it the
-// Midgard identity's (18.3's Player::GetIdentityGender(MW_WORLD_MIDGARD)).  A reader that belongs to another world must not use it: it reads
-// ROWOWGetWorldGender for that world, or the native gender for Azeroth (world 0)
+// MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): this is the Midgard gender, the Ragnarok character's.  MW-DEV chunk 18.6: a player's is the Midgard
+// identity's (18.3's Player::GetIdentityGender(MW_WORLD_MIDGARD): set at character creation; with no world 1 row, the native gender), with no fallback
+// of its own.  A reader that belongs to another world must not use it: it reads ROWOWGetWorldGender for that world, or the native gender for Azeroth
+// (world 0).  Memory only; read on the thread that owns the player, which includes another player on the same map (partner skills, viewers)
 unsigned char ROWOWGetOwnGender(Unit const* unit)
 {
     if (unit == nullptr)
         return GENDER_NONE;
     if (Player const* player = unit->ToPlayer())
-        return player->GetNativeGender();
+        return player->GetIdentityGender(MW_WORLD_MIDGARD);
     return unit->getGender(); // a creature: its display's
 }
 
 unsigned char ROWOWGetWorldGender(Player const* player, unsigned char world)
 {
-    // MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): a player's gender in one world.  Today the native gender, for every world (behavior-neutral: the same
-    // answer ROWOWGetOwnGender gives a player).  Once 18.3 lands, the native gender line becomes player->GetIdentityGender(world), with no fallback
-    // of its own; the null check stays.  18.3's reader never fails (a world with no identity row gives the native gender; read from memory, no query;
-    // callable wherever the player can be read)
-    (void)world;
+    // MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): a player's gender in one world.  MW-DEV chunk 18.6: 18.3's reader, with no fallback of its own; it never
+    // fails (world 0, a world with no identity row, or one out of range gives the native gender; memory, no query).  The null check stays
     if (player == nullptr)
         return GENDER_NONE;
-    return player->GetNativeGender();
+    return player->GetIdentityGender(world);
 }

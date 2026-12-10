@@ -904,6 +904,39 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     return identityID;
 }
 
+ObjectGuid::LowType ROWOWMod::AppendCreationClassLink(ObjectGuid::LowType guid, uint16 classID, uint32 linkedAt, CharacterDatabaseTransaction trans)
+{
+    // MW-DEV chunk 18.6 (18.6-PLAN 2.2, B3): a character created with a Ragnarok class: the class's link to a new identity ID (source NEW, as a class
+    // taken new) and that link's placement row (outcome LINKED_BEFORE, the facts of an identity not made yet: a Novice at step 0 of its line, levels 0,
+    // as LinkClassIdentity writes them for a new identity), appended to the creation's transaction (AppendCreateRows, the world thread).  No record:
+    // the core wrote the held one (InitClassSetAtCreate, _SaveClassSet).  No memory state: the first login loads the rows.  A plain INSERT for the
+    // link: a collision stops the creation (CHAR_CREATE_ERROR), never hidden.  LastIdentityID is atomic; a value burnt by a creation that did not
+    // commit is harmless (LoadLastIdentityID takes the MAX at the next start)
+    ObjectGuid::LowType const identityID = ++LastIdentityID;
+    trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})",
+        guid, classID, identityID, linkedAt, uint32(ROWOW_CLASS_LINK_SOURCE_NEW));
+    ROWOWIdentityFacts facts;
+    facts.JobID = ROWOW_JOB_NOVICE;
+    int32 step = -1;
+    uint16 memoClassID = 0;
+    bool isMemoContradicted = false;
+    GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
+    ROWOWPlacementRow row;
+    row.IdentityID = identityID;
+    row.Outcome = ROWOW_PLACEMENT_OUTCOME_LINKED_BEFORE;
+    row.ClassID = classID;
+    row.JobID = ROWOW_JOB_NOVICE;
+    row.BaseLevel = 0;
+    row.JobLevel = 0;
+    row.Step = step;
+    row.AdvJobID = 0;
+    row.Reason = "linked at creation";
+    row.UpdatedAt = linkedAt;
+    row.ChangedBy = 0;
+    AppendPlacementRow(trans, guid, row);
+    return identityID;
+}
+
 ObjectGuid::LowType ROWOWMod::PickAdoptedClassIdentity(Player* player, ROWOWIdentity const& identity, ROWOWClassLinks& links, uint16 classID,
     ROWOWIdentityFacts& adoptedFacts, bool isLoginRepair)
 {
