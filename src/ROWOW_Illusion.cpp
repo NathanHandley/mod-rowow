@@ -367,7 +367,7 @@ void ROWOWMod::UpdateDruidForm(Player* player, uint32 diff)
     identity->DruidFormPowerTimer = 0;
     if (power == POWER_ENERGY)
         player->ModifyPower(POWER_ENERGY, 10);
-    else if (player->IsInCombat() == false && player->GetVictim() == nullptr) // An RO fight doesn't put the character in Warcraft's combat
+    else if (player->IsInCombat() == false && player->GetVictim() == nullptr) // Warcraft's combat (an RO melee by the character puts it there, 21AC-PROOF), or an RO victim
         player->ModifyPower(POWER_RAGE, -20); // Rage is kept tenfold
 }
 

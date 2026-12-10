@@ -18,14 +18,17 @@
 //  Copyright (c) rAthena Dev Teams - Licensed under GNU GPL
 //  For more information, see LICENCE in the main folder
 
+#include "CharmInfo.h"
 #include "Chat.h"
 #include "Creature.h"
 #include "CreatureAI.h"
 #include "DatabaseEnv.h"
+#include "DBCStores.h"
 #include "GameTime.h"
 #include "Item.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
+#include "MWModuleGuardians.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -59,6 +62,7 @@ namespace
     constexpr uint64 FOLLOWER_SEARCH_INTERVAL_IN_MS = 200; // How often it looks around.  (GetActors runs for each of the client's AI calls)
     constexpr uint64 FOLLOWER_TELEPORT_DELAY_IN_MS = 3000; // unit_check_start_teleport_timer: too far from the master this long, it's put beside it
     constexpr uint64 FOLLOWER_INFO_INTERVAL_IN_MS = 1000; // At most this often its window hears of its HP and SP
+    constexpr uint64 HOMUNCULUS_BAR_CHECK_INTERVAL_IN_MS = 1000; // MW-DEV4 RO-QUEUE 21a: the pet bar poll (HomUpdatePetBar)
     constexpr int32 FOLLOWER_SIGHT_RANGE = 20; // IsOutOfSight
     constexpr int32 FOLLOWER_OWNER_RANGE = 3; // ai.lua's distance from the owner it's content with
     constexpr int32 FOLLOWER_MOVE_SPLIT_RANGE = 15; // OnMOVE_CMD: a further walk is cut in two
@@ -104,6 +108,8 @@ void ROWOWMod::LoadFollowerData()
     MercenariesByClass.clear();
     FollowerEntriesByClassID.clear();
     FollowerTypesByEntry.clear();
+    HomunculusSkillsBySpellID.clear();
+    HomunculusProperties = nullptr;
     if (IsEnabled == false)
         return;
     auto getItemID = [this](std::string name)
@@ -290,6 +296,32 @@ void ROWOWMod::LoadFollowerData()
         LOG_ERROR("module.ROWOW", "ROWOWMod::LoadFollowerData found no mod_rowow_follower_look table, so homunculi and mercenaries have no creature (run the converter)");
     LOG_INFO("module.ROWOW", "ROWOWMod::LoadFollowerData loaded {} homunculus classes, {} exp levels, {} mercenaries, {} creatures", HomunculiByClass.size(), HomunculusExpByLevel.size(),
         MercenariesByClass.size(), FollowerEntriesByClassID.size());
+
+    // MW-DEV4 RO-QUEUE 21a: a pet bar button names a skill's shell (each homunculus skill has one spell, the converter's RoSkill.IsFollowerSkill)
+    for (auto const& dbByClass : HomunculiByClass)
+        for (ROWOWHomSkillTreeEntry const& entry : dbByClass.second.SkillTree)
+            if (uint32 spellID = GetSkillSpellID(entry.SkillID, 1); spellID != 0)
+                HomunculusSkillsBySpellID[spellID] = entry.SkillID;
+    HomCheckGuardianRow();
+}
+
+void ROWOWMod::RegisterHomunculusGuardian()
+{
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 2.2): before MWModuleGuardians::Freeze, which checks the row against the store and drops it with an ERROR when the
+    // converted SummonProperties.dbc is missing (it ships with or before this module).  Not KEEP_THROUGH_SWITCH (the Integrator's rule, 21a-PLAN 9)
+    MWModuleGuardians::Register(ROWOW_SUMMONPROPERTIES_HOMUNCULUS, MW_WORLD_MIDGARD, MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH | MW_MODULE_GUARDIAN_NO_OWNER_COMBAT); // RO has no combat state: the homunculus never puts its master in WoW combat (21A-PROOF H16, core 8k C1c)
+}
+
+void ROWOWMod::HomCheckGuardianRow()
+{
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 2.2): the module guardian's shape test again (Freeze already logged a missing or bad row).  Without a usable row the
+    // homunculus summons as before, a bare TempSummon with no pet frame, and its RO window still commands it
+    SummonPropertiesEntry const* row = sSummonPropertiesStore.LookupEntry(ROWOW_SUMMONPROPERTIES_HOMUNCULUS);
+    bool isUsable = row != nullptr && (row->Category == SUMMON_CATEGORY_ALLY || row->Category == SUMMON_CATEGORY_WILD) && row->Type == SUMMON_TYPE_PET && row->Slot == 0 &&
+        (row->Flags & 512) != 0;
+    HomunculusProperties = isUsable == true ? row : nullptr;
+    if (isUsable == false)
+        LOG_INFO("module.ROWOW", "ROWOWMod::LoadFollowerData: the homunculus summons as before (no usable row {}: run the converter)", ROWOW_SUMMONPROPERTIES_HOMUNCULUS);
 }
 
 bool ROWOWMod::IsROFollower(Unit const* unit) const
@@ -429,7 +461,11 @@ void ROWOWMod::SaveIdentityFollowers(Player* /*player*/, ROWOWIdentity& identity
     // The vitals are the master's update's copy: a save can come with the master out of the world
     ObjectGuid::LowType charGUID = identity.IdentityID;
     if (identity.Homunculus != nullptr)
+    {
+        // 21a fix batch (Lane Core's C-1 race rule): a core removal's HP and SP not yet taken back are the newest
+        HomTakeCoreDespawnVitals(*identity.Homunculus, charGUID);
         HomSave(*identity.Homunculus, charGUID, trans);
+    }
     if (identity.Mercenary != nullptr)
         MercSave(*identity.Mercenary, charGUID, trans);
     ROWOWMercenaryOwner const& owner = identity.MercenaryOwner;
@@ -483,9 +519,31 @@ void ROWOWMod::FollowerSpawn(Player* sd, ROWOWFollower& fd)
     }
     float worldX = 0, worldY = 0, worldZ = 0;
     GetCellPositionBesideMaster(sd, worldX, worldY, worldZ);
-    TempSummon* md = sd->SummonCreature(entryIter->second, worldX, worldY, worldZ, sd->GetOrientation(), TEMPSUMMON_MANUAL_DESPAWN);
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 2.3): a homunculus is a module guardian of row 6991 when the row is usable: owned and controllable, so the stock pet
+    // frame and bar show it (Map::SummonCreature makes a Guardian; Minion::InitStats sets its owner).  A mercenary is never one (O-235)
+    SummonPropertiesEntry const* properties = fd.FollowerType == ROWOW_BL_HOM ? HomunculusProperties.load() : nullptr;
+    TempSummon* md = sd->SummonCreature(entryIter->second, worldX, worldY, worldZ, sd->GetOrientation(), TEMPSUMMON_MANUAL_DESPAWN, 0, properties);
+    if (md != nullptr && properties != nullptr && MWModuleGuardians::IsModuleGuardian(md) == false)
+    {
+        // The row passed the shape test, but the core does not take it as this module's (another registrant had 6991 first).  A controllable guardian no
+        // module answers for would take the stock pet commands (stock Dismiss unsummons it), so it goes at once, before its tag, and the bare summon is
+        // used from here on.  One ERROR, from the thread that clears the row
+        SummonPropertiesEntry const* expected = properties;
+        if (HomunculusProperties.compare_exchange_strong(expected, nullptr) == true)
+            LOG_ERROR("module.ROWOW", "ROWOWMod::FollowerSpawn: summon properties {} is not a module guardian row of world {}: the homunculus summons as before (no pet frame)",
+                ROWOW_SUMMONPROPERTIES_HOMUNCULUS, uint32(MW_WORLD_MIDGARD));
+        md->DespawnOrUnsummon();
+        properties = nullptr;
+        md = sd->SummonCreature(entryIter->second, worldX, worldY, worldZ, sd->GetOrientation(), TEMPSUMMON_MANUAL_DESPAWN);
+    }
     if (md == nullptr)
         return;
+    bool isGuardian = properties != nullptr;
+    // The stat guard (21a-PLAN 2.3, H3): Guardian::InitStats ran InitStatsForLevel before this, and a Guardian's UpdateMaxHealth and UpdateMaxPower add
+    // its stamina and intellect over the create stats.  No WoW stat recalc runs on it from here (nothing sets it back: only InitStatsForLevel and
+    // UpdateEntry do), and RO writes its maxima directly (SetMaxHealth, StatusCalcBLFollower's SetMaxPower)
+    if (isGuardian == true)
+        md->SetCanModifyStats(false);
     md->SetCreatorGUID(sd->GetGUID());
     md->SetReactState(REACT_PASSIVE);
     md->SetFaction(sd->GetFaction()); // Its master's friends and enemies, as a pet has
@@ -497,6 +555,7 @@ void ROWOWMod::FollowerSpawn(Player* sd, ROWOWFollower& fd)
     ROWOWFollowerOwner* owner = md->CustomData.GetDefault<ROWOWFollowerOwner>("ROWOWFollowerOwner");
     owner->OwnerGUID = sd->GetGUID();
     owner->FollowerType = fd.FollowerType;
+    owner->IdentityID = GetIdentity(sd)->IdentityID;
     md->CustomData.GetDefault<ROWOWMobBaseStatus>("ROWOWMobBaseStatus")->Status = fd.BaseStatus;
     fd.CreatureGUID = md->GetGUID();
     fd.TeleportTime = 0;
@@ -509,6 +568,9 @@ void ROWOWMod::FollowerSpawn(Player* sd, ROWOWFollower& fd)
     fd.RegenSPTime = tick;
     fd.NextThinkTime = tick;
     fd.NextSearchTime = tick;
+    // MW-DEV4 21a fix batch (Lane Core's C-1 race rule): a homunculus the core removed comes back with its HP and SP at the removal, over its row's
+    if (fd.FollowerType == ROWOW_BL_HOM)
+        HomTakeCoreDespawnVitals(static_cast<ROWOWHomunData&>(fd), owner->IdentityID);
     uint32 hp = fd.HP;
     uint32 sp = fd.SP;
     md->SetMaxHealth(fd.BaseStatus.MaxHP);
@@ -524,6 +586,28 @@ void ROWOWMod::FollowerSpawn(Player* sd, ROWOWFollower& fd)
             md->SetName(hd.Name);
             md->SetUInt32Value(UNIT_FIELD_PETNUMBER, 0x80000000 | (md->GetGUID().GetCounter() & 0x7FFFFFFF));
             md->SetUInt32Value(UNIT_FIELD_PET_NAME_TIMESTAMP, uint32(GameTime::GetGameTime().count()));
+        }
+        // MW-DEV4 RO-QUEUE 21a (21a-PLAN 2.3, 3.3): every spawn ends with its bar and the frame: a Resurrect while the old corpse holds the frame, an
+        // evolution (unspawn and spawn in one tick) and the auto-respawn too.  TakeFrame takes it from a same-world holder, dead or despawning
+        if (isGuardian == true)
+        {
+            // 21a fix batch (review N-2): one tagged homunculus at most.  Any other world 1 guardian of this master still tagged as a homunculus (an orphan a
+            // future in-form identity swap could leave) loses its tag before it goes, so its OnDespawn never writes over this one's row.  The untagged ones
+            // (a corpse, an evolution's old body) are left to their own despawn
+            Guardian* newGuardian = static_cast<Guardian*>(static_cast<Creature*>(md));
+            MWModuleGuardians::ForEachOwned(sd, MW_WORLD_MIDGARD, [newGuardian](Guardian* guardian)
+            {
+                ROWOWFollowerOwner const* otherOwner = guardian->CustomData.Get<ROWOWFollowerOwner>("ROWOWFollowerOwner");
+                if (guardian == newGuardian || otherOwner == nullptr || otherOwner->FollowerType != ROWOW_BL_HOM)
+                    return;
+                LOG_ERROR("module.ROWOW", "ROWOWMod::FollowerSpawn: homunculus {} was still out beside the new one: it goes", guardian->GetGUID().GetCounter());
+                guardian->CustomData.Erase("ROWOWFollowerOwner");
+                guardian->UnSummon();
+            });
+            ROWOWHomunData& homunculus = static_cast<ROWOWHomunData&>(fd);
+            homunculus.IsBarDirty = false;
+            homunculus.NextBarCheckTime = GetTick() + HOMUNCULUS_BAR_CHECK_INTERVAL_IN_MS;
+            HomBuildPetBar(sd, homunculus, md);
         }
     }
 }
@@ -674,8 +758,25 @@ void ROWOWMod::UpdateFollowers(Player* sd, uint32 diff)
         Creature* md = GetFollowerCreature(sd, fd);
         if (md == nullptr)
         {
-            if (isOut == true)
-                FollowerSpawn(sd, fd); // Its creature went (a grid that unloaded takes it)
+            // MW-DEV4 21a fix batch (Lane Core's rule a): the master's state never keeps a GUID that no longer resolves.  Cleared here, on the master's thread,
+            // with the homunculus's bar marks; a homunculus the core removed brings its HP and SP at the removal (HomTakeCoreDespawnVitals).  Its "out" record
+            // (Vaporize ACTIVE with HP above 0, saved in its row) stays: it is what the re-summon below reads (Q21-10)
+            if (fd.CreatureGUID.IsEmpty() == false && sd->IsInWorld() == true)
+            {
+                fd.CreatureGUID.Clear();
+                if (fd.FollowerType == ROWOW_BL_HOM)
+                {
+                    ROWOWHomunData& homunculus = static_cast<ROWOWHomunData&>(fd);
+                    homunculus.LastSeenHolderGUID.Clear();
+                    homunculus.LastSeenCharmGUID.Clear();
+                    homunculus.IsBarDirty = false;
+                    HomTakeCoreDespawnVitals(homunculus, identity->IdentityID);
+                }
+            }
+            // Its creature went (a grid that unloaded takes it).  MW-DEV4 RO-QUEUE 21a (21a-PLAN 9): a homunculus the core removed for a class switch waits
+            // for the identity re-select, which may bring another identity's
+            if (isOut == true && (fd.FollowerType != ROWOW_BL_HOM || IsHomunculusRespawnHeld(sd) == false))
+                FollowerSpawn(sd, fd);
             return;
         }
         if (md->IsAlive() == false)
@@ -712,6 +813,11 @@ void ROWOWMod::UpdateFollowers(Player* sd, uint32 diff)
         // The hunger may have cost it its life
         if (identity->Homunculus != nullptr)
             update(*identity->Homunculus, HomIsActive(identity->Homunculus.get()));
+        // MW-DEV4 RO-QUEUE 21a (21a-PLAN 3.3): its pet bar, for a module guardian alive
+        if (ROWOWHomunData* homunculus = identity->Homunculus.get())
+            if (Creature* homunculusCreature = GetFollowerCreature(sd, *homunculus); homunculusCreature != nullptr && homunculusCreature->IsAlive() == true &&
+                MWModuleGuardians::IsModuleGuardian(homunculusCreature) == true)
+                HomUpdatePetBar(sd, *homunculus, homunculusCreature, tick);
         FollowerDeletePending(sd, *identity);
     }
     if (ROWOWMercData* md = identity->Mercenary.get())
@@ -805,8 +911,8 @@ Unit* ROWOWMod::FollowerGetMyEnemy(ROWOWFollower const& fd, Creature* md) const
 {
     // GetMyEnemy: the two temperaments.  GetMyEnemyA, what Lif and Amistr (and a mercenary) do: only what targets it.  GetMyEnemyB, Filir's and Vanilmirth's: the closest monster at all.
     // AI_M.lua isn't in this client, so a mercenary's temperament is the passive one
-    uint32 homunculusType = (fd.ClassID - ROWOW_HM_CLASS_BASE) % 4;
-    bool isAggressive = fd.FollowerType == ROWOW_BL_HOM && homunculusType >= 2;
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 3.2): a homunculus's by its pet bar stance, Defensive A and Aggressive B; the class's own until one is picked
+    bool isAggressive = fd.FollowerType == ROWOW_BL_HOM && HomGetStance(static_cast<ROWOWHomunData const&>(fd)) == REACT_AGGRESSIVE;
     Unit* result = nullptr;
     int32 minDistance = 100;
     int32 x0 = 0, y0 = 0;
@@ -858,6 +964,8 @@ void ROWOWMod::FollowerAI(Player* sd, ROWOWFollower& fd, Creature* md, uint64 ti
     int32 ownerDistance = GetAIDistance(x, y, ownerX, ownerY);
     Unit* enemy = fd.Enemy.IsEmpty() == false ? ObjectAccessor::GetUnit(*md, fd.Enemy) : nullptr;
     bool isEnemyGone = enemy == nullptr || enemy->IsInWorld() == false || enemy->GetMap() != md->GetMap();
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 3.2): a homunculus on the pet bar's Passive looks for nothing (it acts on orders only)
+    bool isSearching = fd.FollowerType != ROWOW_BL_HOM || HomGetStance(static_cast<ROWOWHomunData const&>(fd)) != REACT_PASSIVE;
     auto doMove = [&](int32 toX, int32 toY)
     {
         // OnMOVE_CMD: a walk past 15 cells is cut in two, the rest reserved
@@ -886,7 +994,7 @@ void ROWOWMod::FollowerAI(Player* sd, ROWOWFollower& fd, Creature* md, uint64 ti
                 doMove(move.first, move.second);
                 return;
             }
-            if (tick >= fd.NextSearchTime)
+            if (isSearching == true && tick >= fd.NextSearchTime)
             {
                 fd.NextSearchTime = tick + FOLLOWER_SEARCH_INTERVAL_IN_MS;
                 Unit* object = FollowerGetOwnerEnemy(sd, md); // MYOWNER_ATTACKED_IN
@@ -1010,7 +1118,7 @@ void ROWOWMod::FollowerAI(Player* sd, ROWOWFollower& fd, Creature* md, uint64 ti
                 return;
             }
             fd.Enemy.Clear();
-            if (tick >= fd.NextSearchTime)
+            if (isSearching == true && tick >= fd.NextSearchTime)
             {
                 fd.NextSearchTime = tick + FOLLOWER_SEARCH_INTERVAL_IN_MS;
                 Unit* object = FollowerGetOwnerEnemy(sd, md);
@@ -1368,13 +1476,14 @@ void ROWOWMod::FollowerOrderFollow(Player* sd, int32 followerType)
     fd->Enemy.Clear();
     fd->Skill = 0;
     if (fd->State == ROWOW_AI_FOLLOW_CMD_ST)
-    {
         fd->State = ROWOW_AI_IDLE_ST;
-        return;
+    else
+    {
+        FollowerMoveToOwner(sd, *fd, md);
+        fd->State = ROWOW_AI_FOLLOW_CMD_ST;
+        GetUnitCell(sd, fd->DestX, fd->DestY);
     }
-    FollowerMoveToOwner(sd, *fd, md);
-    fd->State = ROWOW_AI_FOLLOW_CMD_ST;
-    GetUnitCell(sd, fd->DestX, fd->DestY);
+    HomSyncCommandState(sd, *fd, md, true); // MW-DEV4 RO-QUEUE 21a: the pet bar's Follow highlight
 }
 
 void ROWOWMod::FollowerOrderHold(Player* sd, int32 followerType)
@@ -1393,6 +1502,47 @@ void ROWOWMod::FollowerOrderHold(Player* sd, int32 followerType)
     fd->Enemy.Clear();
     fd->Skill = 0;
     fd->State = ROWOW_AI_HOLD_CMD_ST;
+    HomSyncCommandState(sd, *fd, md, true); // MW-DEV4 RO-QUEUE 21a: the pet bar's Stay highlight
+}
+
+void ROWOWMod::FollowerOrderReturn(Player* sd, int32 followerType)
+{
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 4, I-4): the pet bar's Follow.  Back to its master (ai.lua's FOLLOW_ST, which is IDLE on arrival), then it fights by
+    // its stance.  Not FOLLOW_CMD, RO's standby toggle, which stays the window's Stand By
+    ROWOWFollower* fd = GetFollower(sd, followerType);
+    Creature* md = fd != nullptr ? GetFollowerCreature(sd, *fd) : nullptr;
+    if (md == nullptr)
+        return;
+    fd->ReservedMoves.clear();
+    GetMobData(md)->AttackTargetID.Clear();
+    md->AttackStop();
+    fd->Enemy.Clear();
+    fd->Skill = 0;
+    fd->DestX = 0;
+    fd->DestY = 0;
+    FollowerMoveToOwner(sd, *fd, md);
+    fd->State = ROWOW_AI_FOLLOW_ST;
+    HomSyncCommandState(sd, *fd, md, true);
+}
+
+void ROWOWMod::FollowerOrderStop(Player* sd, int32 followerType)
+{
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 4, I-9): the pet bar's Stop Attack.  Its target and the skill it was told to use are dropped; from a chase or an
+    // attack it goes back to its own mind (IDLE), where its stance decides whether it engages again.  A hold stays a hold
+    ROWOWFollower* fd = GetFollower(sd, followerType);
+    Creature* md = fd != nullptr ? GetFollowerCreature(sd, *fd) : nullptr;
+    if (md == nullptr)
+        return;
+    GetMobData(md)->AttackTargetID.Clear();
+    md->AttackStop();
+    fd->Enemy.Clear();
+    fd->Skill = 0;
+    if (fd->State == ROWOW_AI_CHASE_ST || fd->State == ROWOW_AI_ATTACK_ST || fd->State == ROWOW_AI_SKILL_AREA_CMD_ST)
+    {
+        fd->State = ROWOW_AI_IDLE_ST;
+        fd->DestX = 0;
+        fd->DestY = 0;
+    }
 }
 
 void ROWOWMod::FollowerOrderAttack(Player* sd, int32 followerType, Unit* target)
@@ -1507,6 +1657,305 @@ std::string ROWOWMod::GetFollowerStatusDump(Player* sd, int32 followerType)
         s->Stats[ROWOW_STAT_VIT], s->Stats[ROWOW_STAT_INT], s->Stats[ROWOW_STAT_DEX], s->Stats[ROWOW_STAT_LUK], s->MaxHP, s->MaxSP, md->GetHealth(), md->GetPower(POWER_MANA), s->BaseAttack, s->WeaponAttack,
         s->WeaponRefineAttack, s->MagicAttackMin, s->MagicAttackMax, s->Range, s->Def, s->Def2, s->MDef, s->MDef2, s->Hit, s->Flee, s->Flee2, s->Critical, uint32(s->DefElement), uint32(s->ElementLevel),
         uint32(s->Race), uint32(s->Size), uint32(s->Class), s->AttackMotion, s->AttackDelay, s->DamageMotion, s->AspdRate, s->Speed, s->Mode, s->Level, s->RegenHP, s->RegenSP);
+}
+
+uint8 ROWOWMod::HomGetStance(ROWOWHomunData const& hd) const
+{
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 3.2, I-3): until a stance is picked on the bar, the class's own temperament (ai.lua: Lif and Amistr fight what
+    // targets them, Filir and Vanilmirth the closest monster), so an untouched homunculus acts as before
+    if (hd.Stance >= 0)
+        return uint8(hd.Stance);
+    return (hd.ClassID - ROWOW_HM_CLASS_BASE) % 4 >= 2 ? uint8(REACT_AGGRESSIVE) : uint8(REACT_DEFENSIVE);
+}
+
+void ROWOWMod::HomSyncCommandState(Player* sd, ROWOWFollower& fd, Creature* md, bool isSend)
+{
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 3.3 step 3, 4): the bar's Follow/Stay highlight is CharmInfo's command state, which SMSG_PET_SPELLS carries, so it
+    // survives a re-send and the window's orders set it too.  The other states (a chase, an attack, a move) leave it
+    if (fd.FollowerType != ROWOW_BL_HOM || md == nullptr || MWModuleGuardians::IsModuleGuardian(md) == false)
+        return;
+    CharmInfo* charmInfo = md->GetCharmInfo();
+    if (charmInfo == nullptr)
+        return;
+    CommandStates state = COMMAND_FOLLOW;
+    switch (fd.State)
+    {
+        case ROWOW_AI_HOLD_CMD_ST:
+            state = COMMAND_STAY;
+            break;
+        case ROWOW_AI_IDLE_ST:
+        case ROWOW_AI_FOLLOW_ST:
+        case ROWOW_AI_FOLLOW_CMD_ST:
+            state = COMMAND_FOLLOW;
+            break;
+        default:
+            return;
+    }
+    bool isChanged = charmInfo->GetCommandState() != state;
+    charmInfo->SetCommandState(state);
+    if (isSend == true && isChanged == true && md->IsAlive() == true && sd->GetMinionGUID() == md->GetGUID())
+        MWModuleGuardians::TakeFrame(sd, static_cast<Guardian*>(md));
+}
+
+std::array<uint32, ROWOW_HOMUNCULUS_BAR_SKILL_COUNT> ROWOWMod::HomGetBarSpellIDs(ROWOWHomunData const& hd) const
+{
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 3.1): its class's tree in order, the actives it has learned (level 1 or more) only: a passive does nothing on a
+    // button, and HomCalcSkillTree adds a newly allowed skill at level 0.  At most four actives in any class (every one Self or Attack)
+    std::array<uint32, ROWOW_HOMUNCULUS_BAR_SKILL_COUNT> spellIDs = { };
+    if (hd.DB == nullptr)
+        return spellIDs;
+    size_t count = 0;
+    for (ROWOWHomSkillTreeEntry const& entry : hd.DB->SkillTree)
+    {
+        if (count >= spellIDs.size())
+            break;
+        auto skillIter = hd.Skills.find(entry.SkillID);
+        ROWOWSkill const* skill = GetSkill(entry.SkillID);
+        if (skillIter == hd.Skills.end() || skillIter->second == 0 || skill == nullptr || skill->IsPassive == true || skill->Inf == ROWOW_INF_PASSIVE_SKILL)
+            continue;
+        if (uint32 spellID = GetSkillSpellID(entry.SkillID, 1); spellID != 0)
+            spellIDs[count++] = spellID;
+    }
+    return spellIDs;
+}
+
+void ROWOWMod::HomBuildPetBar(Player* sd, ROWOWHomunData& hd, Creature* md)
+{
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 3.1, 3.3): Attack, Follow, Stay; its learned actives (castable, no autocast: RO's homunculi have none); the three
+    // reactions.  Its m_spells are the bar's skills in bar order and nothing else (Lane Core C-3), so HandlePetSetAction's known-spell test lets a
+    // drag rearrange them (until the next build); its script AI never casts from them.  Then the shown stance, the command state, and the frame
+    CharmInfo* charmInfo = md->GetCharmInfo();
+    if (charmInfo == nullptr || md->IsGuardian() == false)
+        return;
+    hd.BarSpellIDs = HomGetBarSpellIDs(hd);
+    charmInfo->InitPetActionBar();
+    for (size_t i = 0; i < hd.BarSpellIDs.size(); i++)
+        charmInfo->SetActionBar(uint8(ACTION_BAR_INDEX_PET_SPELL_START + i), hd.BarSpellIDs[i], hd.BarSpellIDs[i] != 0 ? ACT_DISABLED : ACT_PASSIVE);
+    for (size_t i = 0; i < MAX_CREATURE_SPELLS; i++)
+        md->m_spells[i] = i < hd.BarSpellIDs.size() ? hd.BarSpellIDs[i] : 0;
+    charmInfo->SetShownReactState(ReactStates(HomGetStance(hd)));
+    HomSyncCommandState(sd, hd, md, false);
+    MWModuleGuardians::TakeFrame(sd, static_cast<Guardian*>(md));
+    hd.LastSeenHolderGUID = sd->GetMinionGUID();
+}
+
+void ROWOWMod::HomUpdatePetBar(Player* sd, ROWOWHomunData& hd, Creature* md, uint64 tick)
+{
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 3.3): one poll covers every change path (a skill-up, level-up, feeding, evolution, shuffle, .ro homset, a class pet's
+    // removal).  A rebuild when (1) the skill buttons it should have changed; (2) it does not hold the frame and the frame is empty or held by a world 1
+    // guardian; (3) the holder changed since the last poll, or a class pet was put away (Player::RemovePet hands the frame back and then sends an empty
+    // bar, so it holds the frame with an empty bar and (1) and (2) never fire).  TakeFrame itself refuses a class pet or a charm
+    if (tick < hd.NextBarCheckTime)
+        return;
+    hd.NextBarCheckTime = tick + HOMUNCULUS_BAR_CHECK_INTERVAL_IN_MS;
+    ObjectGuid holderGUID = sd->GetMinionGUID();
+    // 21a fix batch (review N-4): a charm's end (SendRemoveControlBar emptied the bar while TakeFrame refused) also rebuilds
+    ObjectGuid charmGUID = sd->GetCharmGUID();
+    bool isCharmEnded = hd.LastSeenCharmGUID.IsEmpty() == false && charmGUID.IsEmpty() == true;
+    hd.LastSeenCharmGUID = charmGUID;
+    bool isRebuild = HomGetBarSpellIDs(hd) != hd.BarSpellIDs || holderGUID != hd.LastSeenHolderGUID || hd.IsBarDirty == true || isCharmEnded == true;
+    if (isRebuild == false && holderGUID != md->GetGUID())
+    {
+        Unit* holder = holderGUID.IsEmpty() == true ? nullptr : ObjectAccessor::GetUnit(*sd, holderGUID);
+        isRebuild = holder == nullptr || MWModuleGuardians::GetWorld(holder) == MW_WORLD_MIDGARD;
+    }
+    hd.LastSeenHolderGUID = holderGUID;
+    hd.IsBarDirty = false;
+    if (isRebuild == true)
+        HomBuildPetBar(sd, hd, md);
+    else
+        HomSyncCommandState(sd, hd, md, true); // 21a fix batch (review N-3): the Follow/Stay highlight after the AI's own moves (a kill back to IDLE)
+}
+
+bool ROWOWMod::IsHomunculusRespawnHeld(Player* sd) const
+{
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 9, Q21-10, I-10): the core unsummons a module guardian without KEEP_THROUGH_SWITCH at a class switch.  The auto-respawn
+    // waits until the switch and its identity re-select are over (the flag the session update clears; memory only, never GetClassLinks' database read)
+    if (sd->IsClassSwitchPending() == true || sd->IsProfileSwapReloading() == true)
+        return true;
+    ROWOWClassLinks const* links = GetClassLinksInMemory(sd);
+    return links != nullptr && links->IsIdentitySelectPending == true;
+}
+
+void ROWOWMod::HomDismiss(Player* sd)
+{
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 4, I-2): the pet frame's Dismiss is Vaporize by RO's rules: the master casts its body's own AM_REST shell, not
+    // triggered, so ROWOW_SkillSpellScript's check runs UnitSkillUse, whose SkillCheckConditionCastBegin has O-222's lent refusal, the 80% and dead
+    // tests with RO's fail line, the SP cost, and the cast and delay rules.  A body without its own Vaporize: O-222's line when it is lent, else RO's
+    // fail line.  The row stays (checkhomcall 1)
+    int32 level = PCCheckOwnSkill(static_cast<Unit const*>(sd), ROWOW_SKILL_AM_REST);
+    uint32 spellID = level > 0 ? GetSkillSpellID(ROWOW_SKILL_AM_REST, uint16(level)) : 0;
+    if (spellID == 0)
+    {
+        if (IsLentOnlyHomunculusSkillRefused(sd, ROWOW_SKILL_AM_REST) == false)
+            ClifSkillFail(sd, ROWOW_SKILL_AM_REST, ROWOW_USESKILL_FAIL_LEVEL);
+        return;
+    }
+    SpellCastResult result = sd->CastSpell(sd, spellID, false);
+    LOG_DEBUG("module.ROWOW", "ROWOWMod::HomDismiss: {} ({}) Vaporize level {} (spell {}): cast result {}", sd->GetName(), sd->GetGUID().GetCounter(), level, spellID,
+        uint32(result));
+}
+
+bool ROWOWMod::HomPetCommand(Player* sd, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target)
+{
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 4): every press on a world 1 module guardian is answered here, refusals included (an unhandled one would take the stock
+    // path: stock Dismiss unsummons it, and the auto-respawn would bring it back without RO's Rest rule).  Each press onto the RO window's orders.  A spell
+    // press is ended here when refused (EndPetCast frees the button) or accepted (nothing from CMSG_PET_ACTION; the pending cast's end from
+    // CMSG_PET_CAST_SPELL); EndPetCast only for a spell flag, never at the stop-attack or autocast sites (an ERROR there)
+    bool isCastSite = MWModuleGuardians::IsPetCastInFlight(sd);
+    bool isAutocast = flag == MW_PET_COMMAND_AUTOCAST_ON || flag == MW_PET_COMMAND_AUTOCAST_OFF;
+    bool isSpell = flag == ACT_ENABLED || flag == ACT_DISABLED || (flag == ACT_PASSIVE && actionOrSpell != 0); // As stock HandlePetActionHelper's cast cases
+    LOG_DEBUG("module.ROWOW", "ROWOWMod::HomPetCommand: {} ({}) homunculus {} site {} flag 0x{:02X} action {} target {}", sd->GetName(), sd->GetGUID().GetCounter(),
+        pet->GetGUID().GetCounter(), flag == MW_PET_COMMAND_STOP_ATTACK ? "stopattack" : isAutocast == true ? "autocast" : isCastSite == true ? "castspell" : "action",
+        uint32(flag), actionOrSpell, target.IsEmpty() == true ? std::string("-") : target.ToString());
+    auto endSpell = [&](SpellCastResult result)
+    {
+        if (isSpell == true)
+            MWModuleGuardians::EndPetCast(sd, pet, actionOrSpell, result);
+    };
+
+    ROWOWHomunData* hd = IsEnabled == true && IsInROForm(sd) == true ? GetHomunculus(sd) : nullptr;
+    if (hd == nullptr || GetFollowerType(pet) != ROWOW_BL_HOM)
+    {
+        LOG_DEBUG("module.ROWOW", "ROWOWMod::HomPetCommand: refused: not in the form, or not this player's homunculus");
+        endSpell(SPELL_FAILED_DONT_REPORT);
+        return true;
+    }
+    // Dismiss, its corpse's too: Vaporize refuses a dead homunculus with RO's line
+    if (flag == ACT_COMMAND && actionOrSpell == COMMAND_ABANDON)
+    {
+        HomDismiss(sd);
+        return true;
+    }
+    // Its corpse holds the frame until it goes, and FollowerDead took its tag and GUID: a dead holder acts on nothing
+    bool isLive = pet->IsAlive() == true && hd->CreatureGUID == pet->GetGUID() && pet->IsCreature() == true && pet->IsGuardian() == true;
+    Creature* md = isLive == true ? pet->ToCreature() : nullptr;
+    if (isSpell == true)
+    {
+        if (isLive == false)
+        {
+            endSpell(pet->IsAlive() == false ? SPELL_FAILED_CASTER_DEAD : SPELL_FAILED_DONT_REPORT);
+            return true;
+        }
+        auto skillIDIter = HomunculusSkillsBySpellID.find(actionOrSpell);
+        auto levelIter = skillIDIter != HomunculusSkillsBySpellID.end() ? hd->Skills.find(skillIDIter->second) : hd->Skills.end();
+        ROWOWSkill const* skill = skillIDIter != HomunculusSkillsBySpellID.end() ? GetSkill(skillIDIter->second) : nullptr;
+        if (levelIter == hd->Skills.end() || levelIter->second == 0 || skill == nullptr || skill->IsPassive == true || skill->Inf == ROWOW_INF_PASSIVE_SKILL)
+        {
+            endSpell(SPELL_FAILED_NOT_KNOWN);
+            return true;
+        }
+        Unit* unitTarget = target.IsEmpty() == true ? nullptr : ObjectAccessor::GetUnit(*md, target);
+        if (unitTarget != nullptr && (unitTarget->IsInWorld() == false || unitTarget->GetMap() != md->GetMap()))
+            unitTarget = nullptr;
+        // An attack skill needs an enemy: FollowerOrderSkill would aim it at the master otherwise
+        if ((skill->Inf & ROWOW_INF_ATTACK_SKILL) != 0 && (unitTarget == nullptr || unitTarget == md || BattleCheckTarget(md, unitTarget, ROWOW_BCT_ENEMY) <= 0))
+        {
+            endSpell(SPELL_FAILED_BAD_TARGETS);
+            return true;
+        }
+        // At the learned level, never 1; later refusals (its block, intimacy, SP) are RO's own lines (FollowerSkillUseID)
+        FollowerOrderSkill(sd, ROWOW_BL_HOM, skillIDIter->second, levelIter->second, unitTarget);
+        endSpell(SPELL_CAST_OK);
+        return true;
+    }
+    if (isLive == false)
+    {
+        LOG_DEBUG("module.ROWOW", "ROWOWMod::HomPetCommand: refused: its homunculus is dead or gone");
+        return true;
+    }
+    switch (flag)
+    {
+        case ACT_COMMAND:
+            switch (actionOrSpell)
+            {
+                case COMMAND_ATTACK: // FollowerOrderAttack runs its own BattleCheckTarget; no or a bad target: nothing, as stock
+                {
+                    Unit* unitTarget = target.IsEmpty() == true ? nullptr : ObjectAccessor::GetUnit(*md, target);
+                    if (unitTarget != nullptr && unitTarget->IsInWorld() == true && unitTarget->GetMap() == md->GetMap())
+                        FollowerOrderAttack(sd, ROWOW_BL_HOM, unitTarget);
+                    break;
+                }
+                case COMMAND_FOLLOW:
+                    FollowerOrderReturn(sd, ROWOW_BL_HOM);
+                    break;
+                case COMMAND_STAY:
+                    FollowerOrderHold(sd, ROWOW_BL_HOM);
+                    break;
+                default:
+                    break;
+            }
+            break;
+        case ACT_REACTION:
+            // The stance (memory only); the core react state stays passive, the bar shows the stance
+            if (actionOrSpell <= REACT_AGGRESSIVE)
+            {
+                hd->Stance = int16(actionOrSpell);
+                if (CharmInfo* charmInfo = md->GetCharmInfo())
+                    charmInfo->SetShownReactState(ReactStates(actionOrSpell));
+                MWModuleGuardians::TakeFrame(sd, static_cast<Guardian*>(md));
+            }
+            break;
+        case MW_PET_COMMAND_STOP_ATTACK:
+            FollowerOrderStop(sd, ROWOW_BL_HOM);
+            break;
+        case MW_PET_COMMAND_AUTOCAST_ON:
+        case MW_PET_COMMAND_AUTOCAST_OFF:
+            // No autocast (I-5): the bar is sent again, so the glow the client set goes
+            MWModuleGuardians::TakeFrame(sd, static_cast<Guardian*>(md));
+            break;
+        default: // ACT_PASSIVE with no spell, or another value: nothing
+            break;
+    }
+    return true;
+}
+
+void ROWOWMod::HomOnCoreDespawn(Creature* md)
+{
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 9; Lane Core C-1): its tag still on means the core removed it, not the module (FollowerUnspawn, FollowerDead and the
+    // fallback despawn erase it, or never set it, first): a class switch's UnSummon, or any other core removal.  This runs from its map's remove list,
+    // maybe after its master logged out or moved to another map thread, so the master is never looked at: the creature's own HP and SP go to its row
+    // (keyed by the identity ID the tag took at the summon) with one async statement.  An UPDATE, never a REPLACE, so a deleted row stays deleted; the
+    // character queue is one worker (CheckCharacterWorkerThreads), so a later save of that identity comes after it
+    ROWOWFollowerOwner const* owner = md->CustomData.Get<ROWOWFollowerOwner>("ROWOWFollowerOwner");
+    if (owner == nullptr || owner->FollowerType != ROWOW_BL_HOM)
+        return;
+    if (owner->IdentityID != 0 && md->IsAlive() == true)
+    {
+        {
+            // 21a fix batch (Lane Core's C-1 race rule): the newest value for the next summon or save of this identity, whatever order the UPDATE lands in
+            std::lock_guard<std::mutex> lock(HomCoreDespawnVitalsMutex);
+            ROWOWHomCoreDespawnVitals& vitals = HomCoreDespawnVitalsByIdentityID[owner->IdentityID];
+            vitals.HP = md->GetHealth();
+            vitals.SP = md->GetPower(POWER_MANA);
+            vitals.Sequence = ++HomCoreDespawnSequence;
+        }
+        CharacterDatabase.Execute("UPDATE `mod_rowow_homunculus` SET `HP` = {}, `SP` = {} WHERE `CharacterGUID` = {}", md->GetHealth(), md->GetPower(POWER_MANA), owner->IdentityID);
+        LOG_DEBUG("module.ROWOW", "ROWOWMod::HomOnCoreDespawn: homunculus {} of identity {} removed by the core: HP {} SP {} saved", md->GetGUID().GetCounter(), owner->IdentityID,
+            md->GetHealth(), md->GetPower(POWER_MANA));
+    }
+    md->CustomData.Erase("ROWOWFollowerOwner");
+}
+
+void ROWOWMod::HomTakeCoreDespawnVitals(ROWOWHomunData& hd, ObjectGuid::LowType identityID)
+{
+    // 21a fix batch (Lane Core's C-1 race rule): the owner's thread, at the next summon, the lazy clear or the identity save
+    if (identityID == 0)
+        return;
+    std::lock_guard<std::mutex> lock(HomCoreDespawnVitalsMutex);
+    auto vitalsIter = HomCoreDespawnVitalsByIdentityID.find(identityID);
+    if (vitalsIter == HomCoreDespawnVitalsByIdentityID.end())
+        return;
+    hd.HP = vitalsIter->second.HP;
+    hd.SP = vitalsIter->second.SP;
+    LOG_DEBUG("module.ROWOW", "ROWOWMod::HomTakeCoreDespawnVitals: identity {} takes HP {} SP {} of the core's removal {}", identityID, hd.HP, hd.SP, vitalsIter->second.Sequence);
+    HomCoreDespawnVitalsByIdentityID.erase(vitalsIter);
+}
+
+void ROWOWMod::HomDropCoreDespawnVitals(ObjectGuid::LowType identityID) const
+{
+    std::lock_guard<std::mutex> lock(HomCoreDespawnVitalsMutex);
+    HomCoreDespawnVitalsByIdentityID.erase(identityID);
 }
 
 void ROWOWMod::RegisterFollowerCommands()
@@ -1689,6 +2138,12 @@ public:
         {
             if (ROWOW->IsEnabled == true)
                 ROWOW->FollowerDead(me);
+        }
+        void OnDespawn() override
+        {
+            // MW-DEV4 RO-QUEUE 21a (Lane Core C-1): a removal the module did not make (HomOnCoreDespawn)
+            if (ROWOW->IsEnabled == true)
+                ROWOW->HomOnCoreDespawn(me);
         }
     };
 

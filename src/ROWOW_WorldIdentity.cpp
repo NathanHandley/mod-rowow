@@ -355,7 +355,7 @@ bool ROWOWMod::SetWorldIdentityMode(Player* player, uint8 mode, std::string& err
 bool ROWOWMod::IsWorldIdentityFighting(Player* player)
 {
     // MW-DEV chunk 18.32 (1832-PLAN Q1, W8): fighting right now.  Warcraft's combat (the CoH form's fights are in it: the CoH lane's G3), or in the RO
-    // form attacking a victim, the RO fight test of UpdateDruidForm (an RO fight doesn't put the character in Warcraft's combat).  The victim must
+    // form attacking a victim, the RO fight test of UpdateDruidForm (an RO melee by the character also puts it in Warcraft's combat, 21AC-PROOF; its homunculus's fights never do, core 8k C1c).  The victim must
     // be alive (1832-DESIGN-CHECK S3): the core's death handling stops every attacker of the dead (Unit::setDeathState, CombatStop,
     // RemoveAllAttackers), and this keeps a victim that lingers from counting
     if (player->IsInCombat() == true)

@@ -4331,7 +4331,13 @@ void ROWOWMod::StowCharacterPet(Player* player, ROWOWIdentity& identity) const
     // A pet the core or a module summoned again in the form (arriving, logging in) goes away again, its number kept by the identity rather than
     // the character, so nothing summons it until the form comes off.  Its row stays the current pet's, so a logout in the form keeps it
     if (player->GetPet() != nullptr)
+    {
         player->UnsummonPetTemporaryIfAny();
+        // MW-DEV4 RO-QUEUE 21a (21a-PLAN 3.3 trigger 3): Player::RemovePet handed the pet frame back to the homunculus, then sent an empty bar; its poll
+        // sends the bar again
+        if (identity.Homunculus != nullptr)
+            identity.Homunculus->IsBarDirty = true;
+    }
     if (player->GetTemporaryUnsummonedPetNumber() != 0)
     {
         identity.StowedPetNumber = player->GetTemporaryUnsummonedPetNumber();

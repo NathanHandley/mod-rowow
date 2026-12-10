@@ -68,6 +68,7 @@ bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag);
 
 struct MWClassStage; // MWClasses.h (MW-DEV chunk R1: ROWOWMod::GetBabyLineEndStep)
 struct MWProgressionSummary; // MWProgression.h (MW-DEV chunk 35-R1b: ROWOWMod::FillROProgressionSummary)
+struct SummonPropertiesEntry; // DBCStructure.h (MW-DEV4 RO-QUEUE 21a: ROWOWMod::HomunculusProperties)
 
 class Aura;
 class Corpse;
@@ -1908,6 +1909,10 @@ struct ROWOWPetOwner : public DataMap::Base
 
 // RO's homunculi and mercenaries (ROWOW_Follower.cpp, ROWOW_Homunculus.cpp and ROWOW_Mercenary.cpp, R11)
 #define ROWOW_HM_CLASS_BASE                         6001    // HM_CLASS_BASE
+// MW-DEV4 RO-QUEUE 21a: the homunculus's module guardian row (the converter's RO_DBCID_SUMMONPROPERTIES_HOMUNCULUS, SummonProperties.dbc; E:\MW\SHARED.md
+// section 11 "Module guardians"), registered for world 1 with MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH
+#define ROWOW_SUMMONPROPERTIES_HOMUNCULUS           6991
+#define ROWOW_HOMUNCULUS_BAR_SKILL_COUNT            4       // The pet bar's spell buttons (ACTION_BAR_INDEX_PET_SPELL_START to _END)
 #define ROWOW_HM_CLASS_MAX                          6016    // The last class that's pre-renewal's (HM_CLASS_MAX is the Homunculus S's)
 #define ROWOW_MERID_MER_ARCHER01                    6017
 #define ROWOW_MERID_MER_ARCHER10                    6026
@@ -2058,6 +2063,13 @@ struct ROWOWHomunData : public ROWOWFollower
     bool IsAutoFeed = false;
     std::unordered_map<uint16, uint16> Skills; // hskill: known skills, by level (0 known, no point spent)
     uint32 HungryTimer = 0; // ms to the next hom_hungry
+    // MW-DEV4 RO-QUEUE 21a: the stock pet frame and bar of its module guardian (memory only: the stance resets at login)
+    int16 Stance = -1; // The bar's stance (REACT_PASSIVE, REACT_DEFENSIVE, REACT_AGGRESSIVE); -1 until one is picked: the class's own (HomGetStance)
+    std::array<uint32, ROWOW_HOMUNCULUS_BAR_SKILL_COUNT> BarSpellIDs = { }; // The skill buttons of the last bar built (HomGetBarSpellIDs): its signature
+    ObjectGuid LastSeenHolderGUID; // The master's pet frame holder at the last bar poll
+    ObjectGuid LastSeenCharmGUID; // The master's charm at the last bar poll (21a fix batch, review N-4: a charm's end empties the bar)
+    bool IsBarDirty = false; // A class pet was put away (StowCharacterPet): its removal sent an empty bar after the hand-over
+    uint64 NextBarCheckTime = 0; // The bar poll's beat (HomUpdatePetBar)
 };
 
 // s_mercenary and s_mercenary_data
@@ -2085,6 +2097,7 @@ struct ROWOWFollowerOwner : public DataMap::Base
 {
     ObjectGuid OwnerGUID;
     int32 FollowerType = 0;
+    ObjectGuid::LowType IdentityID = 0; // MW-DEV4 RO-QUEUE 21a (Lane Core C-1): the master's identity at the summon, the key of its mod_rowow_homunculus row (HomOnCoreDespawn)
 };
 
 // An item a new RO identity starts with (rAthena's start_items_pre)
@@ -3963,6 +3976,15 @@ public:
     void StatusCalcBLFollower(Creature* md, ROWOWMobStatus* mobStatus); // status_calc_bl_ of what its statuses change on the creature
     std::string GetFollowerStatusDump(Player* sd, int32 followerType); // The format of the oracle's @oraclehomstatus
     int32 GetFollowerDamageLogFlag(Unit const* attacker) const; // mob_log_damage's flag
+    // MW-DEV4 RO-QUEUE 21a (Nathan O-119; 21a-PLAN): the homunculus is a module guardian of summon properties 6991 (E:\MW\SHARED.md section 11 "Module
+    // guardians"), so the stock pet frame and bar show and command it.  FollowerAI stays its only brain; its core react state stays passive
+    void RegisterHomunculusGuardian(); // OnAfterConfigLoad(reload = false), the module on: MWModuleGuardians::Register(6991, world 1, keep on owner death, no owner combat)
+    bool HomPetCommand(Player* sd, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target); // OnPlayerBeforePetCommand for a world 1 guardian (always true)
+    void HomOnCoreDespawn(Creature* md); // Its creature's OnDespawn with the tag still on: the core removed it (Lane Core C-1: never the Player)
+    uint8 HomGetStance(ROWOWHomunData const& hd) const; // The bar's stance, the class's temperament until one is picked
+    void HomSyncCommandState(Player* sd, ROWOWFollower& fd, Creature* md, bool isSend); // The bar's Follow/Stay highlight from its AI state
+    void FollowerOrderReturn(Player* sd, int32 followerType); // The pet bar's Follow: back to its master, then its own mind (not the standby toggle)
+    void FollowerOrderStop(Player* sd, int32 followerType); // The pet bar's Stop Attack: its target dropped
 
     // RO homunculi (ROWOW_Homunculus.cpp)
     ROWOWHomunData* GetHomunculus(Player const* player) const; // sd->hd
@@ -4626,6 +4648,31 @@ public:
     std::unordered_map<uint32, ROWOWHomunculusDB> HomunculiByClass; // homunculus_db, by each row's base and evolved class (startup only)
     std::vector<uint64> HomunculusExpByLevel; // exp_homun (startup only)
     std::unordered_map<uint32, ROWOWMercenaryDB> MercenariesByClass; // mercenary_db (startup only)
+    // MW-DEV4 RO-QUEUE 21a: row 6991 when the store's row has a module guardian's shape (startup); cleared once by FollowerSpawn if the core does not
+    // take it as one.  Null: the homunculus summons as before (a bare TempSummon, no pet frame)
+    std::atomic<SummonPropertiesEntry const*> HomunculusProperties { nullptr };
+    std::unordered_map<uint32, uint16> HomunculusSkillsBySpellID; // Each homunculus skill's shell (GetSkillSpellID(skill, 1)) back to its skill (startup only)
+    void HomCheckGuardianRow(); // LoadFollowerData: HomunculusProperties
+    std::array<uint32, ROWOW_HOMUNCULUS_BAR_SKILL_COUNT> HomGetBarSpellIDs(ROWOWHomunData const& hd) const; // The learned actives in tree order
+    void HomBuildPetBar(Player* sd, ROWOWHomunData& hd, Creature* md); // Its bar, m_spells, stance and command state, then TakeFrame
+    void HomUpdatePetBar(Player* sd, ROWOWHomunData& hd, Creature* md, uint64 tick); // The 1 s poll: a rebuild on a new skill set or a frame change
+    void HomDismiss(Player* sd); // The pet frame's Dismiss: the master's own Vaporize (AM_REST) through the skill engine
+    // MW-DEV4 21a fix batch (Lane Core's C-1 race rule): the HP and SP a homunculus had when the core removed it (HomOnCoreDespawn), by identity ID.  The
+    // character database's async statements are pooled in production, so its UPDATE may land after a later save: the next summon or save of that
+    // identity takes this entry over its memory or row and erases it (HomTakeCoreDespawnVitals), and every HomSave erases it, so the newest value
+    // wins; the UPDATE only persists it.  Any thread, under the mutex
+    struct ROWOWHomCoreDespawnVitals
+    {
+        uint32 HP = 0;
+        uint32 SP = 0;
+        uint64 Sequence = 0; // The removal's order (HomCoreDespawnSequence)
+    };
+    mutable std::mutex HomCoreDespawnVitalsMutex;
+    mutable std::unordered_map<ObjectGuid::LowType, ROWOWHomCoreDespawnVitals> HomCoreDespawnVitalsByIdentityID;
+    uint64 HomCoreDespawnSequence = 0; // Under HomCoreDespawnVitalsMutex
+    void HomTakeCoreDespawnVitals(ROWOWHomunData& hd, ObjectGuid::LowType identityID); // The entry into hd.HP and hd.SP, then erased
+    void HomDropCoreDespawnVitals(ObjectGuid::LowType identityID) const; // HomSave and HomDelete: the entry erased
+    bool IsHomunculusRespawnHeld(Player* sd) const; // A class switch or its identity re-select is under way: no auto-respawn yet
     ROWOWHomunculusDB const* GetHomunculusDB(uint32 classID) const; // homun_search
     uint64 HomGetNextExp(int32 level) const; // homun_exp_db.get_nextexp
     void FollowerSpawn(Player* sd, ROWOWFollower& fd); // map_addblock and clif_spawn: its creature beside the master

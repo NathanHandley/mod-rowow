@@ -214,6 +214,8 @@ void ROWOWMod::StatusCalcHomunculus(ROWOWHomunData& hd, bool isFirst)
 void ROWOWMod::HomSave(ROWOWHomunData const& hd, ObjectGuid::LowType charGUID, CharacterDatabaseTransaction trans) const
 {
     // hom_save.  (Its blocks don't outlive a save: they're seconds, and it needs its master's map to act)
+    // 21a fix batch (Lane Core's C-1 race rule): the module's own save is the newest value: a core removal's entry is erased
+    HomDropCoreDespawnVitals(charGUID);
     std::string name = hd.Name;
     CharacterDatabase.EscapeString(name);
     std::string skills;
@@ -300,6 +302,7 @@ void ROWOWMod::HomDelete(Player* sd)
     if (identity->Homunculus == nullptr || identity->IdentityID == 0) // (MW-DEV chunk R3, K1: never a row keyed by the empty identity's 0)
         return;
     FollowerUnspawn(sd, *identity->Homunculus);
+    HomDropCoreDespawnVitals(identity->IdentityID); // 21a fix batch: never brought back onto a new homunculus
     CharacterDatabase.Execute("DELETE FROM `mod_rowow_homunculus` WHERE `CharacterGUID` = {}", identity->IdentityID);
     identity->Homunculus.reset();
     ClifHomInfo(sd);
