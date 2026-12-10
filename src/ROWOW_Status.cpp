@@ -2116,7 +2116,9 @@ bool ROWOWMod::CanRaiseROStatusNow(Player* player, ROWOWIdentity const& identity
         return false;
     if (identity.IsInForm == true)
         return true;
-    if (ConfigIsStatusPointsAnywhere == false)
+    // MW-DEV chunk F-2 (R7a2-PROOF F-2): nor while the form's leave is under way: a transfer after the forced leave (IsGameFormHeld: the border switch
+    // that may unseat the class runs right after it) or .ro identity reset's leave (IsLeavingForReset: the identity is replaced right after it)
+    if (ConfigIsStatusPointsAnywhere == false || player->IsGameFormHeld() == true || identity.IsLeavingForReset == true)
         return false;
     return CanSendROStatusOutOfForm(player, identity) == true && CanSpendROSkillsNow(player, identity) == true;
 }
@@ -2168,7 +2170,11 @@ void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
     // MW-DEV chunk R7a (design check S1): field 11, the active seat's class key (0 in the form when it isn't this identity's class)
     uint32 const classKey = GetROStatusClassKey(player, *identity);
     // MW-DEV chunk R7a2: field 12, the status points spendable where the player is (a capability: the points and the stat's limit are the window's own test)
-    uint32 const canRaise = (identity->IsInForm == true || ConfigIsStatusPointsAnywhere == true) ? 1 : 0;
+    // MW-DEV chunk F-2 (R7a2-PROOF F-2): out of the form, CanRaiseROStatusNow but for CanSpendROSkillsNow's pending terms (its other terms are
+    // CanSendROStatusOutOfForm's, which this send passed above), so a capability still: the swap's own send says 1 while its select waits.  The leave's
+    // own departure send (World Return: CompleteROFormChange inside the forced leave, before the border switch unseats; or a reset) says 0
+    uint32 const canRaise = (identity->IsInForm == true || (ConfigIsStatusPointsAnywhere == true && player->IsGameFormHeld() == false &&
+        identity->IsLeavingForReset == false)) ? 1 : 0;
     ROWOWJob const* job = GetJob(identity->JobID);
     ROWOWStatus const& status = identity->Status;
     std::string stats;

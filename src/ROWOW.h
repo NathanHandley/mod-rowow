@@ -3414,13 +3414,14 @@ public:
     // active seated Ragnarok class (CanSendROStatusOutOfForm); then a trailing field 11, that seat's class key (GetROStatusClassKey).  Memory only: never
     // GetIdentity (no lazy load, no database).  isRequest: .ro status and .ro sync, which reuse an out-of-form status worked out less than 1 s before.
     // MW-DEV chunk R7a2: then field 12, "1" when the status points can be spent where the player is (in the form; out of it with
-    // ROWOW.StatusPointsAnywhere), else "0": a capability, not "now" (the swap's own send goes out while its select is still pending)
+    // ROWOW.StatusPointsAnywhere), else "0": a capability, not "now" (the swap's own send goes out while its select is still pending).  MW-DEV chunk
+    // F-2 (R7a2-PROOF F-2): out of the form also "0" while the form's leave is under way (IsGameFormHeld, IsLeavingForReset), as CanRaiseROStatusNow
     void SendROStatusToClient(Player* player, bool isRequest = false);
     bool CanSendROStatusOutOfForm(Player* player, ROWOWIdentity const& identity) const;
     // MW-DEV chunk R7a2 (O-281; B23's CanSpendROSkillsNow as the model): .ro statup's test.  In the form: true (as before).  Out of it: the switch
     // (ROWOW.StatusPointsAnywhere), the status sendable out of the form (CanSendROStatusOutOfForm: made, not 0, the active seat's linked identity, login
     // decided, worn set in use) and nothing waiting (CanSpendROSkillsNow: no identity select, no form entry).  The body only: .ro statup names no class,
-    // and a lent part has no status block.  Memory only
+    // and a lent part has no status block.  Memory only.  MW-DEV chunk F-2 (R7a2-PROOF F-2): nor during the form's leave (a transfer's hold, a reset)
     bool CanRaiseROStatusNow(Player* player, ROWOWIdentity const& identity) const;
     // The active seated Ragnarok class's key (the Primary's, else the Secondary's: GetActiveROClassID's seat) when its class is the identity's ClassID,
     // else 0.  The record's key, never assumed equal to the class id (35-R1b)
