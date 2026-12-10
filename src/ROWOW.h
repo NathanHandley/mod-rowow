@@ -4009,7 +4009,8 @@ public:
     bool HomGMSetClass(Player* sd, uint32 classID); // For tests: a new homunculus of the class
     void HomGMRefresh(Player* sd, ROWOWHomunData& hd); // For tests: its status again from what was set on it
     ROWOWHomunculusDB const* GetHomunculusDBForTest(uint32 classID) const { return GetHomunculusDB(classID); }
-    void ClifHomInfo(Player* sd); // clif_hominfo and the rest of its window, for the RO_Identity addon
+    void ClifHomInfo(Player* sd); // clif_hominfo and the rest of its window, for the RO_Identity addon; and ROWOWHOMSTATUS in the form (MW-DEV4 homline)
+    void ClifHomStatusNone(Player* sd); // MW-DEV4 homline: "ROWOWHOMSTATUS\t0" (no homunculus), in the form only
 
     // RO mercenaries (ROWOW_Mercenary.cpp)
     ROWOWMercData* GetMercenary(Player const* player) const; // sd->md
