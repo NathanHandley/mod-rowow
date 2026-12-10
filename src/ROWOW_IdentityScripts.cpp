@@ -3911,7 +3911,12 @@ public:
             ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
             if (identity == nullptr || ROWOW->CanRaiseROStatusNow(player, *identity) == false)
             {
-                handler->SendErrorMessage("Your Ragnarok status can't be changed right now.");
+                // MW-DEV chunk R7a2 fix batch (R7a2-REVIEW N2): no Ragnarok character in use (identity 0) keeps R7a's own line; every other refusal the
+                // generic one (B23's wording)
+                if (IsEmptyIdentityInUse(player) == true)
+                    SendEmptyIdentityRefusal(handler, player);
+                else
+                    handler->SendErrorMessage("Your Ragnarok status can't be changed right now.");
                 ROWOW->SendROStatusToClient(player, true); // (Nothing when not sendable; a request: a refusal spam is one compute a second)
                 return false;
             }

@@ -1575,13 +1575,7 @@ ROWOWClassReportResult ROWOWMod::ReportClassFacts(Player* player, ObjectGuid::Lo
             return ROWOW_CLASS_REPORT_UNLINKED;
         MWActiveClass const& primary = player->GetPrimaryClass();
         if (primary.IsSet() == true && primary.cls == MWClassId(MW_WORLD_MIDGARD, classID))
-        {
-            // MW-DEV chunk R7a2 (T575, optional): why a report waits.  DEBUG (Logger.module at 4 hides it); it can repeat at each session update while the
-            // swap waits (ReportShedLentParts puts the entry back)
-            LOG_DEBUG("module.ROWOW", "{} ({}): identity {}'s class {} report waits: the class is the seated Primary and identity {} is the body in use",
-                player->GetName(), player->GetGUID().GetCounter(), identityID, classID, body != nullptr ? body->IdentityID : 0);
-            return ROWOW_CLASS_REPORT_WAITS_PRIMARY;
-        }
+            return ROWOW_CLASS_REPORT_WAITS_PRIMARY; // (MW-DEV chunk R7a2: its DEBUG line is ReportShedLentParts', once per waiting entry)
     }
     uint8 const level = uint8(std::clamp<uint32>(baseLevel, 1, 255));
     MWClassRecordRow const* row = player->GetClassRecord(MW_WORLD_MIDGARD, classID);
@@ -1669,7 +1663,17 @@ void ROWOWMod::ReportShedLentParts(Player* player, ROWOWIdentity const& identity
         std::string const recordText = row != nullptr ? Acore::StringFormat("level {} xp {}", uint32(row->level), row->xp) : std::string("none");
         ROWOWClassReportResult const result = ReportClassFacts(player, report.IdentityID, classID, report.BaseLevel, report.BaseExp);
         if (result == ROWOW_CLASS_REPORT_WAITS_PRIMARY || result == ROWOW_CLASS_REPORT_DEFERRED)
-            links.LentReportsByClassID.emplace(classID, report);
+        {
+            ROWOWLentReport& keptReport = links.LentReportsByClassID.emplace(classID, report).first->second;
+            // MW-DEV chunk R7a2 (T575, optional) fix batch (R7a2-REVIEW N6): why a report waits, DEBUG (Logger.module at 4 hides it), once per waiting
+            // entry: the flag rides on the kept entry, so the put-back at each session update while the swap waits writes nothing more
+            if (result == ROWOW_CLASS_REPORT_WAITS_PRIMARY && keptReport.IsWaitLogged == false)
+            {
+                keptReport.IsWaitLogged = true;
+                LOG_DEBUG("module.ROWOW", "{} ({}): identity {}'s class {} report waits: the class is the seated Primary and identity {} is the body in use",
+                    player->GetName(), player->GetGUID().GetCounter(), report.IdentityID, classID, identity.IdentityID);
+            }
+        }
         else if (result == ROWOW_CLASS_REPORT_SENT)
             LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {}'s record ({}) follows identity {} (base level {} exp {}), lent until now",
                 player->GetName(), player->GetGUID().GetCounter(), classID, GetROClassName(classID), recordText, report.IdentityID, report.BaseLevel,

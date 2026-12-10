@@ -2536,6 +2536,7 @@ struct ROWOWLentReport
     ObjectGuid::LowType IdentityID = 0;
     uint32 BaseLevel = 1;
     uint32 BaseExp = 0;
+    bool IsWaitLogged = false; // MW-DEV chunk R7a2 fix batch (R7a2-REVIEW N6): its WAITS_PRIMARY DEBUG line is written once, when the wait starts
 };
 // MW-DEV chunk 31-B23-F fix batch (B23F-REVIEW MUST-1, S-1, N-2): what a report of an identity's class facts did (ReportClassFacts, ReportClassProgress)
 enum ROWOWClassReportResult : uint8
