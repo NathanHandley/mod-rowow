@@ -3903,7 +3903,25 @@ public:
         // The Status window's + buttons: raises a stat of the player's own identity, paying its status points (rAthena's pc_statusup)
         static char const* const statNames[ROWOW_STAT_COUNT] = { "str", "agi", "vit", "int", "dex", "luk" };
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
+        // MW-DEV chunk R7a2 (O-281, default per O-091/O-140; T575): out of the form too, while ROWOW.StatusPointsAnywhere is on, for the body in use only
+        // when CanRaiseROStatusNow (else one line, and the status again when there is one to send).  The switch off, or the module off: R7a's refusal
+        // exactly (IsFormPlayerOrRefuse).  Read from memory (CustomData.Get): never GetIdentity's lazy load
+        if (player != nullptr && ROWOW->IsEnabled == true && ROWOW->ConfigIsStatusPointsAnywhere == true && ROWOW->IsInROForm(player) == false)
+        {
+            ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+            if (identity == nullptr || ROWOW->CanRaiseROStatusNow(player, *identity) == false)
+            {
+                // MW-DEV chunk R7a2 fix batch (R7a2-REVIEW N2): no Ragnarok character in use (identity 0) keeps R7a's own line; every other refusal the
+                // generic one (B23's wording)
+                if (IsEmptyIdentityInUse(player) == true)
+                    SendEmptyIdentityRefusal(handler, player);
+                else
+                    handler->SendErrorMessage("Your Ragnarok status can't be changed right now.");
+                ROWOW->SendROStatusToClient(player, true); // (Nothing when not sendable; a request: a refusal spam is one compute a second)
+                return false;
+            }
+        }
+        else if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         for (char& curChar : statName)
             curChar = char(tolower((unsigned char)curChar));
@@ -3911,8 +3929,10 @@ public:
         {
             if (statName != statNames[statIndex])
                 continue;
+            // Raised: PCStatusUp's RefreshROForm sends the one ROWOWSTATUS (out of the form: R7a's A1, memory only, no unit change).  Refused: the window
+            // shows the values again (MW-DEV chunk R7a2: as a request, so a refused spam out of the form is one compute a second)
             if (ROWOW->PCStatusUp(player, statIndex, int32(std::min<uint32>(amount.value_or(1), ROWOW_STAT_MAX_RAISE))) == false)
-                ROWOW->SendROStatusToClient(player); // Refused: the window shows the values again
+                ROWOW->SendROStatusToClient(player, true);
             return true;
         }
         handler->SendErrorMessage("Raise which stat: str, agi, vit, int, dex or luk?");

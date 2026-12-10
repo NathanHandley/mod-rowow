@@ -62,7 +62,8 @@ uint32 ROWOWMod::GetEverQuestIdentityLookSpellID(Player* player) const
         if (guiseSpellID <= 0 || EverQuest->IsSpellAnEQSpell(uint32(guiseSpellID)) == false)
             continue;
         EverQuestSpell const& guiseSpell = EverQuest->GetSpellDataForSpellID(uint32(guiseSpellID));
-        uint32 formSpellID = ROWOWGetOwnGender(player) == GENDER_MALE ? guiseSpell.MaleFormSpellID : guiseSpell.FemaleFormSpellID;
+        // MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): the guise is Norrath's (world 5), so its gender there, not ROWOWGetOwnGender (Midgard's)
+        uint32 formSpellID = ROWOWGetWorldGender(player, MW_WORLD_NORRATH) == GENDER_MALE ? guiseSpell.MaleFormSpellID : guiseSpell.FemaleFormSpellID;
         if (formSpellID != 0)
             return formSpellID;
     }

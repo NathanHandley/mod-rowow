@@ -2108,6 +2108,29 @@ bool ROWOWMod::CanSendROStatusOutOfForm(Player* player, ROWOWIdentity const& ide
     return GetClassLinkInMemory(player, identity.ClassID) == identity.IdentityID;
 }
 
+bool ROWOWMod::IsROFormLeaveUnderWay(Player const* player, ROWOWIdentity const& identity)
+{
+    // MW-DEV chunk F-2 fix batch (F2DEP-REVIEW N2, N3): the one test of CanRaiseROStatusNow and ROWOWSTATUS field 12, so the two can't drift.  A transfer
+    // after a forced leave (IsGameFormHeld: the border switch that may unseat the class runs right after it) or .ro identity reset's leave
+    // (IsLeavingForReset: the identity is replaced right after it).  The hold is any game form's, not only Midgard's (another world's forced leave sets
+    // it too): harmless, as every arrival sends the status again (OnPlayerMapChanged -> CompleteROFormChange) with the hold already off
+    return player->IsGameFormHeld() == true || identity.IsLeavingForReset == true;
+}
+
+bool ROWOWMod::CanRaiseROStatusNow(Player* player, ROWOWIdentity const& identity) const
+{
+    // MW-DEV chunk R7a2 (O-281; O-091/O-140's "anywhere"; T575: easy to switch off).  The form's own rule is unchanged (IsFormPlayerOrRefuse, then
+    // pc_statusup's limits).  Out of the form, only what R7a may send (so the spend is followed by its one ROWOWSTATUS) and nothing waiting
+    if (IsEnabled == false || player == nullptr || identity.IsLoaded == false || identity.AreRowsLoaded == false)
+        return false;
+    if (identity.IsInForm == true)
+        return true;
+    // MW-DEV chunk F-2 (R7a2-PROOF F-2): nor while a form's leave is under way (IsROFormLeaveUnderWay, field 12's term too)
+    if (ConfigIsStatusPointsAnywhere == false || IsROFormLeaveUnderWay(player, identity) == true)
+        return false;
+    return CanSendROStatusOutOfForm(player, identity) == true && CanSpendROSkillsNow(player, identity) == true;
+}
+
 void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
 {
     // "ROWOWSTATUS\t<job>\t<base level>,<base exp>,<next base exp>,<job level>,<job exp>,<next job exp>,<status points>,<skill points>\t
@@ -2154,6 +2177,11 @@ void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
     }
     // MW-DEV chunk R7a (design check S1): field 11, the active seat's class key (0 in the form when it isn't this identity's class)
     uint32 const classKey = GetROStatusClassKey(player, *identity);
+    // MW-DEV chunk R7a2: field 12, the status points spendable where the player is (a capability: the points and the stat's limit are the window's own test)
+    // MW-DEV chunk F-2 (R7a2-PROOF F-2): out of the form, CanRaiseROStatusNow but for CanSpendROSkillsNow's pending terms (its other terms are
+    // CanSendROStatusOutOfForm's, which this send passed above), so a capability still: the swap's own send says 1 while its select waits.  The leave's
+    // own departure send (World Return: CompleteROFormChange inside the forced leave, before the border switch unseats; or a reset) says 0
+    uint32 const canRaise = (identity->IsInForm == true || (ConfigIsStatusPointsAnywhere == true && IsROFormLeaveUnderWay(player, *identity) == false)) ? 1 : 0;
     ROWOWJob const* job = GetJob(identity->JobID);
     ROWOWStatus const& status = identity->Status;
     std::string stats;
@@ -2172,14 +2200,14 @@ void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
     // addon gives the client (roAttackRange) for walking into range of an attack.  Then "\t<Vulture's Eye level>\t<Snake Eye level>", the cells
     // they add to the skills RO marks AlterRangeVulture and AlterRangeSnakeEye (skill_get_range2), which the addon gives the client (roVultureRange,
     // roSnakeEyeRange) for those skills' range (Nathan 2026-11-14: Vulture's Eye reached further with attacks but not Double Strafe)
-    // MW-DEV chunk R7a: then "\t<classKey>" (field 11; it stays LAST: a later field is appended after it)
-    std::string addonMessage = fmt::format("ROWOWSTATUS\t{}\t{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{},{},{},{},{},{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{}\t{}",
+    // MW-DEV chunk R7a: then "\t<classKey>" (field 11; a later field is appended after it).  MW-DEV chunk R7a2: then "\t<0/1>" (field 12, canRaise)
+    std::string addonMessage = fmt::format("ROWOWSTATUS\t{}\t{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{},{},{},{},{},{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{}\t{}\t{}",
         job != nullptr ? GetJobDisplayName(identity->JobID) : "?", identity->BaseLevel, identity->BaseExp, PCNextBaseExp(*identity), identity->JobLevel, identity->JobExp, PCNextJobExp(*identity),
         identity->StatusPoints, identity->SkillPoints, stats, bonusStats, raiseCosts,
         status.BaseAttack + status.WeaponAttack + status.LeftWeaponAttack, status.WeaponRefineAttack + status.LeftWeaponRefineAttack, status.MagicAttackMin,
         status.MagicAttackMax, status.Def, status.Def2, status.MDef, status.MDef2 - (status.Stats[ROWOW_STAT_VIT] / 2), status.Hit, status.Flee, status.Flee2 / 10,
         status.Critical / 10, (2000 - status.AttackMotion) / 10, isDevilBlind == true ? 1 : 0, std::max<int32>(1, status.Range),
-        PCCheckSkill(*identity, ROWOW_SKILL_AC_VULTURE), PCCheckSkill(*identity, ROWOW_SKILL_GS_SNAKEEYE), classKey);
+        PCCheckSkill(*identity, ROWOW_SKILL_AC_VULTURE), PCCheckSkill(*identity, ROWOW_SKILL_GS_SNAKEEYE), classKey, canRaise);
     WorldPacket data;
     ChatHandler::BuildChatPacket(data, CHAT_MSG_SYSTEM, LANG_ADDON, nullptr, nullptr, addonMessage);
     player->SendDirectMessage(&data);

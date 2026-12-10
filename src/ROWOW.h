@@ -22,6 +22,11 @@
 // forth, a job change or a guise coming back as the other sex), and RO's Sex, job change and partner checks read the look's
 class Unit;
 unsigned char ROWOWGetOwnGender(Unit const* unit);
+// MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): a player's gender in one world (an MWWorld), for a reader that belongs to a world other than Midgard or
+// Azeroth (ROWOWGetOwnGender becomes the Midgard identity's gender in 18.6; an Azeroth reader reads Player::GetNativeGender directly).  Today the
+// native gender, for every world.  A null player gives GENDER_NONE
+class Player;
+unsigned char ROWOWGetWorldGender(Player const* player, unsigned char world);
 
 #include "Common.h"
 #include "DatabaseEnvFwd.h"
@@ -2528,6 +2533,26 @@ struct ROWOWClassLink
     uint32 LinkedAt = 0;
     uint8 Source = 0;
 };
+// MW-DEV chunk 31-B23-F (TODO T547; B23-PROOF F-6): a lent part's class facts as they stood when it stopped lending (ShedLentPart), for the session
+// update to report to its class record (UpdateClassIdentity: ReportShedLentParts).  Memory only, never saved: a logout drops it, and that identity's
+// next load corrects its record (the body's drift guard, or the lent load's check)
+struct ROWOWLentReport
+{
+    ObjectGuid::LowType IdentityID = 0;
+    uint32 BaseLevel = 1;
+    uint32 BaseExp = 0;
+    bool IsWaitLogged = false; // MW-DEV chunk R7a2 fix batch (R7a2-REVIEW N6): its WAITS_PRIMARY DEBUG line is written once, when the wait starts
+};
+// MW-DEV chunk 31-B23-F fix batch (B23F-REVIEW MUST-1, S-1, N-2): what a report of an identity's class facts did (ReportClassFacts, ReportClassProgress)
+enum ROWOWClassReportResult : uint8
+{
+    ROWOW_CLASS_REPORT_SKIPPED        = 0, // Nothing to report (the module off, no class, the class set not loaded, the identity not made or loaded)
+    ROWOW_CLASS_REPORT_AGREES         = 1, // The record already holds it
+    ROWOW_CLASS_REPORT_SENT           = 2, // SetClassProgress was called
+    ROWOW_CLASS_REPORT_DEFERRED       = 3, // A class switch is pending: IsReportPending is set (the pending block reports the body and the lent part)
+    ROWOW_CLASS_REPORT_WAITS_PRIMARY  = 4, // Not the body in use, and its class is the seated Primary: not reported until it is the body
+    ROWOW_CLASS_REPORT_UNLINKED       = 5, // Not the body in use, and its class no longer links to it: never reported (its facts are another identity's)
+};
 struct ROWOWClassLinks : public DataMap::Base
 {
     bool IsLoaded = false;
@@ -2567,6 +2592,11 @@ struct ROWOWClassLinks : public DataMap::Base
     // Cleared when a load or drop finishes, or when nothing is wanted and nothing is loaded
     bool IsLentSelectPending = false;
     uint64 LentRetryTick = 0;
+    // MW-DEV chunk 31-B23-F (TODO T547): IsLentCheckPending, a made lent part was loaded (LoadLentIdentity): its class record is compared with it by the
+    // session update (CheckLentClassProgressAtLoad), as IsCheckPending does for the body.  LentReportsByClassID, by class ID: a made part that stopped
+    // lending (ShedLentPart, both drops), whose record the session update brings to its facts (ReportShedLentParts).  Memory only; the world thread
+    bool IsLentCheckPending = false;
+    std::map<uint16, ROWOWLentReport> LentReportsByClassID;
     // A trigger: the class is looked at again at once (its back-off cleared)
     void RequestAdoption(uint16 classID)
     {
@@ -2765,6 +2795,9 @@ public:
     uint32 ConfigGroundSnapCheckIntervalInMS = 1000;
     float ConfigGroundSnapTolerance = 0.15f;
     uint32 ConfigCorpseTimeInMS = 3000; // How long a monster's body stays, as RO's fades
+    // MW-DEV chunk R7a2 (O-281, default per O-091/O-140; T575): ROWOW.StatusPointsAnywhere, read at the config load.  1 (default): status points are spent
+    // out of the form too (.ro statup, CanRaiseROStatusNow; ROWOWSTATUS field 12 says 1).  0: read-only out of the form, as R7a built it
+    bool ConfigIsStatusPointsAnywhere = true;
     bool ConfigIsWeightLimited = false; // ROWOW.WeightLimit: RO's weight limit (Nathan 2026-11-10: none).  A character has none in any case (nothing
                                         // weighs anything: scripts' Weight is 0, checkweight passes, no overweight status); this is the cart's
     float CellSize = 1.05f; // Yards in an RO cell (from the map grids), for placing skill cells off the RO maps
@@ -3384,9 +3417,20 @@ public:
     // Tells the client's RO interface the identity's levels, exp, stats and status (the RO_Identity addon, ROWOWSTATUS prefix).  MW-DEV chunk R7a
     // (research 15e W.2, D641; R7a-PLAN 2.2): out of the form too, worked out at the send, for the identity in use when it is the linked identity of the
     // active seated Ragnarok class (CanSendROStatusOutOfForm); then a trailing field 11, that seat's class key (GetROStatusClassKey).  Memory only: never
-    // GetIdentity (no lazy load, no database).  isRequest: .ro status and .ro sync, which reuse an out-of-form status worked out less than 1 s before
+    // GetIdentity (no lazy load, no database).  isRequest: .ro status and .ro sync, which reuse an out-of-form status worked out less than 1 s before.
+    // MW-DEV chunk R7a2: then field 12, "1" when the status points can be spent where the player is (in the form; out of it with
+    // ROWOW.StatusPointsAnywhere), else "0": a capability, not "now" (the swap's own send goes out while its select is still pending).  MW-DEV chunk
+    // F-2 (R7a2-PROOF F-2): out of the form also "0" while a form's leave is under way (IsROFormLeaveUnderWay), as CanRaiseROStatusNow
     void SendROStatusToClient(Player* player, bool isRequest = false);
     bool CanSendROStatusOutOfForm(Player* player, ROWOWIdentity const& identity) const;
+    // MW-DEV chunk R7a2 (O-281; B23's CanSpendROSkillsNow as the model): .ro statup's test.  In the form: true (as before).  Out of it: the switch
+    // (ROWOW.StatusPointsAnywhere), the status sendable out of the form (CanSendROStatusOutOfForm: made, not 0, the active seat's linked identity, login
+    // decided, worn set in use) and nothing waiting (CanSpendROSkillsNow: no identity select, no form entry).  The body only: .ro statup names no class,
+    // and a lent part has no status block.  Memory only.  MW-DEV chunk F-2 (R7a2-PROOF F-2): nor during the form's leave (a transfer's hold, a reset)
+    bool CanRaiseROStatusNow(Player* player, ROWOWIdentity const& identity) const;
+    // MW-DEV chunk F-2 fix batch (F2DEP-REVIEW N2, N3): a form's leave under way: any game form's transfer hold (IsGameFormHeld, set by the core's forced
+    // leave until the arrival) or .ro identity reset's leave (IsLeavingForReset).  The one term CanRaiseROStatusNow and field 12 share.  Memory only
+    static bool IsROFormLeaveUnderWay(Player const* player, ROWOWIdentity const& identity);
     // The active seated Ragnarok class's key (the Primary's, else the Secondary's: GetActiveROClassID's seat) when its class is the identity's ClassID,
     // else 0.  The record's key, never assumed equal to the class id (35-R1b)
     static uint32 GetROStatusClassKey(Player const* player, ROWOWIdentity const& identity);
@@ -3436,7 +3480,10 @@ public:
     uint16 GetIdentityClassID(Player* player, ObjectGuid::LowType identityID); // The class an identity is linked to, 0 for none
     static uint16 GetActiveROClassID(Player const* player); // The Ragnarok class in the Primary or the Secondary slot, 0 for none
     void SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& identity); // GetIdentity's: the active class's identity is the one loaded
-    void ReportClassProgress(Player* player, ROWOWIdentity const& identity); // The linked identity's base level and exp to its class record
+    // The linked identity's base level and exp to its class record.  MW-DEV chunk 31-B23-F fix batch: ReportClassFacts, the same from kept facts, with
+    // the one rule for an identity that is not the body in use (its class still linked to it, and not the seated Primary)
+    ROWOWClassReportResult ReportClassProgress(Player* player, ROWOWIdentity const& identity);
+    ROWOWClassReportResult ReportClassFacts(Player* player, ObjectGuid::LowType identityID, uint16 classID, uint32 baseLevel, uint32 baseExp);
     void UpdateClassIdentity(Player* player); // The player's update: the checks and the identity select a load or a switch left pending
     // D45: a linked identity's next step only.  MW-DEV chunk R1 (research 32 D1502, D1503): an adult to the next adult, a Baby to the next Baby (not a
     // transcendent step), an adult to the Baby job of its own step only when fromAdoption (PCAdoption alone), a Baby to an adult never
@@ -3534,6 +3581,11 @@ public:
     bool IsLentOnlyHomunculusSkillRefused(Player* player, uint16 skillID) const;
     static bool IsSkillTreeVariableName(std::string const& lowerName); // ROWOW_Progression.cpp: the variables the tree reads (35-R1b's set)
     void CheckClassProgressAtLoad(Player* player, ROWOWIdentity& identity);
+    // MW-DEV chunk 31-B23-F (TODO T547): the lent part's record.  CheckLentClassProgressAtLoad: a made lent part just loaded and its record compared (INFO,
+    // not ERROR: a lent record legitimately lags until its first lent report); ReportShedLentParts: the facts of parts that stopped lending, reported.
+    // Both from UpdateClassIdentity only (in the world, no class switch pending, the world thread with the maps idle)
+    void CheckLentClassProgressAtLoad(Player* player, ROWOWIdentity const& lent);
+    void ReportShedLentParts(Player* player, ROWOWIdentity const& identity, ROWOWClassLinks& links);
     bool SetClassLevelFromCore(Player* player, uint16 classID, uint8 level, std::string* refusal);
     bool CanSwitchROClass(Player* player, uint8 slot, uint16 toClassID, std::string& reason, bool border = false);
     // MW-DEV stage 10 chunk 10.5 (MWDevNotes research 15 section 5.3, R8): a Ragnarok class closed by a change of roles or alignment (the handler's

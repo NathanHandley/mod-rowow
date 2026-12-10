@@ -3323,6 +3323,17 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     // off the body put away (before its save below, so the row is saved without it).  The part stays on the body until the erase, so the save's hook
     // writes it in the same transaction (AppendLentIdentityRows), counted under its own ID too.  The swap's L2 load below reads the new body's part
     ObjectGuid::LowType lentPutAwayID = 0;
+    // MW-DEV chunk 31-B23-F fix batch (B23F-REVIEW N-1): a kept lent report of the body put away (shed, then made the body by an arrival swap, then put
+    // away by another with no settled session update between) takes the body's facts now, so ReportShedLentParts never writes older ones over a
+    // record its own reports moved since
+    if (identity->Exists == true && identity->IdentityID != 0)
+        if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+            for (auto& reportPair : links->LentReportsByClassID)
+                if (reportPair.second.IdentityID == identity->IdentityID)
+                {
+                    reportPair.second.BaseLevel = identity->BaseLevel;
+                    reportPair.second.BaseExp = identity->BaseExp;
+                }
     if (identity->Lent != nullptr)
     {
         ShedLentPart(player, *identity, "the swap");
@@ -3556,6 +3567,11 @@ bool ROWOWMod::LoadLentIdentity(Player* player, ROWOWIdentity& body, ObjectGuid:
     }
     lent->AreRowsLoaded = true;
     PCCalcSkillTree(*lent, body.BaseLevel); // Q3: at the body's base level
+    // MW-DEV chunk 31-B23-F (TODO T547; B23-PROOF F-6): a made part's class record is compared with it (the body's IsCheckPending, for the lent part) by
+    // the session update, never here: the arrival (L1) and its swap run with the character in no map, and a class switch may be pending
+    if (lent->Exists == true)
+        if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+            links->IsLentCheckPending = true;
     body.Lent = std::move(lent);
     return true;
 }
@@ -3657,6 +3673,13 @@ void ROWOWMod::ShedLentPart(Player* player, ROWOWIdentity& body, char const* why
     // Peco, falcon and cart check then waits for the merged set with the new part, so a cart the new part also allows is not taken off for nothing
     if (body.Lent == nullptr)
         return;
+    // MW-DEV chunk 31-B23-F (TODO T547; B23-PROOF F-6): a made part's facts are kept for its class record before the part goes (both drops: here for
+    // UpdateLentIdentity and the swap).  A report deferred by a class switch that also ended the lend is so never lost.  Never reported here: the
+    // swap may run at an arrival (no map) and a switch may be pending; the session update reports it (ReportShedLentParts), and a later shed of the
+    // same class replaces the entry (newer facts).  Memory only
+    if (body.Lent->Exists == true && body.Lent->ClassID != 0 && body.Lent->IdentityID != 0)
+        if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+            links->LentReportsByClassID[body.Lent->ClassID] = ROWOWLentReport{ body.Lent->IdentityID, body.Lent->BaseLevel, body.Lent->BaseExp };
     body.Lent->IsLentDetached = true;
     body.LentSkillLevelsByID.clear();
     LOG_INFO("module.ROWOW", "{} ({}): the lent identity {} lends nothing from now on, for {}", player->GetName(), player->GetGUID().GetCounter(), body.Lent->IdentityID,
@@ -4336,6 +4359,9 @@ Item* ROWOWMod::GetIdentityEquippedItem(Player* player, uint32 equipPosition) co
     return nullptr;
 }
 
+// MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): this is the Midgard gender, the Ragnarok character's.  Today a player's native gender; 18.6 makes it the
+// Midgard identity's (18.3's Player::GetIdentityGender(MW_WORLD_MIDGARD)).  A reader that belongs to another world must not use it: it reads
+// ROWOWGetWorldGender for that world, or the native gender for Azeroth (world 0)
 unsigned char ROWOWGetOwnGender(Unit const* unit)
 {
     if (unit == nullptr)
@@ -4343,4 +4369,16 @@ unsigned char ROWOWGetOwnGender(Unit const* unit)
     if (Player const* player = unit->ToPlayer())
         return player->GetNativeGender();
     return unit->getGender(); // a creature: its display's
+}
+
+unsigned char ROWOWGetWorldGender(Player const* player, unsigned char world)
+{
+    // MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): a player's gender in one world.  Today the native gender, for every world (behavior-neutral: the same
+    // answer ROWOWGetOwnGender gives a player).  Once 18.3 lands, the native gender line becomes player->GetIdentityGender(world), with no fallback
+    // of its own; the null check stays.  18.3's reader never fails (a world with no identity row gives the native gender; read from memory, no query;
+    // callable wherever the player can be read)
+    (void)world;
+    if (player == nullptr)
+        return GENDER_NONE;
+    return player->GetNativeGender();
 }
