@@ -55,9 +55,18 @@ namespace
     }
 
     // MW-DEV4 homline: a text field of ROWOWHOMSTATUS (the name, the class name) with HomChangeName's bad bytes (control bytes, a tab among them, and
-    // DEL) made spaces, so no field splits the line or cuts it.  A rename never lets one in, but a saved row's name is read as it is (LoadIdentityFollowers)
+    // DEL) made spaces, so no field splits the line or cuts it.  A rename never lets one in, but a saved row's name is read as it is (LoadIdentityFollowers),
+    // so it is also cut to a rename's 23 bytes, never inside a UTF-8 character (HOMLINE-REVIEW S1: the line stays under the 255-byte addon limit)
     std::string GetHomStatusText(std::string text)
     {
+        size_t constexpr maxBytes = 23;
+        if (text.size() > maxBytes)
+        {
+            size_t cut = maxBytes;
+            while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xc0) == 0x80) // text[cut] continues a character: cut before its lead byte
+                --cut;
+            text.resize(cut);
+        }
         for (char& character : text)
             if ((static_cast<unsigned char>(character) & 0xe0) == 0 || static_cast<unsigned char>(character) == 0x7f)
                 character = ' ';
