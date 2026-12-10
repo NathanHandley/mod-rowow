@@ -23,6 +23,7 @@
 #include "Item.h"
 #include "Log.h"
 #include "MWClasses.h"
+#include "MWModuleGuardians.h"
 #include "MWWorlds.h"
 #include "Mail.h"
 #include "MailScript.h"
@@ -552,6 +553,16 @@ public:
         ROWOW->PetLeaveMap(player);
         ROWOW->FollowerLeaveMap(player, false);
         ROWOW->PartyRemoveMember(player);
+    }
+
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 4; E:\MW\SHARED.md section 11 "Module guardians"): a press on the stock pet bar or frame for a module guardian of world 1
+    // (the homunculus, summon properties 6991) is mod-rowow's, always answered (ROWOWMod::HomPetCommand); another world's is its module's.  This script has
+    // no hook list, so PLAYERHOOK_ON_BEFORE_PET_COMMAND is on with the rest
+    bool OnPlayerBeforePetCommand(Player* player, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target, Position const* /*dest*/) override
+    {
+        if (player == nullptr || pet == nullptr || MWModuleGuardians::GetWorld(pet) != MW_WORLD_MIDGARD)
+            return false;
+        return ROWOW->HomPetCommand(player, pet, flag, actionOrSpell, target);
     }
 
     bool OnPlayerCanRegenerate(Player* player) override
