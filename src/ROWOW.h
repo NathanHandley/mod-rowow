@@ -3443,7 +3443,9 @@ public:
     void RespawnAtSavePoint(Player* player);
     void PCSetRestartValue(Player* player); // pc_setrestartvalue's normal resurrection: back to life with the restart HP and SP
 
-    // Tells the client's RO interface (the RO_Identity addon) whether the player is in the form, under the ROWOWFORM prefix
+    // Tells the client's RO interface (the RO_Identity addon) whether the player is in the form, under the ROWOWFORM prefix.  Senders: CompleteROFormChange
+    // and .ro sync (each with a ROWOWSTATUS after it), and MW-DEV chunk N6: UseClassIdentity's swap to a body with no status to send (a 0 alone, so the
+    // addon clears canRaise: F2DEP-REVIEW N6)
     void SendROFormStateToClient(Player* player) const;
 
     // Tells the client to forget the character's spells and shows the form's action bars.  A far teleport sends the character's own
