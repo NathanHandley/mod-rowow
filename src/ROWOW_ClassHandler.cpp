@@ -478,6 +478,9 @@ namespace
 
         // D368; MW-DEV4 chunk R8b-1: the one source the worn index's switch reads too (ROWOWMod::IsWornIndexFromClass), still 0 until R8a
         uint32 GetEquipmentGroupMask(uint16 /*classId*/) const override { return ROWOWMod::GetROClassEquipmentGroupMask(); }
+        // MW-DEV4 R8b (R8a-5, T824): Midgard's ammunition is equipment group 21's (a class container place, used up through the core's
+        // ConsumeClassContainerItemInEffect), never PLAYER_AMMO_ID's.  Inert while GetROClassEquipmentGroupMask() is 0: the core strips 21 from the mask
+        bool HasAmmunitionGroup() const override { return true; }
         // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item in a Ragnarok class's group, by RO's rules for that class (job, level, gender).  The core asks it
         // only for a group of the mask above, so not while it is 0.  MW-DEV4 R8b rebase (R8a-1 W1): the 5-argument form the core asks; atLoad (already
         // worn, or a probe) skips the level, as the core skips RequiredLevel then.  The using-declaration keeps the 4-argument form visible (the base's)

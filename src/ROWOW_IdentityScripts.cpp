@@ -1051,6 +1051,42 @@ public:
         return false;
     }
 
+    bool OnPlayerCanHoldOffHandWeapon(Player* player, ItemTemplate const* proto) override
+    {
+        // MW-DEV4 R8b (R8a-4 W5): an RO weapon may go in the off hand without Dual Wield when a Midgard class of the set is of a dual wield line
+        // (pc_equippoint_sub's Assassin, as PCEquipPoint tests it), judged by the line's end job, either gender's.  The core asks this during
+        // LoadFromDB (_LoadInventory), before any identity exists: the class set, the registry, the job table and the proto only.  The job table
+        // has no dual wield ASPD (BaseASPDByWeaponType stops at ROWOW_WEAPON_TYPE_MAX), so the item job name decides.  Which RO weapon may go there
+        // is RO's own equip rule's (CanEquipROItemFromCore, PCEquipPoint).  Nothing while GetROClassEquipmentGroupMask() is 0
+        if (ROWOW->IsEnabled == false || ROWOWMod::GetROClassEquipmentGroupMask() == 0 || player == nullptr || proto == nullptr ||
+            proto->World != MW_WORLD_MIDGARD || player->GetClassSet().loaded == false)
+            return false;
+        auto isDualWieldJob = [](uint16 jobID)
+        {
+            ROWOWJob const* job = jobID != 0 ? ROWOW->GetJob(jobID) : nullptr;
+            return job != nullptr && job->ItemJobIndex >= 0 && strcmp(ROWOWItemJobNames[job->ItemJobIndex], "Assassin") == 0;
+        };
+        for (MWActiveClass const& slot : player->GetClassSet().slots)
+        {
+            if (slot.IsSet() == false || slot.cls.world != MW_WORLD_MIDGARD)
+                continue;
+            std::vector<MWClassStage> const& stages = sMWClassMgr->GetClassStages(slot.cls);
+            if (stages.empty() == true)
+            {
+                if (isDualWieldJob(slot.cls.id) == true)
+                    return true;
+                continue;
+            }
+            MWClassStage const* end = &stages.front();
+            for (MWClassStage const& stage : stages)
+                if (stage.Step > end->Step)
+                    end = &stage;
+            if (isDualWieldJob(end->StageId) == true || isDualWieldJob(end->StageIdFemale) == true)
+                return true;
+        }
+        return false;
+    }
+
     bool OnPlayerCanUnequipItem(Player* player, uint16 pos, bool /*swap*/) override
     {
         // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item in a Ragnarok class's stock slot comes off only when the player may (the NPC run, PCCantAct in
