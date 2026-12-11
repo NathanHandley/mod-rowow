@@ -4040,6 +4040,7 @@ public:
             return false;
         if (mode == "on")
         {
+            player->CustomData.GetDefault<ROWOWGMFormOffHold>("ROWOWGMFormOffHold")->IsSet = false; // MW-DEV4 (T831)
             // MW-DEV stage 10 chunk 10.2: only on a Ragnarok map, where the form stays (off one the arrival's safety net ended it at once, before the
             // client answered the form's action bar, and the character's saved bar was deleted: TODO T152 e); the core refuses it there too
             if (ROWOW->IsROMap(player->GetMapId()) == false)
@@ -4055,7 +4056,13 @@ public:
             }
         }
         else if (mode == "off")
+        {
+            // MW-DEV4 (T831): held off on this map, or the core's game-form layer turns it straight back on (WantsGameForm)
+            ROWOWGMFormOffHold* hold = player->CustomData.GetDefault<ROWOWGMFormOffHold>("ROWOWGMFormOffHold");
+            hold->IsSet = true;
+            hold->MapID = player->GetMapId();
             ROWOW->LeaveROForm(player);
+        }
         else
             return false;
         return true;

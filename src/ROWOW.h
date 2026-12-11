@@ -2706,6 +2706,14 @@ struct ROWOWLoginRefusal : public DataMap::Base
 };
 // MW-DEV chunk W3b (fix batch N2): the D586 refusal's notification, sent once a second at most (the core asks a bank or an equip test more than once
 // per move)
+// MW-DEV4 (T831): GM .ro form off's test hold.  The core's game-form layer puts the form back on a Ragnarok map (WantsGameForm), so the hold keeps it off
+// on the map it was set on, until .ro form on, another map or a logout (the player's CustomData goes with the session)
+struct ROWOWGMFormOffHold : public DataMap::Base
+{
+    uint32 MapID = 0;
+    bool IsSet = false;
+};
+
 struct ROWOWBagRefusalNotice : public DataMap::Base
 {
     uint32 SentAtMS = 0;

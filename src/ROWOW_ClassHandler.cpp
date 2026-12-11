@@ -304,7 +304,13 @@ namespace
 
         bool WantsGameForm(Player* player, uint32 mapId) const override
         {
-            return player != nullptr && ROWOW->IsEnabled == true && ROWOW->IsROMap(mapId) == true;
+            if (player == nullptr || ROWOW->IsEnabled == false || ROWOW->IsROMap(mapId) == false)
+                return false;
+            // MW-DEV4 (T831): GM .ro form off's test hold, on the map it was set on
+            if (ROWOWGMFormOffHold const* hold = player->CustomData.Get<ROWOWGMFormOffHold>("ROWOWGMFormOffHold"))
+                if (hold->IsSet == true && hold->MapID == mapId)
+                    return false;
+            return true;
         }
 
         void EnterGameFormNow(Player* player) override
