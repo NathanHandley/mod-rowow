@@ -874,6 +874,15 @@ void ROWOWMod::BattleConsumeAmmo(Player* sd, uint16 skillID, uint16 skillLevel)
         count = skillCount > 0 ? uint32(skillCount) : 1;
     }
     bool isLastAmmo = ammoItem->GetCount() <= count;
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.5, R8a-5 W6): the worn ammunition is group 21's stack in its class container: the core uses it up (at 0 it
+    // destroys the stack and brings what is in effect up to date); the index follows at once (the last one: as below, RefreshROForm)
+    if (IsWornIndexFromClass() == true && ammoItem->IsEquipped() == false)
+    {
+        sd->ConsumeClassContainerItemInEffect(ROWOW_EQUIP_GROUP_AMMO, count);
+        if (isLastAmmo == true)
+            UpdateWornIndexFromClass(sd, *GetIdentity(sd));
+        return;
+    }
     sd->DestroyItemCount(ammoItem, count, true);
     if (isLastAmmo == true)
     {

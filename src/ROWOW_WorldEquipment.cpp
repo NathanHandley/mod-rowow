@@ -32,6 +32,7 @@
 #include "MWClasses.h"
 #include "MWWorlds.h"
 #include "Player.h"
+#include "ScriptMgr.h"
 
 #include "ROWOW.h"
 
@@ -202,11 +203,13 @@ uint8 ROWOWMod::GetROEquipGroupOfLocations(uint32 locations)
 uint32 ROWOWMod::GetROCoveredGroupMaskOfLocations(uint32 locations)
 {
     // Only a headgear covers (its other head positions' groups): 0x0300 in Head covers Neck, 0x0301 (full face) Neck and Shoulder, 0x0201 in Neck
-    // Shoulder.  A two-handed weapon's off hand is the stock INVTYPE_2HWEAPON's, ammunition covers nothing (R8b-PLAN section 2)
+    // Shoulder.  A two-handed weapon's off hand is the stock INVTYPE_2HWEAPON's, ammunition covers nothing (R8b-PLAN section 2).  MW-DEV4 chunk R8b-3
+    // (review NIT 3): only the real head positions cover (each group's own Position), so a costume 0x0C00 in Head covers nothing and never leaves a
+    // real Neck item out.  The class handler's GetCoveredGroupMask answers this to the core
     uint8 group = GetROEquipGroupOfLocations(locations);
     uint32 coveredMask = 0;
     for (uint8 head = 0; head < ROWOWHeadGroupCount; head++)
-        if (ROWOWEquipGroups[head].Group != group && group < ROWOWEquipGroups[ROWOWHeadGroupCount].Group && (locations & ROWOWEquipGroups[head].Positions) != 0)
+        if (ROWOWEquipGroups[head].Group != group && group < ROWOWEquipGroups[ROWOWHeadGroupCount].Group && (locations & ROWOWEquipGroups[head].Position) != 0)
             coveredMask |= uint32(1) << ROWOWEquipGroups[head].Group;
     return coveredMask;
 }
@@ -245,6 +248,9 @@ void ROWOWMod::RebuildWornIndexFromClass(Player* player, ROWOWIdentity& identity
     // MW-DEV4 chunk R8b-1 (R8b-PLAN 3.2): the derived index.  Only what the class wears counts (its chosen groups), as in WoW.  A group the worn headgear
     // covers, or an item whose positions are already taken, is left out with an error (the core refuses both from R8a on: A1, INVTYPE_2HWEAPON)
     identity.ItemGUIDsByEquipPosition.clear();
+    // MW-DEV4 chunk R8b-3: every build is the baseline OnPlayerUpdate's backstop compares with (CheckWornIndexFromClass)
+    identity.WornIndexSignature = GetWornIndexSignature(player, identity);
+    identity.IsWornIndexBuilt = true;
     uint8 classSlot = GetWornClassSlot(player, identity);
     if (classSlot >= MAX_MW_CLASS_SLOTS)
         return;
@@ -275,6 +281,89 @@ void ROWOWMod::RebuildWornIndexFromClass(Player* player, ROWOWIdentity& identity
         coveredGroupMask |= GetROCoveredGroupMaskOfLocations(equipPosition);
         identity.ItemGUIDsByEquipPosition[equipPosition] = item->GetGUID().GetCounter();
     }
+}
+
+uint64 ROWOWMod::GetWornIndexSignature(Player const* player, ROWOWIdentity const& identity)
+{
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3, the backstop): what RebuildWornIndexFromClass reads, as one number (11 groups; cheap enough for each update)
+    uint8 classSlot = GetWornClassSlot(player, identity);
+    uint64 signature = 0x9E3779B97F4A7C15ull ^ classSlot;
+    if (classSlot >= MAX_MW_CLASS_SLOTS)
+        return signature;
+    for (ROWOWEquipGroupPositions const& entry : ROWOWEquipGroups)
+    {
+        Item const* item = nullptr;
+        if (player->GetEquipmentChoice(entry.Group) == classSlot + 1)
+            item = entry.Group < MW_EQUIP_GROUP_NO_STOCK_FIRST ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, entry.Group) :
+                player->GetClassContainerItemInEffect(entry.Group);
+        signature = (signature * 1000003ull) ^ (item != nullptr ? uint64(item->GetGUID().GetCounter()) : 0ull);
+    }
+    return signature;
+}
+
+Item* ROWOWMod::GetWornItemOfSlot(Player* player, ROWOWIdentity const& identity, uint8 slot) const
+{
+    uint32 equipPosition = GetWornEquipPositionOfSlot(identity, slot);
+    auto itemGUIDIter = equipPosition != 0 ? identity.ItemGUIDsByEquipPosition.find(equipPosition) : identity.ItemGUIDsByEquipPosition.end();
+    return itemGUIDIter != identity.ItemGUIDsByEquipPosition.end() ? GetWornItem(player, itemGUIDIter->second) : nullptr;
+}
+
+InventoryResult ROWOWMod::TakeWornItemOffFromClass(Player* player, Item* item, bool isAsked, uint8 bag, uint8 bagSlot)
+{
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.5): MoveWornItemOff's rule for the class's equipment.  Group 21 (ammunition, in effect in its class container):
+    // the core's take-off (it may refuse, e.g. in combat: then the stack stays worn).  A stock slot: the place asked (else, forced, anywhere), the
+    // player's ask also by the stock unequip rules (CanUnequipItem: combat, the hooks); forced with no room, by mail (the core's own covered take-off
+    // pattern, Player::_AutoUnequipCoveredIfNeed).  The caller holds the forced scope for a forced one
+    if (item == nullptr)
+        return EQUIP_ERR_ITEM_NOT_FOUND;
+    if (item->IsEquipped() == false)
+    {
+        uint8 classSlot = GetWornClassSlot(player, *GetIdentity(player));
+        if (classSlot >= MAX_MW_CLASS_SLOTS || player->GetClassContainerItemInEffect(ROWOW_EQUIP_GROUP_AMMO) != item)
+            return EQUIP_ERR_ITEM_NOT_FOUND;
+        InventoryResult result = player->TakeOffClassEquipmentItem(classSlot, ROWOW_EQUIP_GROUP_AMMO, bag, bagSlot);
+        if (result != EQUIP_ERR_OK && isAsked == false && bag != NULL_BAG)
+            result = player->TakeOffClassEquipmentItem(classSlot, ROWOW_EQUIP_GROUP_AMMO);
+        if (result != EQUIP_ERR_OK && isAsked == false)
+            LOG_INFO("module.ROWOW", "TakeWornItemOffFromClass: {}'s worn ammunition {} (entry {}) could not come off ({}): it stays worn", player->GetName(),
+                item->GetGUID().GetCounter(), item->GetEntry(), uint32(result));
+        return result;
+    }
+    uint8 const slot = item->GetSlot();
+    ItemPosCountVec dest;
+    InventoryResult result = player->CanStoreItem(bag, bagSlot, dest, item, false);
+    if (result != EQUIP_ERR_OK && isAsked == false && bag != NULL_BAG)
+    {
+        dest.clear();
+        result = player->CanStoreItem(NULL_BAG, NULL_SLOT, dest, item, false);
+    }
+    if (result == EQUIP_ERR_OK && isAsked == true)
+        result = player->CanUnequipItem(item->GetPos(), false);
+    // Review N1: RemoveItem and MoveItemFromInventory fire no OnPlayerUnequip, so it is fired here, as the core's own take-offs do by hand
+    // (Player::WearClassEquipmentItem).  The core's covered take-off tries _SendStockItemHome before the mail; that is private to the core
+    if (result == EQUIP_ERR_OK)
+    {
+        player->RemoveItem(INVENTORY_SLOT_BAG_0, slot, true);
+        sScriptMgr->OnPlayerUnequip(player, item);
+        player->StoreItem(dest, item, true);
+        return EQUIP_ERR_OK;
+    }
+    if (isAsked == true)
+        return result;
+    std::string itemName = item->GetTemplate()->Name1;
+    LOG_INFO("module.ROWOW", "TakeWornItemOffFromClass: {}'s worn item {} (entry {}) came off stock slot {} with no room in the bags, sent by mail", player->GetName(),
+        item->GetGUID().GetCounter(), item->GetEntry(), slot);
+    player->MoveItemFromInventory(INVENTORY_SLOT_BAG_0, slot, true);
+    sScriptMgr->OnPlayerUnequip(player, item);
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    item->DeleteFromInventoryDB(trans);
+    item->SaveToDB(trans);
+    MailDraft draft("Ragnarok Online", "Your bags had no room for this when it came off, so it was sent to you here.");
+    draft.AddItem(item);
+    draft.SendMailTo(trans, MailReceiver(player), MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM));
+    CharacterDatabase.CommitTransaction(trans);
+    ChatHandler(player->GetSession()).SendSysMessage(fmt::format("Your {} came off and was sent to you by mail: there was no room in your bags.", itemName));
+    return EQUIP_ERR_OK;
 }
 
 void ROWOWMod::RebuildWornEquipment(Player* player, ROWOWIdentity& identity) const
@@ -449,10 +538,31 @@ uint32 ROWOWMod::GetWornEquipPositionOfSlot(ROWOWIdentity const& identity, uint8
 uint32 ROWOWMod::GetWornItemCount(Player* player, uint32 itemTemplateID) const
 {
     uint32 count = 0;
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.5): from the class's equipment, by the index
+    if (IsWornIndexFromClass() == true)
+    {
+        if (ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"))
+            for (auto const& itemGUIDByEquipPosition : identity->ItemGUIDsByEquipPosition)
+                if (Item* item = GetWornItem(player, itemGUIDByEquipPosition.second); item != nullptr && item->GetEntry() == itemTemplateID)
+                    count += item->GetCount();
+        return count;
+    }
     for (uint8 slot = 0; slot < ROWOW_WORN_SLOT_COUNT; slot++)
         if (Item* item = player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, slot))
             if (item->GetEntry() == itemTemplateID)
                 count += item->GetCount();
+    return count;
+}
+
+uint32 ROWOWMod::GetCarriedROItemCount(Player* player, uint32 itemTemplateID, bool isTradeSkipped) const
+{
+    // MW-DEV4 chunk R8b-3 (review M3): the core's GetItemCount counts stock slots 0-18 too, which the class's equipment index (GetWornItemCount) has
+    if (IsWornIndexFromClass() == false)
+        return player->GetItemCount(itemTemplateID);
+    uint32 count = 0;
+    for (Item* item : GetCarriedItems(player))
+        if (item->GetEntry() == itemTemplateID && (isTradeSkipped == false || item->IsInTrade() == false))
+            count += item->GetCount();
     return count;
 }
 
@@ -467,11 +577,19 @@ void ROWOWMod::DestroyWornItemCount(Player* player, uint32 itemTemplateID, uint3
     {
         if (count == 0)
             break;
-        Item* item = player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, GetWornSlot(equipPosition));
+        // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.5): the class's equipment by the index; worn ammunition (a class container item) is used up by the core
+        Item* item = IsWornIndexFromClass() == true ? GetIdentityEquippedItem(player, equipPosition) :
+            player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, GetWornSlot(equipPosition));
         if (item == nullptr || item->GetEntry() != itemTemplateID)
             continue;
         uint32 itemCount = std::min(count, item->GetCount());
         count -= itemCount;
+        if (IsWornIndexFromClass() == true && item->IsEquipped() == false)
+        {
+            player->ConsumeClassContainerItemInEffect(ROWOW_EQUIP_GROUP_AMMO, itemCount);
+            UpdateWornIndexFromClass(player, *identity);
+            continue;
+        }
         if (itemCount == item->GetCount())
             PCUnequipItem(player, equipPosition, 1 | ROWOW_UNEQUIP_IN_PLACE);
         player->DestroyItemCount(item, itemCount, true);
@@ -480,7 +598,11 @@ void ROWOWMod::DestroyWornItemCount(Player* player, uint32 itemTemplateID, uint3
 
 bool ROWOWMod::TopUpWornAmmo(Player* player, Item* ammo)
 {
-    // Ammo of the worn stack's kind joins it, up to a full stack (D6): from the item given, or from the bags.  True when any did
+    // Ammo of the worn stack's kind joins it, up to a full stack (D6): from the item given, or from the bags.  True when any did.  MW-DEV4 chunk R8b-3
+    // (R8a-5 W6): not for the class's equipment: the worn stack is a class container item the module never writes; the core's same-entry drop tops
+    // it up (WearClassEquipmentItem), and no top-up from the bags (WoW's ammo is not refilled either)
+    if (IsWornIndexFromClass() == true)
+        return false;
     Item* wornAmmo = GetIdentityEquippedItem(player, ROWOW_EQUIP_POSITION_AMMO);
     if (wornAmmo == nullptr)
         return false;

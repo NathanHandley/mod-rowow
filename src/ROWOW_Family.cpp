@@ -267,7 +267,7 @@ void ROWOWMod::RemoveWeddingRings(Player* player)
     // A worn ring is taken off where it's worn and destroyed there (the RO bags needn't be on the character: the partner can cause this)
     for (uint32 position : wornPositions)
     {
-        Item* ring = player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, GetWornSlot(position));
+        Item* ring = GetIdentityEquippedItem(player, position); // MW-DEV4 chunk R8b-3: by the index (world equipment or the class's equipment)
         PCUnequipItem(player, position, 1 | ROWOW_UNEQUIP_IN_PLACE);
         if (ring != nullptr)
         {

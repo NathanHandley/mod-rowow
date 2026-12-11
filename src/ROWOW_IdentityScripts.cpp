@@ -351,6 +351,70 @@ namespace
         return true;
     }
 
+    // MW-DEV4 chunk R8b-3 fix 2 (plan P3, proof round1 J5a): the bag place an auto-equip of a two-hander was answered for, and when.  RO_Identity
+    // follows a right-click and /equip or /equipslot (EquipItemByName) with ".ro wear <bag> <slot>" of that place, which now holds the displaced Main
+    // Hand item, or still the two-hander when it was refused: that one ".ro wear" is let go (ConsumeSlotEquipFollowUp; fix 3: a refusal's too, so its
+    // line is not sent twice).  The player's own thread
+    struct ROWOWSlotEquipFollowUp : public DataMap::Base
+    {
+        uint8 Bag = NULL_BAG;
+        uint8 Slot = NULL_SLOT;
+        uint64 TimeMS = 0;
+    };
+
+    constexpr uint64 ROWOW_SLOT_EQUIP_FOLLOW_UP_IN_MS = 2000;
+
+    void SetSlotEquipFollowUp(Player* player, uint8 bag, uint8 slot)
+    {
+        ROWOWSlotEquipFollowUp* followUp = player->CustomData.GetDefault<ROWOWSlotEquipFollowUp>("ROWOWSlotEquipFollowUp");
+        followUp->Bag = bag;
+        followUp->Slot = slot;
+        followUp->TimeMS = uint64(GameTime::GetGameTimeMS().count());
+    }
+
+    bool ConsumeSlotEquipFollowUp(Player* player, Item const* item)
+    {
+        ROWOWSlotEquipFollowUp* followUp = player->CustomData.Get<ROWOWSlotEquipFollowUp>("ROWOWSlotEquipFollowUp");
+        if (followUp == nullptr || followUp->TimeMS == 0 || item == nullptr)
+            return false;
+        bool const isFollowUp = followUp->Bag == item->GetBagSlot() && followUp->Slot == item->GetSlot() &&
+            uint64(GameTime::GetGameTimeMS().count()) - followUp->TimeMS <= ROWOW_SLOT_EQUIP_FOLLOW_UP_IN_MS;
+        followUp->TimeMS = 0;
+        return isFollowUp;
+    }
+
+    // MW-DEV4 chunk R8b-3 fix 2 (plan P3): a two-hander the client auto-equips is worn in Main Hand by RO's own path (PCEquipItem: the class's group 15
+    // through the core's swap, which sends the Off Hand item to the bags).  Fix 3 (proof round2 J5a): the client turns a two-hander dropped on Off Hand
+    // into a plain CMSG_AUTOEQUIP_ITEM (no slot named, destinationSlot NULL_SLOT), which no RO_Identity hook follows, so it was let go silently; a
+    // right-click sends the same packet.  Both are worn here, as a slot-named one to Off Hand.  Only in the form with the class equipment on (E1's
+    // mask), from a bag place only (as .ro wear).  .ro wear's NPC run test first (the forced scope skips it in the hook).  Its refusals send their
+    // own lines.  True when this answered the packet
+    bool WearAutoEquippedTwoHander(Player* player, Item* item, ROWOWItem const& roItem, uint8 destinationSlot)
+    {
+        uint8 const bag = item->GetBagSlot();
+        uint8 const slot = item->GetSlot();
+        if ((destinationSlot != EQUIPMENT_SLOT_OFFHAND && destinationSlot != NULL_SLOT) || ROWOWMod::IsWornIndexFromClass() == false ||
+            ROWOW->IsInROForm(player) == false || (roItem.Locations & ROWOW_EQUIP_POSITION_ARMS) != ROWOW_EQUIP_POSITION_ARMS ||
+            Player::IsInventoryPos(bag, slot) == false)
+            return false;
+        SetSlotEquipFollowUp(player, bag, slot);
+        if (ROWOW->IsItemUseBlockedByNpc(player) == true)
+        {
+            ChatHandler(player->GetSession()).SendSysMessage("You can't put this item on.");
+            player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr);
+            return true;
+        }
+        InventoryResult result = EQUIP_ERR_OK;
+        if (ROWOW->PCEquipItem(player, item, int32(ROWOW_EQUIP_POSITION_ARMS), &result) == true)
+            return true;
+        LOG_INFO("module.ROWOW", "{} ({}): a two-hander (entry {}) auto-equipped by the client was not worn in Main Hand (InventoryResult {})", player->GetName(),
+            player->GetGUID().GetCounter(), item->GetEntry(), uint32(result));
+        if (result != InventoryResult(ROWOW_EQUIP_ERR_SILENT))
+            ChatHandler(player->GetSession()).SendSysMessage("You can't put this item on.");
+        player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr); // the item unlocked on the client
+        return true;
+    }
+
     // MW-DEV chunk W3b (research 19 option B): an item move of any character, in the form or out of it (the carried sets are gone, and with them the
     // Ragnarok page's own bags and its move rules).  WoW's own equip of RO equipment is let go quietly (RB4), and an Adventurer's Bag at a bag place of a
     // selected Midgard class inventory only changes places with another bag place (RB3 re-expressed, D586: IsStartBagMoveRefused).  True when it's
@@ -390,6 +454,10 @@ namespace
             ROWOWItem const* roItem = ROWOW->GetROItem(item);
             if (roItem != nullptr && roItem->Locations != 0)
             {
+                // MW-DEV4 chunk R8b-3 fix 2 + fix 3 (plan P3): a two-hander auto-equipped with no slot named (a drop on Off Hand, a right-click) or sent
+                // to Off Hand by slot goes to Main Hand here
+                if (WearAutoEquippedTwoHander(player, item, *roItem, move.DestinationSlot) == true)
+                    return true;
                 // MW-DEV chunk T430 follow-up (Integrator, T456 Q1): out of the form one line (T461; O-275 answered by Nathan, T480); in the form RO_Identity wears it
                 // with .ro wear right after, so no line there.  The silent code either way (59 shows "cannot be disenchanted" on this client)
                 if (ROWOW->IsInROForm(player) == false)
@@ -1018,7 +1086,7 @@ public:
         ROWOW->SendWorldTravelSpellsToClient(player);
     }
 
-    bool OnPlayerCanEquipItem(Player* player, uint8 slot, uint16& /*dest*/, Item* pItem, bool /*swap*/, bool not_loading) override
+    bool OnPlayerCanEquipItem(Player* player, uint8 /*slot*/, uint16& dest, Item* pItem, bool /*swap*/, bool not_loading) override
     {
         // (A load puts back what is there, whatever these say)
         if (not_loading == false || pItem == nullptr)
@@ -1036,11 +1104,12 @@ public:
             ROWOW->SendAdventurersBagRefusal(player);
             return false;
         }
-        // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item put in a Ragnarok class's group (a stock slot or a class container: the core asks with the
-        // group) is judged by RO's equip rules, in the form or out of it, before the form's refusal below.  WoW and EQ items never take this branch,
-        // and no item does while GetROClassEquipmentGroupMask() is 0
-        if (ROWOW->IsEnabled == true && ROWOW->IsROClassEquipItem(slot, pItem) == true)
-            return ROWOW->CanEquipROItemFromCore(player, slot, pItem);
+        // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item put in a Ragnarok class's group (a stock slot or a class container) is judged by RO's equip
+        // rules, in the form or out of it, before the form's refusal below.  WoW and EQ items never take this branch, and no item does while
+        // GetROClassEquipmentGroupMask() is 0.  MW-DEV4 R8b rebase (R8a-1 W3): the core asks after FindEquipSlot, so dest is the resolved address
+        // ((INVENTORY_SLOT_BAG_0 << 8) | slot, or ((87 + class slot) << 8) | group), a right-click and an auto-equip's too
+        if (ROWOW->IsEnabled == true && ROWOW->IsROClassEquipItem(dest, pItem) == true)
+            return ROWOW->CanEquipROItemFromCore(player, dest, pItem);
         // The character's equipment slots aren't the form's (only bags can still go on)
         if (ROWOW->IsInROForm(player) == false)
             return true;
@@ -1050,10 +1119,48 @@ public:
         return false;
     }
 
+    bool OnPlayerCanHoldOffHandWeapon(Player* player, ItemTemplate const* proto) override
+    {
+        // MW-DEV4 R8b (R8a-4 W5): an RO weapon may go in the off hand without Dual Wield when a Midgard class of the set is of a dual wield line
+        // (pc_equippoint_sub's Assassin, as PCEquipPoint tests it), judged by the line's end job, either gender's.  The core asks this during
+        // LoadFromDB (_LoadInventory), before any identity exists: the class set, the registry, the job table and the proto only.  The job table
+        // has no dual wield ASPD (BaseASPDByWeaponType stops at ROWOW_WEAPON_TYPE_MAX), so the item job name decides.  Which RO weapon may go there
+        // is RO's own equip rule's (CanEquipROItemFromCore, PCEquipPoint).  Nothing while GetROClassEquipmentGroupMask() is 0
+        if (ROWOW->IsEnabled == false || ROWOWMod::GetROClassEquipmentGroupMask() == 0 || player == nullptr || proto == nullptr ||
+            proto->World != MW_WORLD_MIDGARD || player->GetClassSet().loaded == false)
+            return false;
+        auto isDualWieldJob = [](uint16 jobID)
+        {
+            ROWOWJob const* job = jobID != 0 ? ROWOW->GetJob(jobID) : nullptr;
+            return job != nullptr && job->ItemJobIndex >= 0 && strcmp(ROWOWItemJobNames[job->ItemJobIndex], "Assassin") == 0;
+        };
+        for (MWActiveClass const& slot : player->GetClassSet().slots)
+        {
+            if (slot.IsSet() == false || slot.cls.world != MW_WORLD_MIDGARD)
+                continue;
+            std::vector<MWClassStage> const& stages = sMWClassMgr->GetClassStages(slot.cls);
+            if (stages.empty() == true)
+            {
+                if (isDualWieldJob(slot.cls.id) == true)
+                    return true;
+                continue;
+            }
+            MWClassStage const* end = &stages.front();
+            for (MWClassStage const& stage : stages)
+                if (stage.Step > end->Step)
+                    end = &stage;
+            if (isDualWieldJob(end->StageId) == true || isDualWieldJob(end->StageIdFemale) == true)
+                return true;
+        }
+        return false;
+    }
+
     bool OnPlayerCanUnequipItem(Player* player, uint16 pos, bool /*swap*/) override
     {
         // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item in a Ragnarok class's stock slot comes off only when the player may (the NPC run, PCCantAct in
-        // the form), unless the module forces it (ROWOWForcedEquipScope).  Every other position and item passes; all of them while the mask is 0
+        // the form), unless the module forces it (ROWOWForcedEquipScope).  MW-DEV4 R8b rebase (R8a-3 W4): the core also asks for an item in effect in a
+        // class container (pos ((87 + class slot) << 8) | group), and never for its own forced moves.  Every other position and item passes; all of them
+        // while the mask is 0
         if (ROWOW->IsEnabled == false || player == nullptr)
             return true;
         return ROWOW->CanUnequipROItemFromCore(player, pos);
@@ -3755,6 +3862,11 @@ public:
         Item* item = ROWOWMod::GetItemByClientPosition(player, bag, slot);
         ROWOWItem const* roItem = ROWOW->GetROItem(item);
         if (roItem == nullptr || roItem->Locations == 0)
+            return true;
+        // MW-DEV4 chunk R8b-3 fix 2 (plan P3): RO_Identity's .ro wear right after an auto-equip of a two-hander from this bag place, which the server
+        // answered (WearAutoEquippedTwoHander), names the displaced item now there, or the refused two-hander: let go.  Fix 3: before the tests below,
+        // so a refusal's line is not sent twice
+        if (ConsumeSlotEquipFollowUp(player, item) == true)
             return true;
         if (ROWOWMod::IsItemIdentified(item) == false)
         {

@@ -24,6 +24,7 @@
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "QueryResult.h"
+#include "ScriptMgr.h"
 #include "Tokenize.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -113,10 +114,15 @@ uint32 ROWOWMod::MailRebirthBelongings(Player* player)
     std::vector<Item*> mailItems;
 
     // The worn equipment, taken off where it's worn (its unequip scripts run) and straight out of world equipment into the mail, in this transaction
-    // (an item worn in more than one position is one item)
+    // (an item worn in more than one position is one item).  MW-DEV4 chunk R8b-3 (review M2, R8b-PLAN 3.10): with the class's equipment the worn
+    // items are the index's (stock slots, group 21's ammunition), collected before the take-offs empty it
     std::set<uint8> wornSlots;
+    std::set<ObjectGuid::LowType> wornGUIDs;
     for (auto const& wornItem : identity->ItemGUIDsByEquipPosition)
+    {
         wornSlots.insert(GetWornSlot(wornItem.first));
+        wornGUIDs.insert(wornItem.second);
+    }
     while (identity->ItemGUIDsByEquipPosition.empty() == false)
     {
         uint32 equipPosition = identity->ItemGUIDsByEquipPosition.begin()->first;
@@ -126,9 +132,30 @@ uint32 ROWOWMod::MailRebirthBelongings(Player* player)
             identity->IsEquipmentChanged = true;
         }
     }
+    for (ObjectGuid::LowType itemGUID : wornGUIDs)
+    {
+        Item* item = IsWornIndexFromClass() == true ? GetWornItem(player, itemGUID) : nullptr;
+        if (item == nullptr)
+            continue;
+        if (item->IsEquipped() == false)
+        {
+            // Group 21 (in effect in its class container): the core has no take-out into a transaction, so its take-off to the bags.  Refused (logged
+            // by TakeWornItemOffFromClass), it is still in effect: the index is rebuilt (its EquipScript runs again after the UnEquipScript above)
+            ROWOWForcedEquipScope forcedScope(player);
+            if (TakeWornItemOffFromClass(player, item, false) != EQUIP_ERR_OK)
+                identity->IsWornIndexDirty = true;
+            continue;
+        }
+        // A stock slot's item: out of the slot (its effects off) and into the mail, in this transaction (TakeWornItemOffFromClass's mail pattern)
+        player->MoveItemFromInventory(INVENTORY_SLOT_BAG_0, item->GetSlot(), true);
+        sScriptMgr->OnPlayerUnequip(player, item);
+        item->DeleteFromInventoryDB(trans);
+        item->SaveToDB(trans);
+        mailItems.push_back(item);
+    }
     for (uint8 wornSlot : wornSlots)
     {
-        Item* item = wornSlot < ROWOW_WORN_SLOT_COUNT ? player->RemoveWorldEquipmentItem(ROWOW_MAP_WORLD, wornSlot, trans) : nullptr;
+        Item* item = wornSlot < ROWOW_WORN_SLOT_COUNT && IsWornIndexFromClass() == false ? player->RemoveWorldEquipmentItem(ROWOW_MAP_WORLD, wornSlot, trans) : nullptr;
         if (item == nullptr)
             continue;
         if (item->GetState() == ITEM_UNCHANGED)

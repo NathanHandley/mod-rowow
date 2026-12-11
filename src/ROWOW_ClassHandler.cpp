@@ -478,15 +478,57 @@ namespace
 
         // D368; MW-DEV4 chunk R8b-1: the one source the worn index's switch reads too (ROWOWMod::IsWornIndexFromClass), still 0 until R8a
         uint32 GetEquipmentGroupMask(uint16 /*classId*/) const override { return ROWOWMod::GetROClassEquipmentGroupMask(); }
+        // MW-DEV4 R8b (R8a-5, T824): Midgard's ammunition is equipment group 21's (a class container place, used up through the core's
+        // ConsumeClassContainerItemInEffect), never PLAYER_AMMO_ID's.  Inert while GetROClassEquipmentGroupMask() is 0: the core strips 21 from the mask
+        bool HasAmmunitionGroup() const override { return true; }
         // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item in a Ragnarok class's group, by RO's rules for that class (job, level, gender).  The core asks it
-        // only for a group of the mask above, so not while it is 0
-        bool ClassMayWearItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason) const override
+        // only for a group of the mask above, so not while it is 0.  MW-DEV4 R8b rebase (R8a-1 W1): the 5-argument form the core asks; atLoad (already
+        // worn, or a probe) skips the level, as the core skips RequiredLevel then.  The using-declaration keeps the 4-argument form visible (the base's)
+        using MWClassWorldHandler::ClassMayWearItem;
+        bool ClassMayWearItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason, bool atLoad) const override
         {
-            return ROWOW->ClassMayWearROItem(player, classId, proto, reason);
+            return ROWOW->ClassMayWearROItem(player, classId, proto, reason, atLoad);
+        }
+        // MW-DEV4 R8b rebase (R8a-2 W2, Lane RO need A4): a refusal of one of our Ragnarok classes by its class rule (the core prints our text) or by
+        // our equip/unequip hooks (the hook sent its line) goes out as the silent code 83, so the player sees our line only, with no stock red line.
+        // classId 0 (the core judged no class of Midgard) and every other source keep the stock code, and so does everything while the group mask is
+        // 0 (the Adventurer's Bag and in-form refusals stay as they are).  A pure lookup
+        InventoryResult GetEquipRefusalResult(uint16 classId, MWEquipRefusalSource source, std::string const& /*reason*/, InventoryResult stockResult) const override
+        {
+            if (ROWOW->IsEnabled == false || ROWOWMod::GetROClassEquipmentGroupMask() == 0)
+                return stockResult;
+            // A hook refusal is asked of the ITEM's world (Lane Core, R8a W2: PS:2163/2368, PCE:1855/1910), so the item is ours whatever classId is
+            // (0: the slot's choice is not a Midgard class): its line was the hook's own, so silent
+            if (source == MW_EQUIP_REFUSED_EQUIP_HOOK || source == MW_EQUIP_REFUSED_UNEQUIP_HOOK)
+                return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
+            // MW-DEV4 chunk R8b-3 (R8a-6 W7): a covered slot refused for our item (asked of the item's world, classId the slot's choice or 0).  Our
+            // equip hook runs first and refuses the same place with its own line (CanEquipROItemFromCore), so silent here too
+            if (source == MW_EQUIP_REFUSED_COVERED)
+                return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
+            if (classId == 0 || sMWClassMgr->GetClassInfo(MWClassId(MW_WORLD_MIDGARD, classId)) == nullptr)
+                return stockResult;
+            if (source == MW_EQUIP_REFUSED_CLASS_RULE)
+                return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
+            return stockResult;
         }
         // MW-DEV chunk W3b phase B (research 19 D580, G1, G20; D369 reversed for Midgard): a Ragnarok class has its own carried class inventory (its
         // bags: the identity's Adventurer's Bags and its Ragnarok items).  The core's closed-class mail takes it (D589, W2a W2.5)
         bool UsesClassInventory(uint16 /*classId*/) const override { return true; }
+
+        // MW-DEV4 chunk R8b-3 (R8a-6 W7, A1; R8b-PLAN section 2, T810 Q-INT2): a headgear worn in its group (its highest head position) covers its other
+        // REAL head positions' groups: 0x0301 (full face) in Head covers Neck and Shoulder, 0x0300 Neck, 0x0101 Shoulder, 0x0201 (in Neck) Shoulder.
+        // Costume positions cover nothing (review NIT 3); nothing else covers.  The same rule as the worn index's builder
+        // (GetROCoveredGroupMaskOfLocations), so the core and the index agree.  A pure lookup over the item table (fixed at startup); 0 while the group
+        // mask is 0.  CoversGroups is read once at registration, so it answers true from the start.  Review N3: it does not ask IsEnabled, as the group
+        // mask stays on with the module off (a covered refusal then shows the core's stock code with no RO line)
+        uint32 GetCoveredGroupMask(ItemTemplate const* proto) const override
+        {
+            if (ROWOWMod::GetROClassEquipmentGroupMask() == 0 || proto == nullptr || proto->World != MW_WORLD_MIDGARD)
+                return 0;
+            ROWOWItem const* roItem = ROWOW->GetROItemByItemTemplateID(proto->ItemId);
+            return roItem != nullptr ? ROWOWMod::GetROCoveredGroupMaskOfLocations(roItem->Locations) : 0;
+        }
+        bool CoversGroups() const override { return true; }
 
         // MW-DEV chunk W3b phase B (W2.6, D586, G7, G8 b; PHASEB-PLAN section 8).  Asked of the BAG's world, so of this handler for an Adventurer's
         // Bag.  An Adventurer's Bag enters only a Ragnarok class's bag place (inventoryWorld Midgard); Shared (254) and another world's class refuse it.
