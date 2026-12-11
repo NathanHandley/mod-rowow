@@ -492,10 +492,15 @@ namespace
         // 0 (the Adventurer's Bag and in-form refusals stay as they are).  A pure lookup
         InventoryResult GetEquipRefusalResult(uint16 classId, MWEquipRefusalSource source, std::string const& /*reason*/, InventoryResult stockResult) const override
         {
-            if (ROWOW->IsEnabled == false || ROWOWMod::GetROClassEquipmentGroupMask() == 0 || classId == 0 ||
-                sMWClassMgr->GetClassInfo(MWClassId(MW_WORLD_MIDGARD, classId)) == nullptr)
+            if (ROWOW->IsEnabled == false || ROWOWMod::GetROClassEquipmentGroupMask() == 0)
                 return stockResult;
-            if (source == MW_EQUIP_REFUSED_CLASS_RULE || source == MW_EQUIP_REFUSED_EQUIP_HOOK || source == MW_EQUIP_REFUSED_UNEQUIP_HOOK)
+            // A hook refusal is asked of the ITEM's world (Lane Core, R8a W2: PS:2163/2368, PCE:1855/1910), so the item is ours whatever classId is
+            // (0: the slot's choice is not a Midgard class): its line was the hook's own, so silent
+            if (source == MW_EQUIP_REFUSED_EQUIP_HOOK || source == MW_EQUIP_REFUSED_UNEQUIP_HOOK)
+                return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
+            if (classId == 0 || sMWClassMgr->GetClassInfo(MWClassId(MW_WORLD_MIDGARD, classId)) == nullptr)
+                return stockResult;
+            if (source == MW_EQUIP_REFUSED_CLASS_RULE)
                 return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
             return stockResult;
         }
