@@ -2181,7 +2181,11 @@ void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
     // MW-DEV chunk F-2 (R7a2-PROOF F-2): out of the form, CanRaiseROStatusNow but for CanSpendROSkillsNow's pending terms (its other terms are
     // CanSendROStatusOutOfForm's, which this send passed above), so a capability still: the swap's own send says 1 while its select waits.  The leave's
     // own departure send (World Return: CompleteROFormChange inside the forced leave, before the border switch unseats; or a reset) says 0
-    uint32 const canRaise = (identity->IsInForm == true || (ConfigIsStatusPointsAnywhere == true && IsROFormLeaveUnderWay(player, *identity) == false)) ? 1 : 0;
+    // MW-DEV4 T845 (1): nor out of the form while a Midgard form entry waits (CanSpendROSkillsNow refuses the spend then: arrows that cannot work).  The
+    // entry's own send says 1 once the form is on
+    ROWOWClassLinks const* entryLinks = identity->IsInForm == true ? nullptr : GetClassLinksInMemory(player);
+    uint32 const canRaise = (identity->IsInForm == true || (ConfigIsStatusPointsAnywhere == true && IsROFormLeaveUnderWay(player, *identity) == false &&
+        (entryLinks == nullptr || entryLinks->IsFormEntryPending == false))) ? 1 : 0;
     ROWOWJob const* job = GetJob(identity->JobID);
     ROWOWStatus const& status = identity->Status;
     std::string stats;

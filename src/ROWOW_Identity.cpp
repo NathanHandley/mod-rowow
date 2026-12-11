@@ -2430,6 +2430,11 @@ void ROWOWMod::EnterROForm(Player* player)
 {
     if (IsEnabled == false || player == nullptr || IsLoginRefused(player) == true) // (W3b fix batch S0: a refused login gets no form)
         return;
+    // MW-DEV4 T845 (2): GM .ro form off's test hold on this map: no entry attempt at all (the core logs a declined BeginGameForm as an error), so the
+    // module's entry retry and the arrivals stay quiet while it holds.  .ro form on clears the hold before it calls this
+    if (ROWOWGMFormOffHold const* hold = player->CustomData.Get<ROWOWGMFormOffHold>("ROWOWGMFormOffHold"))
+        if (hold->IsSet == true && hold->MapID == player->GetMapId())
+            return;
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->IsInForm == true)
         return;
