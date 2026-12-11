@@ -1392,7 +1392,7 @@ bool ROWOWMod::HandleCarriedCheckCommand(ChatHandler* handler)
     return true;
 }
 
-// MW-DEV4 O-295 (2) (TODO T749; O295-FEASIBILITY.md section 6 a): .ro pendingmail <character name>, a Game Master's or the console's.  An OFFLINE
+// MW-DEV4 O-295 (2) (TODO T749; O295-FEASIBILITY.md section 6 a): .ro pendingmail <character name>, an administrator's or the console's.  An OFFLINE
 // character's waiting carried-set items (the pending rows of each identity whose marker is not adopted, adopted_at 0: the ones the .pdump guard,
 // GetPlayerDumpRefusingCharacter, counts) go into mails to the character, which a player dump keeps (PlayerDump.cpp: mail, mail_items).  Only the rows
 // ReadAdoptableSet accepts (an empty Problem) are mailed; a left-out row stays, and its identity's marker is stamped adopted (adopted_at now, class_id
@@ -1446,6 +1446,7 @@ bool ROWOWMod::HandlePendingMailCommand(ChatHandler* handler, std::string const&
         while (result->NextRow());
     }
     std::vector<std::pair<uint32, uint32>> mailedItems; // (identity, item)
+    std::vector<std::string> leftOutLines; // O295MAIL-REVIEW S1: shown to the GM
     std::vector<uint32> stampedIdentityIDs;
     for (uint32 identityID : identityIDs)
     {
@@ -1460,6 +1461,9 @@ bool ROWOWMod::HandlePendingMailCommand(ChatHandler* handler, std::string const&
             else
             {
                 hasLeftOut = true;
+                // O295MAIL-REVIEW S1: the GM sees each left-out row too (the stamp lets .pdump pass; an owned left-out item travels with no place)
+                leftOutLines.push_back(Acore::StringFormat("Left out: identity {}'s item {} (bag {}, slot {}): it {}", identityID, row.Item, uint32(row.Bag),
+                    uint32(row.Slot), row.Problem));
                 LOG_INFO("module.ROWOW", ".ro pendingmail: {} ({}): identity {}'s pending item {} (bag {}, slot {}) is left out: it {}", name, guid, identityID, row.Item,
                     uint32(row.Bag), uint32(row.Slot), row.Problem);
             }
@@ -1506,8 +1510,7 @@ bool ROWOWMod::HandlePendingMailCommand(ChatHandler* handler, std::string const&
         uint32 const itemID = mailedItems[i].second;
         trans->Append("INSERT INTO `mail_items` (`mail_id`, `item_guid`, `receiver`) SELECT {}, `item`, {} FROM `mod_rowow_identity_carried_pending` WHERE `identity` = {} "
             "AND `item` = {}", mailIDs[i / MAX_MAIL_ITEMS], guid, identityID, itemID);
-        // ReadAdoptableSet accepts only the character's own items, so this writes nothing today; kept so a mailed item is always the receiver's
-        trans->Append("UPDATE `item_instance` SET `owner_guid` = {} WHERE `guid` = {} AND `owner_guid` <> {}", guid, itemID, guid);
+        // (O295MAIL-REVIEW N1: no owner fix-up; ReadAdoptableSet accepts only the character's own items, and a fix-up could take another's)
         trans->Append("DELETE FROM `mod_rowow_identity_carried_pending` WHERE `identity` = {} AND `item` = {}", identityID, itemID);
     }
     for (uint32 identityID : stampedIdentityIDs)
@@ -1520,7 +1523,10 @@ bool ROWOWMod::HandlePendingMailCommand(ChatHandler* handler, std::string const&
             itemCount, mailCount, uint32(stampedIdentityIDs.size()));
         return true;
     }
-    handler->SendSysMessage(Acore::StringFormat("{}: {} items in {} mails, {} identities stamped.", name, itemCount, mailCount, uint32(stampedIdentityIDs.size())));
+    handler->SendSysMessage(Acore::StringFormat("{}: {} items in {} mails, {} identities stamped, {} rows left out.", name, itemCount, mailCount,
+        uint32(stampedIdentityIDs.size()), uint32(leftOutLines.size())));
+    for (std::string const& line : leftOutLines)
+        handler->SendSysMessage(line);
     LOG_INFO("module.ROWOW", ".ro pendingmail: {} ({}): {} waiting items mailed in {} mails (first mail id {}), {} identities with left-out rows stamped adopted", name,
         guid, itemCount, mailCount, mailIDs.empty() == true ? 0 : mailIDs.front(), uint32(stampedIdentityIDs.size()));
     return true;
