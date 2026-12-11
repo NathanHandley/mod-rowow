@@ -96,6 +96,10 @@ namespace
         SendItemMessage(player, message);
     }
 
+    // MW-DEV4 chunk R8b-3 fix 2 (proof round1 J3f): a wear refused because the player sits in a chat room says so in one system line (Lane RO's
+    // default text; rAthena's pc_cant_act refusal is silent).  A shop, a buying store or a trade keeps its old handling
+    char const* const ROWOWChatRoomWearText = "You can't change equipment while in a chat room.";
+
     // Whether a weapon type shoots ammo of an ammo type (pc_isequip's ammo checks)
     bool IsAmmoForWeaponType(uint8 ammoType, uint8 weaponType)
     {
@@ -1005,6 +1009,8 @@ bool ROWOWMod::CanEquipROItemFromCore(Player* player, uint16 dest, Item* item)
     };
     if (IsItemIdentified(item) == false)
         return refuse("Appraise it before wearing it.");
+    if (isForced == false && identity->IsInForm == true && identity->ChatRoomID != 0) // MW-DEV4 chunk R8b-3 fix 2: the room's own line
+        return refuse(ROWOWChatRoomWearText);
     if (isForced == false && (IsItemUseBlockedByNpc(player) == true || (identity->IsInForm == true && PCCantAct(player) == true))) // clif_parse_EquipItem's pc_cant_act2
         return refuse("You can't put this item on.");
     if (IsItemBroken(item) == true || identity->CanEquipTick > GetTick() || IsROEquipStripped(player, *roItem) == true)
@@ -1019,6 +1025,13 @@ bool ROWOWMod::CanEquipROItemFromCore(Player* player, uint16 dest, Item* item)
     // A one-sided accessory goes on its own side only: Trinket 1 is ACC_L's, Trinket 2 ACC_R's (R8b-PLAN 2)
     if ((slot == 12 && (roItem->Locations & ROWOW_EQUIP_POSITION_ACC_L) == 0 && (roItem->Locations & ROWOW_EQUIP_POSITION_ACC_R) != 0) ||
         (slot == 13 && (roItem->Locations & ROWOW_EQUIP_POSITION_ACC_R) == 0 && (roItem->Locations & ROWOW_EQUIP_POSITION_ACC_L) != 0))
+        return refuse("You can't put this item on.");
+    // MW-DEV4 chunk R8b-3 fix 2 (proof round1 J5b, TRIAGE-CODE): OnPlayerCanHoldOffHandWeapon is judged by the class line only (the core asks it at a
+    // load, before any identity), so the job is judged here: a one-hand weapon goes in the left hand only where pc_equippoint_sub gives HAND_L (an
+    // Assassin job, or Lefthand Mastery), as PCEquipPoint.  An Assassin Cross class on the Thief job is refused a dagger in Off Hand.  An item rule,
+    // so the forced scope does not skip it.  slot is the group for a class container place too (16 is Off Hand either way)
+    if (slot == EQUIPMENT_SLOT_OFFHAND && roItem->IsWeapon == true && roItem->Locations == ROWOW_EQUIP_POSITION_HAND_R &&
+        (PCEquipPoint(player, *identity, *roItem) & ROWOW_EQUIP_POSITION_HAND_L) == 0)
         return refuse("You can't put this item on.");
     // MW-DEV4 chunk R8b-3 (R8a-6 W7): a stock slot whose group a worn headgear covers takes nothing.  The core refuses it too, after this hook
     // (MW_EQUIP_REFUSED_COVERED, which our handler answers with the silent 83), but prints no text for it, so the line is sent here
@@ -1235,6 +1248,12 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
     ROWOWIdentity* identity = GetIdentity(player);
     ROWOWItem const* roItem = GetROItem(item);
     // (MW-DEV chunk W3b, D587: its Ragnarok class in a slot, in the form or out of it)
+    // MW-DEV4 chunk R8b-3 fix 2 (proof round1 J3f): in a chat room one system line and the silent code (a drag shows no red line after it)
+    if (IsROGearWearable(player) == true && roItem != nullptr && identity->IsInForm == true && identity->ChatRoomID != 0)
+    {
+        SendItemMessage(player, ROWOWChatRoomWearText);
+        return refuse(InventoryResult(ROWOW_EQUIP_ERR_SILENT));
+    }
     if (IsROGearWearable(player) == false || roItem == nullptr || (identity->IsInForm == true && PCCantAct(player) == true)) // clif_parse_EquipItem's pc_cant_act2
         return refuse(EQUIP_ERR_CANT_DO_RIGHT_NOW);
     int32 pos = PCEquipPoint(player, *identity, *roItem);
