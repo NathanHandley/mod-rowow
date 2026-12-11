@@ -1039,11 +1039,140 @@ void ROWOWMod::MarkWornIndexDirty(Player* player, Item const* item)
 {
     // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.3): OnPlayerEquip / OnPlayerUnequip only mark the identity in use (no moves inside a hook: PS:4647 fires mid-swap),
     // never at a load (the player not in the world yet: PS:3646's load equip), never while the mask is 0.  The memory lookup only (no GetIdentity).
-    // TODO(R8b-3): OnPlayerUpdate's consumer (rebuild the index, the Equip/UnequipScripts in the form, RefreshROForm or SendROStatusToClient, ammo)
+    // MW-DEV4 chunk R8b-3: the next update's CheckWornIndexFromClass consumes it
     if (IsEnabled == false || IsWornIndexFromClass() == false || player == nullptr || item == nullptr || player->IsInWorld() == false || GetROItem(item) == nullptr)
         return;
     if (ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"); identity != nullptr && identity->AreRowsLoaded == true)
         identity->IsWornIndexDirty = true;
+}
+
+namespace
+{
+    // pc_unequipitem's ammo_unequip: taking off one of these weapons takes its ammunition off
+    bool IsAmmoUnequippedWithWeaponType(uint8 weaponType)
+    {
+        switch (weaponType)
+        {
+            case ROWOW_WEAPON_TYPE_BOW:
+            case ROWOW_WEAPON_TYPE_MUSICAL:
+            case ROWOW_WEAPON_TYPE_WHIP:
+            case ROWOW_WEAPON_TYPE_REVOLVER:
+            case ROWOW_WEAPON_TYPE_RIFLE:
+            case ROWOW_WEAPON_TYPE_GATLING:
+            case ROWOW_WEAPON_TYPE_SHOTGUN:
+            case ROWOW_WEAPON_TYPE_GRENADE:
+                return true;
+        }
+        return false;
+    }
+
+    ObjectGuid::LowType GetIndexGUIDAt(std::map<uint32, ObjectGuid::LowType> const& index, uint32 equipPosition)
+    {
+        for (auto const& itemGUIDByEquipPosition : index)
+            if ((itemGUIDByEquipPosition.first & equipPosition) != 0)
+                return itemGUIDByEquipPosition.second;
+        return 0;
+    }
+}
+
+void ROWOWMod::UpdateWornIndexFromClass(Player* player, ROWOWIdentity& identity)
+{
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3): the index rebuilt from the class's groups, and what the change means for RO (PCEquipItem's and
+    // PCUnequipItem's consequences, for a change made by the core: a drag, a right-click, a choice change, a strip of the core's).  The player's thread
+    std::map<uint32, ObjectGuid::LowType> const oldIndex = identity.ItemGUIDsByEquipPosition;
+    RebuildWornIndexFromClass(player, identity);
+    identity.IsWornIndexDirty = false;
+    if (oldIndex == identity.ItemGUIDsByEquipPosition)
+        return;
+    identity.IsEquipmentChanged = true;
+    std::set<ObjectGuid::LowType> oldGUIDs;
+    std::set<ObjectGuid::LowType> newGUIDs;
+    for (auto const& itemGUIDByEquipPosition : oldIndex)
+        oldGUIDs.insert(itemGUIDByEquipPosition.second);
+    for (auto const& itemGUIDByEquipPosition : identity.ItemGUIDsByEquipPosition)
+        newGUIDs.insert(itemGUIDByEquipPosition.second);
+
+    // ammo_unequip: a new weapon that does not shoot the worn ammunition (PCEquipItem), else a bow (or gun, instrument, whip) taken off
+    // (PCUnequipItem).  An item no longer found (sold, destroyed) can't be judged, so its ammunition stays
+    bool isAmmoToTakeOff = false;
+    auto ammoIter = identity.ItemGUIDsByEquipPosition.find(ROWOW_EQUIP_POSITION_AMMO);
+    if (BattleConfig.AmmoUnequip != 0 && ammoIter != identity.ItemGUIDsByEquipPosition.end())
+    {
+        ROWOWItem const* ammo = GetROItem(GetWornItem(player, ammoIter->second));
+        bool isWeaponAdded = false;
+        for (auto const& itemGUIDByEquipPosition : identity.ItemGUIDsByEquipPosition)
+        {
+            if ((itemGUIDByEquipPosition.first & ROWOW_EQUIP_POSITION_ARMS) == 0 || oldGUIDs.count(itemGUIDByEquipPosition.second) != 0)
+                continue;
+            ROWOWItem const* weapon = GetROItem(GetWornItem(player, itemGUIDByEquipPosition.second));
+            if (weapon == nullptr || weapon->IsWeapon == false)
+                continue;
+            isWeaponAdded = true;
+            if (ammo != nullptr && IsAmmoForWeaponType(ammo->AmmoType, weapon->WeaponType) == false)
+                isAmmoToTakeOff = true;
+        }
+        if (isWeaponAdded == false)
+            for (auto const& itemGUIDByEquipPosition : oldIndex)
+            {
+                if ((itemGUIDByEquipPosition.first & ROWOW_EQUIP_POSITION_ARMS) == 0 || newGUIDs.count(itemGUIDByEquipPosition.second) != 0)
+                    continue;
+                ROWOWItem const* weapon = GetROItem(GetWornOrCarriedItem(player, itemGUIDByEquipPosition.second));
+                if (weapon != nullptr && weapon->IsWeapon == true && IsAmmoUnequippedWithWeaponType(weapon->WeaponType) == true)
+                    isAmmoToTakeOff = true;
+            }
+    }
+
+    // pc_unequipitem_sub / pc_equipitem: the scripts run in the form only (on the Ragnarok page nothing runs, as before).  A removed item not found any
+    // more (destroyed, sold, gone to another class's container) runs no UnEquipScript
+    if (identity.IsInForm == true)
+    {
+        for (ObjectGuid::LowType itemGUID : oldGUIDs)
+            if (newGUIDs.count(itemGUID) == 0)
+                if (Item* item = GetWornOrCarriedItem(player, itemGUID))
+                    RunWornItemScripts(player, item, false);
+        if ((BattleConfig.SwitchRemoveEdp & 1) != 0 && GetIndexGUIDAt(oldIndex, ROWOW_EQUIP_POSITION_HAND_R) != 0 &&
+            GetIndexGUIDAt(oldIndex, ROWOW_EQUIP_POSITION_HAND_R) != GetIndexGUIDAt(identity.ItemGUIDsByEquipPosition, ROWOW_EQUIP_POSITION_HAND_R))
+            StatusChangeEnd(player, ROWOW_SC_EDP);
+        for (ObjectGuid::LowType itemGUID : newGUIDs)
+            if (oldGUIDs.count(itemGUID) == 0)
+                if (Item* item = GetWornItem(player, itemGUID))
+                    RunWornItemScripts(player, item, true);
+    }
+
+    // The ammunition off (forced, so the module's own gate never refuses it), once: the update that follows refreshes.  A refusal of the core's (combat)
+    // leaves it worn and is not tried again until the next change
+    if (isAmmoToTakeOff == true)
+    {
+        ROWOWForcedEquipScope forcedScope(player);
+        if (TakeWornItemOffFromClass(player, GetWornItem(player, ammoIter->second), false) == EQUIP_ERR_OK)
+        {
+            UpdateWornIndexFromClass(player, identity);
+            return;
+        }
+    }
+    RefreshROForm(player);
+    if (identity.IsInForm == true)
+        PCCheckAllowSkill(player);
+    else
+        SendEquipmentToClient(player, identity, false);
+}
+
+void ROWOWMod::CheckWornIndexFromClass(Player* player)
+{
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3): OnPlayerUpdate.  Memory only (never GetIdentity); not before the identity's rows and set are in
+    if (IsEnabled == false || IsWornIndexFromClass() == false || player == nullptr || player->IsInWorld() == false || IsLoginRefused(player) == true)
+        return;
+    ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    if (identity == nullptr || identity->AreRowsLoaded == false || identity->IsWorldEquipmentActivationPending == true)
+        return;
+    if (identity->IsWornIndexBuilt == false)
+    {
+        RebuildWornIndexFromClass(player, *identity); // The baseline: what is worn already runs no script
+        return;
+    }
+    if (identity->IsWornIndexDirty == false && GetWornIndexSignature(player, *identity) == identity->WornIndexSignature)
+        return;
+    UpdateWornIndexFromClass(player, *identity);
 }
 
 ROWOWForcedEquipScope::ROWOWForcedEquipScope(Player* player) : _player(player)
@@ -1132,6 +1261,34 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
         pos = reqPos & ROWOW_EQUIP_POSITION_ARMS;
         if (pos == ROWOW_EQUIP_POSITION_ARMS)
             pos = GetIdentityEquippedItem(player, ROWOW_EQUIP_POSITION_HAND_R) != nullptr ? ROWOW_EQUIP_POSITION_HAND_L : ROWOW_EQUIP_POSITION_HAND_R;
+    }
+
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.5): the class's equipment.  The item goes to the identity's class's group for the resolved position through the
+    // core (WearClassEquipmentItem: the stock slot when the class is the group's choice, else its container place; a swap puts the worn one where the
+    // item came from; a same-entry ammo stack is topped up by the core), so every stock rule and the hooks apply.  The forced scope (review S4) lets
+    // the hooks pass the NPC run and PCCantAct, which this path judged above in its own way (the script equip command), and lets displaced items off.
+    // Then the index and its consequences (scripts in the form, ammo, status) at once (UpdateWornIndexFromClass)
+    if (IsWornIndexFromClass() == true)
+    {
+        uint8 const group = GetROEquipGroupOfLocations(uint32(pos));
+        uint8 const classSlot = GetWornClassSlot(player, *identity);
+        if (group == ROWOW_EQUIP_GROUP_NONE || classSlot >= MAX_MW_CLASS_SLOTS)
+            return refuse(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT);
+        InventoryResult moveResult = EQUIP_ERR_OK;
+        {
+            ROWOWForcedEquipScope forcedScope(player);
+            moveResult = player->WearClassEquipmentItem(classSlot, group, item);
+        }
+        if (moveResult != EQUIP_ERR_OK)
+        {
+            LOG_DEBUG("module.ROWOW", "PCEquipItem: {} couldn't wear item {} in class slot {} group {} ({})", player->GetName(), item->GetGUID().GetCounter(),
+                classSlot, group, uint32(moveResult));
+            if (moveResult != InventoryResult(ROWOW_EQUIP_ERR_SILENT))
+                SendItemMessage(player, "You can't put this item on.");
+            return refuse(InventoryResult(ROWOW_EQUIP_ERR_SILENT));
+        }
+        UpdateWornIndexFromClass(player, *identity);
+        return true;
     }
 
     // Ammo of the worn stack's kind joins it instead (D6)
@@ -1263,7 +1420,9 @@ bool ROWOWMod::PCUnequipItem(Player* player, uint32 equipPosition, int32 flag, u
                 *resultOut = InventoryResult(ROWOW_EQUIP_ERR_SILENT); // MW-DEV chunk T430 (W4 Q2): the line is sent, so the client shows no other
             return false;
         }
-        InventoryResult result = MoveWornItemOff(player, GetWornSlot(pos), true, bag, bagSlot);
+        // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.5): the class's equipment comes off through the core (TakeWornItemOffFromClass)
+        InventoryResult result = IsWornIndexFromClass() == true ? TakeWornItemOffFromClass(player, GetWornItem(player, itemGUID), true, bag, bagSlot) :
+            MoveWornItemOff(player, GetWornSlot(pos), true, bag, bagSlot);
         if (result != EQUIP_ERR_OK)
         {
             if (resultOut != nullptr)
@@ -1278,7 +1437,9 @@ bool ROWOWMod::PCUnequipItem(Player* player, uint32 equipPosition, int32 flag, u
     // pc_unequipitem_sub: the item's UnEquipScript, and its cards' (in the form: on the Ragnarok page nothing ran when it was put on)
     if (roItem != nullptr && identity->IsInForm == true)
         RunWornItemScripts(player, item, false);
-    if (isToMove == true)
+    if (isToMove == true && IsWornIndexFromClass() == true)
+        TakeWornItemOffFromClass(player, GetWornItem(player, itemGUID), false); // MW-DEV4 chunk R8b-3: inside this call's forced scope
+    else if (isToMove == true)
         MoveWornItemOff(player, GetWornSlot(pos), false);
     if (isAmmoTakenOff == true)
         PCUnequipItem(player, ROWOW_EQUIP_POSITION_AMMO, 2 | 4);
@@ -1992,7 +2153,14 @@ Item* ROWOWMod::GetItemByClientPosition(Player* player, uint32 bag, uint32 slot,
     if (slot == 0)
         return nullptr;
     if (bag == ROWOW_CLIENT_BAG_WORN) // Only for what may act on a worn item (the card windows); not wearing, appraising, the cart
-        return isWornAllowed == true && slot <= ROWOW_WORN_SLOT_COUNT ? player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, uint8(slot - 1)) : nullptr;
+    {
+        if (isWornAllowed == false || slot > ROWOW_WORN_SLOT_COUNT)
+            return nullptr;
+        // MW-DEV4 chunk R8b-3: the class's equipment by the index (R8b-4 re-points the card windows' addresses, R8b-PLAN 3.4)
+        if (IsWornIndexFromClass() == true)
+            return ROWOW->GetWornItemOfSlot(player, *ROWOW->GetIdentity(player), uint8(slot - 1)); // (a static function)
+        return player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, uint8(slot - 1));
+    }
     if (bag == 0)
     {
         if (slot > uint32(INVENTORY_SLOT_ITEM_END - INVENTORY_SLOT_ITEM_START))

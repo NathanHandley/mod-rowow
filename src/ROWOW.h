@@ -2352,6 +2352,10 @@ struct ROWOWIdentity : public DataMap::Base
     // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.3): an RO item went on or came off a stock slot or a class container (OnPlayerEquip, OnPlayerUnequip mark it
     // only, never at a load); the next update rebuilds the index from the class's groups (R8b-3).  Never set while GetROClassEquipmentGroupMask() is 0
     bool IsWornIndexDirty = false;
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3): the class's chosen RO groups' items as of the last build (GetWornIndexSignature), so OnPlayerUpdate
+    // rebuilds after a change no hook reported (a choice change, a seat change, a destroy, a sale, a mail); IsWornIndexBuilt: built once
+    uint64 WornIndexSignature = 0;
+    bool IsWornIndexBuilt = false;
     std::map<uint32, ObjectGuid::LowType> LegacyEquipmentRows; // mod_rowow_identity_equipment's, from before world equipment: moved in once (ActivateIdentityEquipment)
     bool IsLegacyEquipmentDeletePending = false; // Those rows go with the next save of the inventory, in which the moved items' rows are written
     bool IsWorldEquipmentActivationPending = false; // Loaded before the core's world equipment: put in use by the player's own update (ROWOW_ItemScripts.cpp)
@@ -3727,6 +3731,19 @@ public:
     // The index from the class's chosen groups (R8b-PLAN 3.2): each group whose choice is that class's slot gives its stock slot's item (group 21:
     // the container item in effect).  Unchosen container items do not count.  Empty when the identity's class is not seated
     void RebuildWornIndexFromClass(Player* player, ROWOWIdentity& identity) const;
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3, 3.5).  GetWornIndexSignature: the class slot and each RO group's worn item (choice that slot), memory only.
+    // UpdateWornIndexFromClass: the rebuild with its consequences, by the change against the old index: in the form the removed items'
+    // UnEquipScripts and the added ones' EquipScripts, Enchant Deadly Poison ended with the right weapon, the ammo off when a new weapon does not shoot
+    // it or a bow came off (ammo_unequip), then RefreshROForm (+ PCCheckAllowSkill in the form, the Ragnarok page's slots out of it).  The module's
+    // own paths keep the index in step, so the hooks' mark finds no change.  CheckWornIndexFromClass: OnPlayerUpdate's (memory only, never
+    // GetIdentity): a mark or a changed signature runs the update; the first build is a baseline (no scripts).  TakeWornItemOffFromClass: a worn
+    // item off (a stock slot: to the bags, the place asked or anywhere, else when forced by mail; group 21: the core's TakeOffClassEquipmentItem).
+    // GetWornItemOfSlot: the worn item whose index entry's slot (lowest position) is slot
+    static uint64 GetWornIndexSignature(Player const* player, ROWOWIdentity const& identity);
+    void UpdateWornIndexFromClass(Player* player, ROWOWIdentity& identity);
+    void CheckWornIndexFromClass(Player* player);
+    InventoryResult TakeWornItemOffFromClass(Player* player, Item* item, bool isAsked, uint8 bag = 0 /*NULL_BAG*/, uint8 bagSlot = 255 /*NULL_SLOT*/);
+    Item* GetWornItemOfSlot(Player* player, ROWOWIdentity const& identity, uint8 slot) const;
     void ActivateIdentityEquipment(Player* player, ROWOWIdentity& identity); // The identity's set in use, the old rows moved in
     // MW-DEV chunk W3b phase B (G24, S13): the legacy worn rows (mod_rowow_identity_equipment) of the identity in use whose items are in the selected
     // inventory put on; the rest kept in memory for the next try (an adoption of this identity's set).  True when one was put on

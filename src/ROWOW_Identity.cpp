@@ -2578,6 +2578,11 @@ void ROWOWMod::EnterROForm(Player* player)
         identity->HiddenSpellIDs.push_back(talentBySpellID.second->effectSpell);
     }
 
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.6): the worn index from the class's groups before the form's status is worked out (a baseline build: what is
+    // worn already runs no script).  Leaving the form moves nothing (the items are stock items with no WoW stats)
+    if (IsWornIndexFromClass() == true)
+        RebuildWornEquipment(player, *identity);
+
     // The learned skills' spells, before the action bars that hold them
     RefreshIdentitySkills(player, *identity);
     SendROFormClientSpellsAndActions(player, *identity);

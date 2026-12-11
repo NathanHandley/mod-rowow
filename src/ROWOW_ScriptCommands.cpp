@@ -2298,10 +2298,11 @@ void ROWOWMod::RegisterNpcScriptCommands()
                 count++;
             }
         }
-        // rAthena's inventory holds what's worn too: after the bags, from world equipment's slots
+        // rAthena's inventory holds what's worn too: after the bags, from world equipment's slots (MW-DEV4 chunk R8b-3: the class's equipment, by the
+        // index, once it is the class's)
         for (uint8 wornSlot = 0; wornSlot < ROWOW_WORN_SLOT_COUNT; wornSlot++)
         {
-            Item* item = player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, wornSlot);
+            Item* item = IsWornIndexFromClass() == true ? GetWornItemOfSlot(player, *identity, wornSlot) : player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, wornSlot);
             ROWOWItem const* roItem = GetROItem(item);
             if (roItem == nullptr)
                 continue;
