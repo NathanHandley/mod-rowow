@@ -376,14 +376,21 @@ namespace
 
     // MW-DEV4 chunk R8b-3 fix 2 (plan P3): a two-hander the client sends to Off Hand by a slot-named auto-equip is worn in Main Hand by RO's own path
     // (PCEquipItem: the class's group 15 through the core's swap, which sends the Off Hand item to the bags).  Only in the form with the class
-    // equipment on (E1's mask).  Its refusals send their own lines.  True when this answered the packet
+    // equipment on (E1's mask), from a bag place only (as .ro wear).  .ro wear's NPC run test first (the forced scope skips it in the hook).  Its
+    // refusals send their own lines.  True when this answered the packet
     bool WearTwoHanderDroppedOnOffHand(Player* player, Item* item, ROWOWItem const& roItem, uint8 destinationSlot)
     {
-        if (destinationSlot != EQUIPMENT_SLOT_OFFHAND || ROWOWMod::IsWornIndexFromClass() == false || ROWOW->IsInROForm(player) == false ||
-            (roItem.Locations & ROWOW_EQUIP_POSITION_ARMS) != ROWOW_EQUIP_POSITION_ARMS)
-            return false;
         uint8 const bag = item->GetBagSlot();
         uint8 const slot = item->GetSlot();
+        if (destinationSlot != EQUIPMENT_SLOT_OFFHAND || ROWOWMod::IsWornIndexFromClass() == false || ROWOW->IsInROForm(player) == false ||
+            (roItem.Locations & ROWOW_EQUIP_POSITION_ARMS) != ROWOW_EQUIP_POSITION_ARMS || Player::IsInventoryPos(bag, slot) == false)
+            return false;
+        if (ROWOW->IsItemUseBlockedByNpc(player) == true)
+        {
+            ChatHandler(player->GetSession()).SendSysMessage("You can't put this item on.");
+            player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr);
+            return true;
+        }
         InventoryResult result = EQUIP_ERR_OK;
         if (ROWOW->PCEquipItem(player, item, int32(ROWOW_EQUIP_POSITION_ARMS), &result) == true)
         {
@@ -431,7 +438,8 @@ namespace
         // packet naming one the core refuses itself
         // MW-DEV4 chunk R8b-3 fix 2 (proof round1 J5a, a diagnostic for the proof round): which packet, if any, a drop of RO gear on Off Hand sends.  A
         // two-hander dropped there was a silent no-op; this line names the opcode when the server gets one (no line: the client sent none)
-        if (packet.GetOpcode() == CMSG_SWAP_ITEM && move.DestinationBag == INVENTORY_SLOT_BAG_0 && move.DestinationSlot == EQUIPMENT_SLOT_OFFHAND)
+        if (packet.GetOpcode() == CMSG_SWAP_ITEM && move.DestinationBag == INVENTORY_SLOT_BAG_0 && move.DestinationSlot == EQUIPMENT_SLOT_OFFHAND &&
+            ROWOWMod::IsWornIndexFromClass() == true)
             if (ROWOWItem const* roItem = ROWOW->GetROItem(player->GetItemByPos(move.SourceBag, move.SourceSlot)); roItem != nullptr && roItem->Locations != 0)
                 LOG_INFO("module.ROWOW", "{} ({}): CMSG_SWAP_ITEM of RO gear (locations {:#x}) from ({}, {}) to Off Hand: to the core", player->GetName(),
                     player->GetGUID().GetCounter(), roItem->Locations, move.SourceBag, move.SourceSlot);
@@ -446,10 +454,11 @@ namespace
             ROWOWItem const* roItem = ROWOW->GetROItem(item);
             if (roItem != nullptr && roItem->Locations != 0)
             {
-                // MW-DEV4 chunk R8b-3 fix 2 (diagnostic, as above): the opcode and the slot named, for the proof round's J5a
-                LOG_INFO("module.ROWOW", "{} ({}): {} of RO gear (entry {}, locations {:#x}) from ({}, {}), slot named {}", player->GetName(),
-                    player->GetGUID().GetCounter(), packet.GetOpcode() == CMSG_AUTOEQUIP_ITEM ? "CMSG_AUTOEQUIP_ITEM" : "CMSG_AUTOEQUIP_ITEM_SLOT",
-                    item->GetEntry(), roItem->Locations, move.SourceBag, move.SourceSlot, move.DestinationSlot);
+                // MW-DEV4 chunk R8b-3 fix 2 (diagnostic, as above): the opcode and the slot named, for the proof round's J5a (with E1's mask only)
+                if (ROWOWMod::IsWornIndexFromClass() == true)
+                    LOG_INFO("module.ROWOW", "{} ({}): {} of RO gear (entry {}, locations {:#x}) from ({}, {}), slot named {}", player->GetName(),
+                        player->GetGUID().GetCounter(), packet.GetOpcode() == CMSG_AUTOEQUIP_ITEM ? "CMSG_AUTOEQUIP_ITEM" : "CMSG_AUTOEQUIP_ITEM_SLOT",
+                        item->GetEntry(), roItem->Locations, move.SourceBag, move.SourceSlot, move.DestinationSlot);
                 // MW-DEV4 chunk R8b-3 fix 2 (plan P3): a two-hander sent to Off Hand by slot goes to Main Hand (a plain auto-equip names no slot: it is a
                 // right-click's too, which RO_Identity wears with .ro wear)
                 if (packet.GetOpcode() == CMSG_AUTOEQUIP_ITEM_SLOT && WearTwoHanderDroppedOnOffHand(player, item, *roItem, move.DestinationSlot) == true)
