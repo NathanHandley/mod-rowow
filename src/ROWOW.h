@@ -3241,6 +3241,9 @@ public:
     // fails closed).  One blocking read
     bool GetPlayerDumpRefusingCharacter(std::vector<ObjectGuid::LowType> const& characterGuids, ObjectGuid::LowType& refusedGuid) const;
     bool HandleCarriedCheckCommand(ChatHandler* handler); // .ro carried check: research 19 3.4's counts and the cut's invariants (read only)
+    // MW-DEV4 O-295 (2) (T749; O295-FEASIBILITY.md 6 a): .ro pendingmail <character name>: an offline character's adoptable pending rows mailed to it, the
+    // markers of identities with left-out rows stamped adopted (ROWOW_CarriedSetCut.cpp)
+    bool HandlePendingMailCommand(ChatHandler* handler, std::string const& characterText);
 private:
     void ReadCarriedSetCutStateLocked() const; // Under CarriedSetCutStateMutex
     mutable std::mutex CarriedSetCutStateMutex;

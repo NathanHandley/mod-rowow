@@ -1445,6 +1445,7 @@ public:
             { "hidelook", HandleROHideLookCommand, SEC_PLAYER,   Console::No },
             { "enter",    HandleROEnterCommand,  SEC_PLAYER,     Console::No },
             { "content",  HandleROContentCommand, SEC_GAMEMASTER, Console::Yes },
+            { "pendingmail", HandleROPendingMailCommand, SEC_ADMINISTRATOR, Console::Yes }, // MW-DEV4 O-295 (2): offline only, writes mail
             { "statup",   HandleROStatUpCommand, SEC_PLAYER,     Console::No },
             { "pet",      HandleROPetCommand,    SEC_PLAYER,     Console::No },
             { "hom",      HandleROHomCommand,    SEC_PLAYER,     Console::No },
@@ -3899,6 +3900,13 @@ public:
         if (ROWOW->IsEnabled == false)
             return false;
         return ROWOW->HandleCarriedCheckCommand(handler);
+    }
+
+    // MW-DEV4 O-295 (2) (T749; O295-FEASIBILITY.md 6 a): .ro pendingmail <character name> mails an offline character's waiting carried-set items so a
+    // .pdump keeps them (ROWOW_CarriedSetCut.cpp HandlePendingMailCommand; it answers the module being off itself)
+    static bool HandleROPendingMailCommand(ChatHandler* handler, std::string characterName)
+    {
+        return ROWOW->HandlePendingMailCommand(handler, characterName);
     }
 
     static bool HandleROHairCommand(ChatHandler* handler, uint32 style, uint32 color)
