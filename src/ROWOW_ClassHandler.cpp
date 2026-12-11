@@ -472,6 +472,12 @@ namespace
 
         // D368; MW-DEV4 chunk R8b-1: the one source the worn index's switch reads too (ROWOWMod::IsWornIndexFromClass), still 0 until R8a
         uint32 GetEquipmentGroupMask(uint16 /*classId*/) const override { return ROWOWMod::GetROClassEquipmentGroupMask(); }
+        // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item in a Ragnarok class's group, by RO's rules for that class (job, level, gender).  The core asks it
+        // only for a group of the mask above, so not while it is 0
+        bool ClassMayWearItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason) const override
+        {
+            return ROWOW->ClassMayWearROItem(player, classId, proto, reason);
+        }
         // MW-DEV chunk W3b phase B (research 19 D580, G1, G20; D369 reversed for Midgard): a Ragnarok class has its own carried class inventory (its
         // bags: the identity's Adventurer's Bags and its Ragnarok items).  The core's closed-class mail takes it (D589, W2a W2.5)
         bool UsesClassInventory(uint16 /*classId*/) const override { return true; }

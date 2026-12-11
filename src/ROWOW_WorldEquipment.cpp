@@ -547,11 +547,8 @@ InventoryResult ROWOWMod::TakeOffWornSlotFromClient(Player* player, uint8 slot, 
     // (WoW's exchange), or the two can't be swapped
     if (IsROGearWearable(player) == false)
         return EQUIP_ERR_CANT_DO_RIGHT_NOW;
-    if (IsItemUseBlockedByNpc(player) == true)
-    {
-        ChatHandler(player->GetSession()).SendSysMessage("You can't take this item off.");
+    if (IsROTakeOffRefused(player) == true) // MW-DEV4 chunk R8b-2 (the take-off fix): the NPC run's check, and now PCCantAct in the form
         return InventoryResult(ROWOW_EQUIP_ERR_SILENT); // MW-DEV chunk T430 (W4 Q2)
-    }
     if (bagSlot != NULL_SLOT)
     {
         if (Item* bagItem = player->GetItemByPos(bag, bagSlot))

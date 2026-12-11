@@ -531,6 +531,29 @@ enum ROWOWLentExpResult : uint8
 #define ROWOW_EQUIP_ACK_OK                          0
 #define ROWOW_EQUIP_ACK_FAIL                        1
 #define ROWOW_EQUIP_ACK_FAIL_LEVEL                  2
+// MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): ROWOWMod::GetROWearRuleResult's own answer, never sent: the Super Novice spirit passes the item at once, before
+// the level, gender, broken, ammo and job checks (pc_isequip's early return)
+#define ROWOW_EQUIP_ACK_SPIRIT_PASS                 3
+
+// MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1, 3.5): while one is open for a player, the module's own equip/unequip gate (OnPlayerCanEquipItem,
+// OnPlayerCanUnequipItem: ROWOWMod::CanEquipROItemFromCore, CanUnequipROItemFromCore) lets everything through, so the module's forced take-offs
+// (strips, breaks, rebirth, what an equip displaces: PCUnequipItem without ROWOW_UNEQUIP_ASKED) are never refused by its own PCCantAct gate.  A depth
+// (scopes nest: PCEquipItem's take-offs), in the player's own CustomData entry (not the identity, which a swap or a reset erases).  The player's thread
+struct ROWOWForcedEquipState : public DataMap::Base
+{
+    uint32 Depth = 0;
+};
+class ROWOWForcedEquipScope
+{
+public:
+    explicit ROWOWForcedEquipScope(Player* player);
+    ~ROWOWForcedEquipScope();
+    ROWOWForcedEquipScope(ROWOWForcedEquipScope const&) = delete;
+    ROWOWForcedEquipScope& operator=(ROWOWForcedEquipScope const&) = delete;
+    static bool IsOpen(Player const* player);
+private:
+    Player* _player;
+};
 
 // An RO item's own state (refine level, broken, unidentified) is in its permanent enchantment: the converter's fixed enchantments from
 // 8000 (RO_DBCID_SPELLITEMENCHANTMENT_ITEM_STATE_*), 8000 plus the refine level, plus 16 when broken, plus 32 when unidentified
@@ -2326,6 +2349,9 @@ struct ROWOWIdentity : public DataMap::Base
     bool AreActionsChanged = false;
     std::map<uint32, ObjectGuid::LowType> ItemGUIDsByEquipPosition; // The RO equipment worn, in world equipment's container (ROWOW_WorldEquipment.cpp): its index
     bool IsEquipmentChanged = false;
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.3): an RO item went on or came off a stock slot or a class container (OnPlayerEquip, OnPlayerUnequip mark it
+    // only, never at a load); the next update rebuilds the index from the class's groups (R8b-3).  Never set while GetROClassEquipmentGroupMask() is 0
+    bool IsWornIndexDirty = false;
     std::map<uint32, ObjectGuid::LowType> LegacyEquipmentRows; // mod_rowow_identity_equipment's, from before world equipment: moved in once (ActivateIdentityEquipment)
     bool IsLegacyEquipmentDeletePending = false; // Those rows go with the next save of the inventory, in which the moved items' rows are written
     bool IsWorldEquipmentActivationPending = false; // Loaded before the core's world equipment: put in use by the player's own update (ROWOW_ItemScripts.cpp)
@@ -3716,6 +3742,27 @@ public:
     static void SetItemState(Player* player, Item* item, uint32 refine, bool isBroken, bool isIdentified);
     uint32 GetIdentityEquipPosition(ROWOWIdentity const& identity, ObjectGuid::LowType itemGUID) const; // Where an item is worn, 0 for not
     uint8 PCIsEquip(Player* player, ROWOWIdentity const& identity, Item const* item) const; // pc_isequip
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): pc_isequip split by what each caller sees.  GetROWearRuleResult: the item's rules against a job, a base level
+    // and the character's gender (gender: ROWOW_GENDER_*), in pc_isequip's order: equipment types only, the Super Novice spirit (only when
+    // isSpiritApplied: ROWOW_EQUIP_ACK_SPIRIT_PASS), the level, the gender, the job and Upper/Baby masks.  identity null (a class whose identity is not
+    // loaded) judges the type and the gender only (PASS on the job and the level).  PCIsEquip (.ro wear, drags, PCCheckItem) adds broken and ammo;
+    // ClassMayWearROItem is the class handler's ClassMayWearItem (the core's class equipment); SendROWearRefusal the refusal's line
+    uint8 GetROWearRuleResult(ROWOWItem const& roItem, ROWOWIdentity const* identity, uint8 gender, bool isSpiritApplied) const;
+    bool ClassMayWearROItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason) const;
+    void SendROWearRefusal(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem, uint8 result);
+    bool IsROEquipStripped(Player* player, ROWOWItem const& roItem) const; // pc_isequip's strip statuses: that place can't be dressed until they end
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1; T804 Q-RO1): the player may not take RO gear off now (an NPC run's disable_items, or pc_cant_act2 in the form,
+    // as clif_parse_UnequipItem); true after sending "You can't take this item off."  .ro takeoff, the drag off and OnPlayerCanUnequipItem
+    bool IsROTakeOffRefused(Player* player);
+    // MW-DEV4 chunk R8b-2: the core's equip/unequip hooks for RO items in a Ragnarok class's groups (stock slots 0-18, the class containers).  Each
+    // passes a WoW or EQ item, a group outside GetROClassEquipmentGroupMask() (all of them while it is 0) and a forced scope (ROWOWForcedEquipScope).
+    // IsROClassEquipItem: the item is RO and slot is one of those groups.  CanEquipROItemFromCore (not_loading only): identified, the NPC run and
+    // PCCantAct in the form, broken, CanEquipTick, strips, ammo, the accessory's side; each refusal sends its RO line.  CanUnequipROItemFromCore:
+    // IsROTakeOffRefused.  MarkWornIndexDirty: OnPlayerEquip/OnPlayerUnequip of an RO item (in the world only)
+    bool IsROClassEquipItem(uint8 slot, Item const* item) const;
+    bool CanEquipROItemFromCore(Player* player, uint8 slot, Item* item);
+    bool CanUnequipROItemFromCore(Player* player, uint16 pos);
+    void MarkWornIndexDirty(Player* player, Item const* item);
     int32 PCEquipPoint(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem) const; // pc_equippoint
     // pc_equipitem (resultOut: why not).  True can mean the item is gone (ammo that joined the worn stack of its kind): don't use it after
     bool PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryResult* resultOut = nullptr);

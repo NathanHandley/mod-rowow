@@ -868,7 +868,7 @@ public:
         ROWOW->SendWorldTravelSpellsToClient(player);
     }
 
-    bool OnPlayerCanEquipItem(Player* player, uint8 /*slot*/, uint16& /*dest*/, Item* pItem, bool /*swap*/, bool not_loading) override
+    bool OnPlayerCanEquipItem(Player* player, uint8 slot, uint16& /*dest*/, Item* pItem, bool /*swap*/, bool not_loading) override
     {
         // (A load puts back what is there, whatever these say)
         if (not_loading == false || pItem == nullptr)
@@ -886,6 +886,11 @@ public:
             ROWOW->SendAdventurersBagRefusal(player);
             return false;
         }
+        // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item put in a Ragnarok class's group (a stock slot or a class container: the core asks with the
+        // group) is judged by RO's equip rules, in the form or out of it, before the form's refusal below.  WoW and EQ items never take this branch,
+        // and no item does while GetROClassEquipmentGroupMask() is 0
+        if (ROWOW->IsEnabled == true && ROWOW->IsROClassEquipItem(slot, pItem) == true)
+            return ROWOW->CanEquipROItemFromCore(player, slot, pItem);
         // The character's equipment slots aren't the form's (only bags can still go on)
         if (ROWOW->IsInROForm(player) == false)
             return true;
@@ -893,6 +898,15 @@ public:
             return true;
         SendNotInROFormMessage(player);
         return false;
+    }
+
+    bool OnPlayerCanUnequipItem(Player* player, uint16 pos, bool /*swap*/) override
+    {
+        // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item in a Ragnarok class's stock slot comes off only when the player may (the NPC run, PCCantAct in
+        // the form), unless the module forces it (ROWOWForcedEquipScope).  Every other position and item passes; all of them while the mask is 0
+        if (ROWOW->IsEnabled == false || player == nullptr)
+            return true;
+        return ROWOW->CanUnequipROItemFromCore(player, pos);
     }
 
     void OnPlayerGetReputationPriceDiscount(Player const* player, Creature const* /*creature*/, float& discount) override
@@ -3611,11 +3625,8 @@ public:
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
         if (player == nullptr || ROWOW->IsROGearWearable(player) == false) // MW-DEV chunk W3b (D587): its Ragnarok class in a slot, in the form or not
             return SendGearRefusal(handler, player); // MW-DEV chunk RO-H1b (W3b-PHASEB-PROOF-W2b F-7): a line, not the USAGE lines
-        if (ROWOW->IsItemUseBlockedByNpc(player) == true)
-        {
-            handler->SendSysMessage("You can't take this item off.");
+        if (ROWOW->IsROTakeOffRefused(player) == true) // MW-DEV4 chunk R8b-2 (the take-off fix): the NPC run's check, and now PCCantAct in the form
             return true;
-        }
         ROWOW->PCUnequipItem(player, equipPosition, 1 | ROWOW_UNEQUIP_ASKED); // Refused with no room in the bags (D4)
         return true;
     }
