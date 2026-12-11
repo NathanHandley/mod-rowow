@@ -3754,6 +3754,9 @@ public:
     void RunWornItemScripts(Player* player, Item* item, bool isEquip); // Its EquipScript or UnEquipScript and its cards'
     bool TopUpWornAmmo(Player* player, Item* ammo); // The worn ammo stack takes more of its kind: from ammo, or from the bags when null
     uint32 GetWornItemCount(Player* player, uint32 itemTemplateID) const; // Scripts count worn items with the bags' (D5)
+    // MW-DEV4 chunk R8b-3 (review M3): what a script counts and uses up of a kind besides the worn items.  With the class's equipment the carried items
+    // without the stock equipment slots (GetCarriedItems; in-trade ones left out when isTradeSkipped), else the core's GetItemCount, as before
+    uint32 GetCarriedROItemCount(Player* player, uint32 itemTemplateID, bool isTradeSkipped) const;
     void DestroyWornItemCount(Player* player, uint32 itemTemplateID, uint32 count);
     // The client's drags (ROWOWWorldEquipmentHandler)
     InventoryResult WearWornSlotFromClient(Player* player, Item* item, uint8 slot);

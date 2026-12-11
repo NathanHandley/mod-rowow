@@ -613,7 +613,14 @@ void ROWOWMod::LoadBonusData()
         for (uint8 slot = 0; slot < ROWOW_MAX_SLOTS; slot++)
             if (GetItemCard(item, slot) != 0)
                 SetItemCard(context.AttachedPlayer, item, slot, 0);
-        if (wornSlot < ROWOW_WORN_SLOT_COUNT)
+        // MW-DEV4 chunk R8b-3 (review M2): with the class's equipment it really leaves it (the bags, else the mail), so no rebuild puts it back in
+        // the index and its EquipScript doesn't run again
+        if (IsWornIndexFromClass() == true)
+        {
+            ROWOWForcedEquipScope forcedScope(context.AttachedPlayer);
+            TakeWornItemOffFromClass(context.AttachedPlayer, GetWornItem(context.AttachedPlayer, item->GetGUID().GetCounter()), false);
+        }
+        else if (wornSlot < ROWOW_WORN_SLOT_COUNT)
             MoveWornItemOff(context.AttachedPlayer, wornSlot, false);
     };
     ROWOWSCRIPT->RegisterCommand("getequipcardcnt", [getEquipIndexCards](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)

@@ -612,8 +612,10 @@ void ROWOWMod::LoadItemScriptData()
         auto itemTemplateIDIter = ItemTemplateIDsByItemID.find(GetScriptItemID(arguments[0]));
         if (itemTemplateIDIter == ItemTemplateIDsByItemID.end())
             return ROWOWScriptValue::FromNumber(0);
-        // rAthena's inventory holds the worn items too: they're counted with the bags'
-        return ROWOWScriptValue::FromNumber(int64(context.AttachedPlayer->GetItemCount(itemTemplateIDIter->second) + GetWornItemCount(context.AttachedPlayer, itemTemplateIDIter->second)));
+        // rAthena's inventory holds the worn items too: they're counted with the bags'.  MW-DEV4 chunk R8b-3 (review M3): with the class's equipment
+        // the bags are counted without the stock-worn items (the core's GetItemCount has those, and so does the index), so none counts twice
+        return ROWOWScriptValue::FromNumber(int64(GetCarriedROItemCount(context.AttachedPlayer, itemTemplateIDIter->second, false) +
+            GetWornItemCount(context.AttachedPlayer, itemTemplateIDIter->second)));
     });
     ROWOWSCRIPT->RegisterCommand("delitem", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
@@ -621,7 +623,7 @@ void ROWOWMod::LoadItemScriptData()
             return ROWOWScriptValue::FromNumber(0);
         auto itemTemplateIDIter = ItemTemplateIDsByItemID.find(GetScriptItemID(arguments[0]));
         uint32 amount = uint32(std::max(1, GetArgumentNumber(arguments, 1, 1)));
-        uint32 carriedCount = itemTemplateIDIter != ItemTemplateIDsByItemID.end() ? context.AttachedPlayer->GetItemCount(itemTemplateIDIter->second) : 0;
+        uint32 carriedCount = itemTemplateIDIter != ItemTemplateIDsByItemID.end() ? GetCarriedROItemCount(context.AttachedPlayer, itemTemplateIDIter->second, true) : 0;
         if (itemTemplateIDIter == ItemTemplateIDsByItemID.end() || carriedCount + GetWornItemCount(context.AttachedPlayer, itemTemplateIDIter->second) < amount)
         {
             // rAthena stops the script when there aren't enough
@@ -629,9 +631,18 @@ void ROWOWMod::LoadItemScriptData()
             context.IsStopped = true;
             return ROWOWScriptValue::FromNumber(0);
         }
-        // The bags' first, then what's worn, taken off in place and used up
+        // The bags' first, then what's worn, taken off in place (its UnEquipScript runs) and used up, as rAthena's delitem leaves equipped items for last
+        // (pc_delitem unequips them).  MW-DEV4 chunk R8b-3 (review M3): with the class's equipment item by item from the bags only (what was counted),
+        // never the core's DestroyItemCount by entry, which goes on to the stock-worn items with no UnEquipScript
         uint32 fromBags = std::min(carriedCount, amount);
-        if (fromBags > 0)
+        if (fromBags > 0 && IsWornIndexFromClass() == true)
+        {
+            uint32 left = fromBags;
+            for (Item* item : GetCarriedItems(context.AttachedPlayer))
+                if (left > 0 && item->GetEntry() == itemTemplateIDIter->second && item->IsInTrade() == false)
+                    context.AttachedPlayer->DestroyItemCount(item, left, true);
+        }
+        else if (fromBags > 0)
             context.AttachedPlayer->DestroyItemCount(itemTemplateIDIter->second, fromBags, true);
         DestroyWornItemCount(context.AttachedPlayer, itemTemplateIDIter->second, amount - fromBags);
         return ROWOWScriptValue::FromNumber(0);
@@ -1094,11 +1105,12 @@ void ROWOWMod::UpdateWornIndexFromClass(Player* player, ROWOWIdentity& identity)
 
     // ammo_unequip: a new weapon that does not shoot the worn ammunition (PCEquipItem), else a bow (or gun, instrument, whip) taken off
     // (PCUnequipItem).  An item no longer found (sold, destroyed) can't be judged, so its ammunition stays
+    // MW-DEV4 chunk R8b-3 (review S4): the ammunition's GUID, not an iterator: the scripts below may change the index (a take-off, a nested rebuild)
     bool isAmmoToTakeOff = false;
-    auto ammoIter = identity.ItemGUIDsByEquipPosition.find(ROWOW_EQUIP_POSITION_AMMO);
-    if (BattleConfig.AmmoUnequip != 0 && ammoIter != identity.ItemGUIDsByEquipPosition.end())
+    ObjectGuid::LowType const ammoGUID = GetIndexGUIDAt(identity.ItemGUIDsByEquipPosition, ROWOW_EQUIP_POSITION_AMMO);
+    if (BattleConfig.AmmoUnequip != 0 && ammoGUID != 0)
     {
-        ROWOWItem const* ammo = GetROItem(GetWornItem(player, ammoIter->second));
+        ROWOWItem const* ammo = GetROItem(GetWornItem(player, ammoGUID));
         bool isWeaponAdded = false;
         for (auto const& itemGUIDByEquipPosition : identity.ItemGUIDsByEquipPosition)
         {
@@ -1140,11 +1152,11 @@ void ROWOWMod::UpdateWornIndexFromClass(Player* player, ROWOWIdentity& identity)
     }
 
     // The ammunition off (forced, so the module's own gate never refuses it), once: the update that follows refreshes.  A refusal of the core's (combat)
-    // leaves it worn and is not tried again until the next change
-    if (isAmmoToTakeOff == true)
+    // leaves it worn and is not tried again until the next change.  Only when the scripts left the same ammunition worn (review S4)
+    if (isAmmoToTakeOff == true && GetIndexGUIDAt(identity.ItemGUIDsByEquipPosition, ROWOW_EQUIP_POSITION_AMMO) == ammoGUID)
     {
         ROWOWForcedEquipScope forcedScope(player);
-        if (TakeWornItemOffFromClass(player, GetWornItem(player, ammoIter->second), false) == EQUIP_ERR_OK)
+        if (TakeWornItemOffFromClass(player, GetWornItem(player, ammoGUID), false) == EQUIP_ERR_OK)
         {
             UpdateWornIndexFromClass(player, identity);
             return;
@@ -1275,15 +1287,19 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
         if (group == ROWOW_EQUIP_GROUP_NONE || classSlot >= MAX_MW_CLASS_SLOTS)
             return refuse(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT);
         InventoryResult moveResult = EQUIP_ERR_OK;
+        std::string moveReason;
         {
             ROWOWForcedEquipScope forcedScope(player);
-            moveResult = player->WearClassEquipmentItem(classSlot, group, item);
+            moveResult = player->WearClassEquipmentItem(classSlot, group, item, &moveReason);
         }
         if (moveResult != EQUIP_ERR_OK)
         {
-            LOG_DEBUG("module.ROWOW", "PCEquipItem: {} couldn't wear item {} in class slot {} group {} ({})", player->GetName(), item->GetGUID().GetCounter(),
-                classSlot, group, uint32(moveResult));
-            if (moveResult != InventoryResult(ROWOW_EQUIP_ERR_SILENT))
+            LOG_DEBUG("module.ROWOW", "PCEquipItem: {} couldn't wear item {} in class slot {} group {} ({}: {})", player->GetName(), item->GetGUID().GetCounter(),
+                classSlot, group, uint32(moveResult), moveReason);
+            // Review S3: a refusal of the core's stock swap has sent its own EquipError already (its CANT_DO_RIGHT_NOW's reason says so; other paths
+            // return that code with nothing sent), so no second line then.  A distinct code from Lane Core would be sturdier than the reason's text
+            bool const isErrorSent = moveReason.find("its own error was sent") != std::string::npos;
+            if (moveResult != InventoryResult(ROWOW_EQUIP_ERR_SILENT) && isErrorSent == false)
                 SendItemMessage(player, "You can't put this item on.");
             return refuse(InventoryResult(ROWOW_EQUIP_ERR_SILENT));
         }
@@ -1438,7 +1454,22 @@ bool ROWOWMod::PCUnequipItem(Player* player, uint32 equipPosition, int32 flag, u
     if (roItem != nullptr && identity->IsInForm == true)
         RunWornItemScripts(player, item, false);
     if (isToMove == true && IsWornIndexFromClass() == true)
-        TakeWornItemOffFromClass(player, GetWornItem(player, itemGUID), false); // MW-DEV4 chunk R8b-3: inside this call's forced scope
+    {
+        // MW-DEV4 chunk R8b-3: inside this call's forced scope.  A stock slot's item always comes off (the bags, else the mail); worn ammunition (group
+        // 21) may be refused by the core (full bags, dead, a switch, combat: review S2), and TakeWornItemOffFromClass logs that.  It is still in effect
+        // then, so the index keeps it, its EquipScript runs again after the UnEquipScript above (the pair leaves the scripts' effects as they were), and
+        // the take-off reports the refusal
+        InventoryResult moveResult = TakeWornItemOffFromClass(player, GetWornItem(player, itemGUID), false);
+        if (Item* stillWorn = moveResult != EQUIP_ERR_OK ? GetWornItem(player, itemGUID) : nullptr)
+        {
+            identity->ItemGUIDsByEquipPosition[pos] = itemGUID;
+            if (roItem != nullptr && identity->IsInForm == true)
+                RunWornItemScripts(player, stillWorn, true);
+            if (resultOut != nullptr)
+                *resultOut = moveResult;
+            return false;
+        }
+    }
     else if (isToMove == true)
         MoveWornItemOff(player, GetWornSlot(pos), false);
     if (isAmmoTakenOff == true)
@@ -1506,6 +1537,39 @@ bool ROWOWMod::PCCheckItem(Player* player, ROWOWIdentity& identity)
     if (identity.IsWorldEquipmentActivationPending == true || player->IsWorldEquipmentLoaded() == false)
         return false;
     bool isChanged = false;
+    // MW-DEV4 chunk R8b-3 (review M1): with the class's equipment an item that can no longer be worn comes off through PCUnequipItem, as pc_checkitem's
+    // pc_unequipitem(sd, i, 2): its UnEquipScript runs once and it really leaves the class's equipment (TakeWornItemOffFromClass: the bags, else the
+    // mail), so the next rebuild doesn't have it and no EquipScript runs again.  Collected first: the scripts and the take-offs change the index
+    if (IsWornIndexFromClass() == true)
+    {
+        std::vector<std::pair<uint32, ObjectGuid::LowType>> itemsToTakeOff;
+        for (auto itemGUIDIter = identity.ItemGUIDsByEquipPosition.begin(); itemGUIDIter != identity.ItemGUIDsByEquipPosition.end();)
+        {
+            Item* item = GetWornItem(player, itemGUIDIter->second);
+            if (item == nullptr)
+            {
+                itemGUIDIter = identity.ItemGUIDsByEquipPosition.erase(itemGUIDIter);
+                isChanged = true;
+                continue;
+            }
+            if (PCIsEquip(player, identity, item) != ROWOW_EQUIP_ACK_OK)
+                itemsToTakeOff.emplace_back(itemGUIDIter->first, itemGUIDIter->second);
+            ++itemGUIDIter;
+        }
+        for (auto const& [equipPosition, itemGUID] : itemsToTakeOff)
+        {
+            Item* item = GetWornItem(player, itemGUID);
+            if (item == nullptr || GetIndexGUIDAt(identity.ItemGUIDsByEquipPosition, equipPosition) != itemGUID)
+                continue; // Off already (a bow's ammunition goes with it, a script took it off)
+            LOG_INFO("module.ROWOW", "ROWOWMod::PCCheckItem: {} (RO identity {}) can no longer wear item {} (entry {}, equip position {}): taken off the class's equipment to the bags, or by mail when they are full",
+                player->GetName(), identity.IdentityID, item->GetGUID().GetCounter(), item->GetEntry(), equipPosition);
+            PCUnequipItem(player, equipPosition, 2);
+            isChanged = true;
+        }
+        if (isChanged == true)
+            identity.IsEquipmentChanged = true;
+        return isChanged;
+    }
     for (auto itemGUIDIter = identity.ItemGUIDsByEquipPosition.begin(); itemGUIDIter != identity.ItemGUIDsByEquipPosition.end();)
     {
         Item* item = GetWornItem(player, itemGUIDIter->second);

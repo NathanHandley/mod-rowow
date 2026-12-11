@@ -32,6 +32,7 @@
 #include "MWClasses.h"
 #include "MWWorlds.h"
 #include "Player.h"
+#include "ScriptMgr.h"
 
 #include "ROWOW.h"
 
@@ -338,9 +339,12 @@ InventoryResult ROWOWMod::TakeWornItemOffFromClass(Player* player, Item* item, b
     }
     if (result == EQUIP_ERR_OK && isAsked == true)
         result = player->CanUnequipItem(item->GetPos(), false);
+    // Review N1: RemoveItem and MoveItemFromInventory fire no OnPlayerUnequip, so it is fired here, as the core's own take-offs do by hand
+    // (Player::WearClassEquipmentItem).  The core's covered take-off tries _SendStockItemHome before the mail; that is private to the core
     if (result == EQUIP_ERR_OK)
     {
         player->RemoveItem(INVENTORY_SLOT_BAG_0, slot, true);
+        sScriptMgr->OnPlayerUnequip(player, item);
         player->StoreItem(dest, item, true);
         return EQUIP_ERR_OK;
     }
@@ -350,6 +354,7 @@ InventoryResult ROWOWMod::TakeWornItemOffFromClass(Player* player, Item* item, b
     LOG_INFO("module.ROWOW", "TakeWornItemOffFromClass: {}'s worn item {} (entry {}) came off stock slot {} with no room in the bags, sent by mail", player->GetName(),
         item->GetGUID().GetCounter(), item->GetEntry(), slot);
     player->MoveItemFromInventory(INVENTORY_SLOT_BAG_0, slot, true);
+    sScriptMgr->OnPlayerUnequip(player, item);
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     item->DeleteFromInventoryDB(trans);
     item->SaveToDB(trans);
@@ -546,6 +551,18 @@ uint32 ROWOWMod::GetWornItemCount(Player* player, uint32 itemTemplateID) const
         if (Item* item = player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, slot))
             if (item->GetEntry() == itemTemplateID)
                 count += item->GetCount();
+    return count;
+}
+
+uint32 ROWOWMod::GetCarriedROItemCount(Player* player, uint32 itemTemplateID, bool isTradeSkipped) const
+{
+    // MW-DEV4 chunk R8b-3 (review M3): the core's GetItemCount counts stock slots 0-18 too, which the class's equipment index (GetWornItemCount) has
+    if (IsWornIndexFromClass() == false)
+        return player->GetItemCount(itemTemplateID);
+    uint32 count = 0;
+    for (Item* item : GetCarriedItems(player))
+        if (item->GetEntry() == itemTemplateID && (isTradeSkipped == false || item->IsInTrade() == false))
+            count += item->GetCount();
     return count;
 }
 

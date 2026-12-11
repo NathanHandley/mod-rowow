@@ -519,7 +519,8 @@ namespace
         // REAL head positions' groups: 0x0301 (full face) in Head covers Neck and Shoulder, 0x0300 Neck, 0x0101 Shoulder, 0x0201 (in Neck) Shoulder.
         // Costume positions cover nothing (review NIT 3); nothing else covers.  The same rule as the worn index's builder
         // (GetROCoveredGroupMaskOfLocations), so the core and the index agree.  A pure lookup over the item table (fixed at startup); 0 while the group
-        // mask is 0.  CoversGroups is read once at registration, so it answers true from the start
+        // mask is 0.  CoversGroups is read once at registration, so it answers true from the start.  Review N3: it does not ask IsEnabled, as the group
+        // mask stays on with the module off (a covered refusal then shows the core's stock code with no RO line)
         uint32 GetCoveredGroupMask(ItemTemplate const* proto) const override
         {
             if (ROWOWMod::GetROClassEquipmentGroupMask() == 0 || proto == nullptr || proto->World != MW_WORLD_MIDGARD)
