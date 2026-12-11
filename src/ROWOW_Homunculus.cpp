@@ -53,6 +53,30 @@ namespace
     {
         ChatHandler(player->GetSession()).SendSysMessage(message.c_str());
     }
+
+    // MW-DEV4 homline: a text field of ROWOWHOMSTATUS (the name, the class name) with HomChangeName's bad bytes (control bytes, a tab among them, and
+    // DEL) made spaces, so no field splits the line or cuts it.  A rename never lets one in, but a saved row's name is read as it is (LoadIdentityFollowers),
+    // so it is also cut to a rename's 23 bytes, never inside a UTF-8 character (HOMLINE-REVIEW S1: the line stays under the 255-byte addon limit)
+    std::string GetHomStatusText(std::string text)
+    {
+        return GetROAddonNameText(std::move(text));
+    }
+}
+
+std::string GetROAddonNameText(std::string text)
+{
+    size_t constexpr maxBytes = 23;
+    if (text.size() > maxBytes)
+    {
+        size_t cut = maxBytes;
+        while (cut > 0 && (static_cast<unsigned char>(text[cut]) & 0xc0) == 0x80) // text[cut] continues a character: cut before its lead byte
+            --cut;
+        text.resize(cut);
+    }
+    for (char& character : text)
+        if ((static_cast<unsigned char>(character) & 0xe0) == 0 || static_cast<unsigned char>(character) == 0x7f)
+            character = ' ';
+    return text;
 }
 
 ROWOWHomunculusDB const* ROWOWMod::GetHomunculusDB(uint32 classID) const
@@ -711,6 +735,7 @@ void ROWOWMod::ClifHomInfo(Player* sd)
     if (hd == nullptr)
     {
         SendAddonMessage(sd, "ROWOWFOLLOWER\tH");
+        ClifHomStatusNone(sd);
         return;
     }
     Creature* md = GetFollowerCreature(sd, *hd);
@@ -729,8 +754,29 @@ void ROWOWMod::ClifHomInfo(Player* sd)
     uint32 hp = md != nullptr && md->IsAlive() == true ? md->GetHealth() : hd->HP;
     uint32 sp = md != nullptr && md->IsAlive() == true ? md->GetPower(POWER_MANA) : hd->SP;
     int32 crit = (BattleConfig.HomSetting & ROWOW_HOMSET_DISPLAY_LUK) != 0 ? status->Stats[ROWOW_STAT_LUK] / 3 + 1 : status->Critical / 10;
-    SendAddonMessage(sd, fmt::format("ROWOWFOLLOWER\tH\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", hd->Name, hd->ClassID, hd->Level, hd->Exp,
+    SendAddonMessage(sd, fmt::format("ROWOWFOLLOWER\tH\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", GetROAddonNameText(hd->Name), hd->ClassID, hd->Level, hd->Exp,
         (hd->Level >= BattleConfig.HomMaxLevel ? 0 : hd->ExpNext), hp, status->MaxHP, sp, status->MaxSP, hd->Hunger, hd->Intimacy / 100, status->WeaponRefineAttack + status->BaseAttack, status->MagicAttackMax,
         status->Hit, crit, status->Def + status->Stats[ROWOW_STAT_VIT], status->MDef, status->Flee, status->AttackMotion, hd->SkillPoints, (hd->IsRenamed == true && BattleConfig.HomRename == 0) ? 1 : 0, hd->Vaporize,
         (hd->HP > 0) ? 1 : 0, hd->IsAutoFeed == true ? 1 : 0, (md != nullptr ? 1 : 0), hd->ClassID == hd->DB->EvoClass ? 1 : 0, skills));
+
+    // MW-DEV4 homline (scratch/lane/HOMLINE-FORMAT.md): the homunculus's RO stats for C12's Pet page, from the H line's own values, in the form only.
+    // "ROWOWHOMSTATUS\t<state>\t<name>\t<class name>\t<classID,level,exp,nextExp,skillPoints,evolved>\t<hp,maxHP,sp,maxSP>\t<hunger,intimacy,grade>
+    // \t<atk,matk,hit,crit,def,mdef,flee,aspd>".  The state is read from its record alone, never from its creature: 1 active, 2 resting, 3 dead, 4 morph
+    // (0, none, is ClifHomStatusNone's).  The aspd is the shown one, (2000 - amotion) / 10, as ROWOWSTATUS's; the H line sends amotion.  Every trigger of
+    // this function sends it; the client drops repeats, so nothing here dedupes
+    if (IsInROForm(sd) == false)
+        return;
+    uint32 state = hd->Vaporize == ROWOW_HOM_ST_MORPH ? 4 : (hd->Vaporize == ROWOW_HOM_ST_REST ? 2 : (hd->HP == 0 ? 3 : 1));
+    SendAddonMessage(sd, fmt::format("ROWOWHOMSTATUS\t{}\t{}\t{}\t{},{},{},{},{},{}\t{},{},{},{}\t{},{},{}\t{},{},{},{},{},{},{},{}", state, GetHomStatusText(hd->Name), GetHomStatusText(hd->DB->Name),
+        hd->ClassID, hd->Level, hd->Exp, (hd->Level >= BattleConfig.HomMaxLevel ? 0 : hd->ExpNext), hd->SkillPoints, hd->ClassID == hd->DB->EvoClass ? 1 : 0,
+        hp, status->MaxHP, sp, status->MaxSP, hd->Hunger, hd->Intimacy / 100, uint32(HomGetIntimacyGrade(*hd)),
+        status->WeaponRefineAttack + status->BaseAttack, status->MagicAttackMax, status->Hit, crit, status->Def + status->Stats[ROWOW_STAT_VIT], status->MDef, status->Flee,
+        (2000 - status->AttackMotion) / 10));
+}
+
+void ROWOWMod::ClifHomStatusNone(Player* sd)
+{
+    // MW-DEV4 homline: ROWOWHOMSTATUS's none form, for C12's Pet page, in the form only (ClifHomInfo with no homunculus, and an arrival with none)
+    if (IsInROForm(sd) == true)
+        SendAddonMessage(sd, "ROWOWHOMSTATUS\t0");
 }

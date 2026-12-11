@@ -410,6 +410,20 @@ class ROWOW_IdentityPlayerScript : public PlayerScript
 public:
     ROWOW_IdentityPlayerScript() : PlayerScript("ROWOW_IdentityPlayerScript") {}
 
+    // MW-DEV chunk 18.6 (18.6-PLAN 2.1; the core's 18.4a): a creation with the core create block, after the core's checks, before Player::Create.  The
+    // world thread.  The module's own sections (section 2, world 1's entries) checked; false refuses the creation, the core logs the reason once
+    bool CanCreateCharacterWithSections(WorldSession* /*session*/, CharacterCreateInfo const& info, std::string& reason) override
+    {
+        return ROWOW->CheckCreateSections(info.GetMWCreate(), info.GetName(), reason);
+    }
+
+    // MW-DEV chunk 18.6 (18.6-PLAN 2.2): right after the new character's SaveToDB, before the creation's transaction commits (only with the block):
+    // the module's three rows of a character created with a Ragnarok class, in that transaction
+    void OnPlayerCreateSave(Player* newChar, CharacterDatabaseTransaction trans) override
+    {
+        ROWOW->AppendCreateRows(newChar, trans);
+    }
+
     void OnPlayerSendInitialPacketsBeforeAddToMap(Player* player, WorldPacket& /*data*/) override
     {
         // Arriving on a map (by the world travel spell, any other teleport, or logging in), just after the client was sent the

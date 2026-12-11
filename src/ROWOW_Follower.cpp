@@ -645,6 +645,8 @@ void ROWOWMod::FollowerArrive(Player* sd)
             FollowerSpawn(sd, *hd);
         ClifHomInfo(sd);
     }
+    else
+        ClifHomStatusNone(sd); // MW-DEV4 homline: an arrival in the form with none (none made, or an identity without one): the Pet page's none form
     if (identity->Mercenary != nullptr)
     {
         FollowerSpawn(sd, *identity->Mercenary);
