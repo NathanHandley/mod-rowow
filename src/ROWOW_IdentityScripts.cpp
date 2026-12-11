@@ -624,11 +624,16 @@ public:
         // told was learned on an empty action bar button (up to level 10), and World Return and Order are never the character's own buttons (the form's
         // bars are its identity's).  The client is told quietly after, by SendWorldTravelSpellsToClient
         bool isTravelSpellOnButtons = false;
+        bool isTravelSpellNew = false; // Added on this login (a new character): the client's initial spell list lacked it
         for (uint32 spellID : { uint32(ROWOW_SPELL_WORLD_TRAVEL), uint32(ROWOW_SPELL_WORLD_RETURN), uint32(ROWOW_SPELL_FOLLOWER_ORDER) })
         {
             if (player->HasSpell(spellID) == false && sSpellMgr->GetSpellInfo(spellID) != nullptr && sScriptMgr->OnPlayerCanLearnSpell(player, spellID) == true)
                 if (player->addSpell(spellID, SPEC_MASK_ALL, true) == true)
+                {
                     sScriptMgr->OnPlayerLearnSpell(player, spellID);
+                    if (spellID == ROWOW_SPELL_WORLD_TRAVEL)
+                        isTravelSpellNew = true;
+                }
             // One the client placed before (characters made before this) comes off the character's own buttons; the travel spell stays where the
             // player put it (R4: it is cast from the book or a button in every world)
             if (spellID == ROWOW_SPELL_WORLD_TRAVEL)
@@ -645,7 +650,7 @@ public:
         }
         if (isTravelSpellOnButtons == true && ROWOW->IsInROForm(player) == false)
             player->SendActionButtons(1); // (In the form the client has the identity's buttons)
-        ROWOW->SendWorldTravelSpellsToClient(player);
+        ROWOW->SendWorldTravelSpellsToClient(player, isTravelSpellNew);
 
         // The Midgard achievements of a character whose identities (any of them, MW-DEV R2) are already past their levels
         ROWOW->CheckMidgardAchievements(player);

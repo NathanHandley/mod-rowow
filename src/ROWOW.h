@@ -3254,7 +3254,7 @@ public:
     bool CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor);
     void StartWorldTravel(Player* player); // The page's Enter button (.ro enter): the world travel spell's 8 second cast into the RO world
     bool IsWorldTravelRequested(Player* player) const; // .ro enter's request, or a travel cast under way: a class or identity change waits (R4)
-    void SendWorldTravelSpellsToClient(Player* player) const; // The book shows the travel spell in every world (R4), World Return only in the RO world
+    void SendWorldTravelSpellsToClient(Player* player, bool isTravelSpellNew = false) const; // The book shows the travel spell in every world (R4), World Return only in the RO world
 
     // Turning into the form and back, on arriving in and leaving the RO world (and at login).  These change the character's values,
     // spells and action bars, which works before the character is added to the map, so the client is first sent the character already

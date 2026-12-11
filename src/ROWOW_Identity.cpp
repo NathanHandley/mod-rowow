@@ -4005,8 +4005,12 @@ bool ROWOWMod::IsWorldTravelRequested(Player* player) const
     return player->FindCurrentSpellBySpellId(ROWOW_SPELL_WORLD_TRAVEL) != nullptr;
 }
 
-void ROWOWMod::SendWorldTravelSpellsToClient(Player* player) const
+void ROWOWMod::SendWorldTravelSpellsToClient(Player* player, bool isTravelSpellNew) const
 {
+    // MW-DEV4 (Lane UI's first real-flow create, Rigrolap): a new character is given the travel spell at its first login after the initial spell
+    // list went out, so its book lacked it until a relog.  Then the client is told it quietly, as World Return and Order are
+    if (isTravelSpellNew == true && player->HasSpell(ROWOW_SPELL_WORLD_TRAVEL) == true)
+        SendQuietSpellChange(player, ROWOW_SPELL_WORLD_TRAVEL, true);
     // The RO world's spell book has World Return and Order, and the book out of it neither.  The travel spell is shown in every world (R4, research
     // 15e W.4, D643): nothing is sent for it (the client knows it from the spells it was sent).  After the spells the client was sent on arriving (it
     // was sent all it knows), so quietly
