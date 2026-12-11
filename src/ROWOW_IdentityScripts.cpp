@@ -31,6 +31,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "PlayerDump.h"
 #include "RBAC.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
@@ -689,6 +690,89 @@ public:
             ownerIDs, guid, uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1, ROWOW_ITEM_PET_ENCHANTMENT_START);
         ROWOW->DeleteCharacterIdentityRows(guid, trans);
         ROWOW->LoadFameLists(guid);
+    }
+
+    // MergedWorlds (MW-DEV4 O-295 item 3; Nathan "Fix 1 now, queue 2 and 3", ruling T757: .pdump carries everything): a .pdump load's new ids for
+    // mod-rowow's own id spaces (the core's GUID_TYPE_MODULE_ID columns; asked once per kind and old id).  "rowow_identity": slot 1's identity is the
+    // character guid, so the dumped character's guid becomes the loaded one's (the core's contract: its character-keyed rows take that guid); any other
+    // identity takes the next ID of the counter every slot, class link and creation takes (++LastIdentityID, atomic; in a standby rollover window it
+    // already starts ROWOW_ROLLOVER_ID_BLOCK above the old release's, LoadLastIdentityID).  "rowow_pet": the next pet ID, as a tamed egg's
+    // (++LastPetID, atomic).  An ID given to a load that then stops is only skipped, as a creation's that does not commit.  With the module off the
+    // pet counter was never read (LoadPetData returns first), so no ID is given and the core stops the load.  The thread of the load command
+    bool OnPlayerDumpAllocateModuleId(std::string const& kind, std::string const& /*table*/, std::string const& /*column*/, uint32 oldId, uint32 oldCharGuid,
+        uint32 newCharGuid, uint32& newId) override
+    {
+        if (kind == "rowow_identity")
+        {
+            if (ROWOW->IsEnabled == false)
+                return false;
+            newId = oldId == oldCharGuid ? newCharGuid : ++ROWOW->LastIdentityID;
+            return true;
+        }
+        if (kind == "rowow_pet")
+        {
+            if (ROWOW->IsEnabled == false)
+                return false;
+            newId = ++ROWOW->LastPetID;
+            return true;
+        }
+        return false; // Not ours
+    }
+
+    // MergedWorlds (MW-DEV4 O-295 item 3; Nathan "Fix 1 now, queue 2 and 3", T757): a .pdump load's rows are in trans; an egg names its pet in an
+    // enchantment (ROWOW_ITEM_PET_ENCHANTMENT_SLOT, ROWOW_ITEM_PET_ENCHANTMENT_START + PetID, GetEggPetID), which the core can't read.
+    // The egg takes its pet's new PetID (the "rowow_pet" map); an egg whose pet was not in the dump is cleared (0, an empty egg) so it can never name
+    // another character's pet here.  The hook gives the id maps, not the rows, so the new text is computed by SQL in trans, after the rows' INSERTs:
+    // in item_instance (the dump's items, by their new guids: bags, bank, mail) and in mod_rowow_identity_cart (the loaded identities' carts).
+    // Both tables' enchantments are space-separated decimal tokens: item_instance has 3 per slot (id duration charges, Item::SaveToDB, a trailing
+    // space), so the id is token slot*3+1; the cart has 1 per slot (SaveIdentityCart, no trailing space), so it's token slot+1.  One
+    // UPDATE per table and batch with one CASE (a new PetID can equal another old one in the same dump, so one UPDATE per pet would rewrite twice).
+    // Only tokens past START are touched (10 digits, compared as text: no CAST, so a strict sql_mode has nothing to warn about)
+    void OnPlayerDumpLoaded(uint32 newCharGuid, PlayerDumpIdMaps const& maps, CharacterDatabaseTransaction trans) override
+    {
+        if (ROWOW->IsEnabled == false)
+            return;
+        std::string petCases;
+        uint32 petCount = 0;
+        std::string identityIDs = std::to_string(newCharGuid);
+        for (auto const& [key, newID] : maps.ModuleIds)
+        {
+            if (key.first == "rowow_pet")
+            {
+                petCases += Acore::StringFormat(" WHEN '{}' THEN '{}'", ROWOW_ITEM_PET_ENCHANTMENT_START + key.second, ROWOW_ITEM_PET_ENCHANTMENT_START + newID);
+                ++petCount;
+            }
+            else if (key.first == "rowow_identity" && newID != newCharGuid)
+                identityIDs += Acore::StringFormat(",{}", newID);
+        }
+        static_assert(ROWOW_ITEM_PET_ENCHANTMENT_START >= 1000000000u, "An egg's token is compared as 10 digits of text");
+        auto appendEggUpdate = [&](char const* table, uint32 tokenNumber, std::string const& guids)
+        {
+            std::string const token = Acore::StringFormat("SUBSTRING_INDEX(SUBSTRING_INDEX(`enchantments`, ' ', {}), ' ', -1)", tokenNumber);
+            std::string const newToken = petCases.empty() == true ? std::string("'0'") : Acore::StringFormat("CASE {}{} ELSE '0' END", token, petCases);
+            trans->Append(Acore::StringFormat("UPDATE `{}` SET `enchantments` = CONCAT(SUBSTRING_INDEX(`enchantments`, ' ', {}), ' ', {}, "
+                "SUBSTRING(`enchantments`, CHAR_LENGTH(SUBSTRING_INDEX(`enchantments`, ' ', {})) + 1)) WHERE `guid` IN ({}) AND "
+                "CHAR_LENGTH(`enchantments`) - CHAR_LENGTH(REPLACE(`enchantments`, ' ', '')) >= {} AND CHAR_LENGTH({}) = 10 AND {} > '{}'",
+                table, tokenNumber - 1, newToken, tokenNumber, guids, tokenNumber - 1, token, token, ROWOW_ITEM_PET_ENCHANTMENT_START));
+        };
+        uint32 const itemTokenNumber = uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1;
+        std::string itemGuids;
+        uint32 batchCount = 0;
+        for (auto const& itemPair : maps.Items)
+        {
+            itemGuids += Acore::StringFormat("{}{}", itemGuids.empty() == true ? "" : ",", itemPair.second);
+            if (++batchCount == 1000)
+            {
+                appendEggUpdate("item_instance", itemTokenNumber, itemGuids);
+                itemGuids.clear();
+                batchCount = 0;
+            }
+        }
+        if (itemGuids.empty() == false)
+            appendEggUpdate("item_instance", itemTokenNumber, itemGuids);
+        appendEggUpdate("mod_rowow_identity_cart", uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) + 1, identityIDs); // A base table (ROWOW_Cart.cpp reads it unguarded)
+        LOG_INFO("module.ROWOW", "ROWOW .pdump load of character {} (was {}): the eggs of {} pets take their new pet IDs, in {} items and the carts of "
+            "identities {}; an egg whose pet is not in the dump is emptied", newCharGuid, maps.OldCharGuid, petCount, maps.Items.size(), identityIDs);
     }
 
     bool OnPlayerCanInitTrade(Player* player, Player* target) override
