@@ -808,9 +808,14 @@ uint8 ROWOWMod::PCIsEquip(Player* player, ROWOWIdentity const& identity, Item co
     return ROWOW_EQUIP_ACK_OK;
 }
 
-uint8 ROWOWMod::GetROWearRuleResult(ROWOWItem const& roItem, ROWOWIdentity const* identity, uint8 gender, bool isSpiritApplied, bool isLevelJudged) const
+uint8 ROWOWMod::GetROWearRuleResult(ROWOWItem const& roItem, ROWOWIdentity const* identity, uint8 gender, bool isSpiritApplied, bool isLevelJudged,
+    ROWOWIdentityFacts const* facts) const
 {
-    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): pc_isequip's rules of the item itself against a job, a level and a gender, in pc_isequip's order
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): pc_isequip's rules of the item itself against a job, a level and a gender, in pc_isequip's order.
+    // MW-DEV4 chunk R8b-3 (review S5, S6): with no identity, the summary's facts give the job and the base level (no spirit)
+    bool const hasJobAndLevel = identity != nullptr || facts != nullptr;
+    uint16 const jobID = identity != nullptr ? identity->JobID : (facts != nullptr ? facts->JobID : 0);
+    uint32 const baseLevel = identity != nullptr ? identity->BaseLevel : (facts != nullptr ? facts->BaseLevel : 0);
     if (roItem.Locations == 0)
         return ROWOW_EQUIP_ACK_FAIL;
     // Only equipment is worn (itemdb_isequip2): a card's Locations are where it's compounded, not a place to wear it (a Zombie Card was put on as
@@ -839,17 +844,17 @@ uint8 ROWOWMod::GetROWearRuleResult(ROWOWItem const& roItem, ROWOWIdentity const
         }
     }
     // MW-DEV4 R8b rebase (R8a-1 W1): not at the core's atLoad (isLevelJudged false: already worn, or a probe)
-    if (identity != nullptr && isLevelJudged == true && roItem.EquipLevelMin != 0 && identity->BaseLevel < roItem.EquipLevelMin)
+    if (hasJobAndLevel == true && isLevelJudged == true && roItem.EquipLevelMin != 0 && baseLevel < roItem.EquipLevelMin)
         return ROWOW_EQUIP_ACK_FAIL_LEVEL;
-    if (identity != nullptr && isLevelJudged == true && roItem.EquipLevelMax != 0 && identity->BaseLevel > roItem.EquipLevelMax)
+    if (hasJobAndLevel == true && isLevelJudged == true && roItem.EquipLevelMax != 0 && baseLevel > roItem.EquipLevelMax)
         return ROWOW_EQUIP_ACK_FAIL_LEVEL;
     if (roItem.Gender != ROWOW_GENDER_BOTH && roItem.Gender != gender)
         return ROWOW_EQUIP_ACK_FAIL;
-    if (identity == nullptr)
+    if (hasJobAndLevel == false)
         return ROWOW_EQUIP_ACK_OK;
 
     // Not equipable by class (pc_job_can_use_item and pc_isItemClass)
-    ROWOWJob const* job = GetJob(identity->JobID);
+    ROWOWJob const* job = GetJob(jobID);
     if (job == nullptr || job->ItemJobIndex < 0 || (roItem.JobMask & (uint64(1) << job->ItemJobIndex)) == 0)
         return ROWOW_EQUIP_ACK_FAIL;
     if ((roItem.ClassMask & GetItemClassMask(*job)) == 0)
@@ -883,8 +888,18 @@ bool ROWOWMod::ClassMayWearROItem(Player const* player, uint16 classId, ItemTemp
         else if (body->Lent != nullptr && body->Lent->ClassID != 0 && body->Lent->ClassID == classId)
             identity = body->Lent.get();
     }
+    // MW-DEV4 chunk R8b-3 (review S5, S6): a class whose identity is not loaded is judged by its linked identity's summary (job and base level as of
+    // its last save; memory only), so the core's inbox targeting no longer files a Mage-only staff under an unloaded Swordman class.  No link or no
+    // summaries read yet (LoadFromDB, before GetIdentity): type and gender only, as before
+    ROWOWIdentityFacts const* facts = nullptr;
+    if (identity == nullptr && classId != 0)
+        if (ObjectGuid::LowType const identityID = GetClassLinkInMemory(player, classId); identityID != 0)
+            if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"); summaries != nullptr &&
+                summaries->IsLoaded == true)
+                if (auto summaryIter = summaries->ByID.find(identityID); summaryIter != summaries->ByID.end())
+                    facts = &summaryIter->second.Facts;
     uint8 gender = ROWOWGetOwnGender(player) == GENDER_MALE ? ROWOW_GENDER_MALE : ROWOW_GENDER_FEMALE;
-    uint8 result = GetROWearRuleResult(*roItem, identity, gender, isInUse, atLoad == false);
+    uint8 result = GetROWearRuleResult(*roItem, identity, gender, isInUse, atLoad == false, facts);
     if (result == ROWOW_EQUIP_ACK_OK || result == ROWOW_EQUIP_ACK_SPIRIT_PASS)
         return true;
     if (reason != nullptr)
@@ -962,8 +977,13 @@ bool ROWOWMod::CanEquipROItemFromCore(Player* player, uint16 dest, Item* item)
     // in CanClassWearItem); here what the hook alone sees.  Each refusal sends its RO line (once per tick, review S3); the core then sends the silent
     // code 83 (the class handler's GetEquipRefusalResult, R8a-2 W2), so no stock red line follows ours.  MW-DEV4 R8b rebase (R8a-1 W3): dest is the
     // resolved address, a right-click's and an auto-equip's too (review S1), and its slot the group (a stock slot's number is its group's)
-    if (IsROClassEquipItem(dest, item) == false || ROWOWForcedEquipScope::IsOpen(player) == true)
+    // MW-DEV4 chunk R8b-3 (review S4): a forced scope (the module's own equip: the script equip command through PCEquipItem) skips only the NPC run
+    // and PCCantAct, as rAthena's script equip skips clif_parse_EquipItem's pc_cant_act2; the item's own rules stay.  Never before the player is in
+    // the world (the identity is not asked then)
+    if (IsROClassEquipItem(dest, item) == false || player->IsInWorld() == false)
         return true;
+    bool const isForced = ROWOWForcedEquipScope::IsOpen(player);
+    uint8 const bag = uint8(dest >> 8);
     uint8 const slot = uint8(dest & 255);
     ROWOWItem const* roItem = GetROItem(item);
     ROWOWIdentity* identity = GetIdentity(player);
@@ -974,7 +994,7 @@ bool ROWOWMod::CanEquipROItemFromCore(Player* player, uint16 dest, Item* item)
     };
     if (IsItemIdentified(item) == false)
         return refuse("Appraise it before wearing it.");
-    if (IsItemUseBlockedByNpc(player) == true || (identity->IsInForm == true && PCCantAct(player) == true)) // clif_parse_EquipItem's pc_cant_act2
+    if (isForced == false && (IsItemUseBlockedByNpc(player) == true || (identity->IsInForm == true && PCCantAct(player) == true))) // clif_parse_EquipItem's pc_cant_act2
         return refuse("You can't put this item on.");
     if (IsItemBroken(item) == true || identity->CanEquipTick > GetTick() || IsROEquipStripped(player, *roItem) == true)
         return refuse("You can't put this item on.");
@@ -989,6 +1009,10 @@ bool ROWOWMod::CanEquipROItemFromCore(Player* player, uint16 dest, Item* item)
     if ((slot == 12 && (roItem->Locations & ROWOW_EQUIP_POSITION_ACC_L) == 0 && (roItem->Locations & ROWOW_EQUIP_POSITION_ACC_R) != 0) ||
         (slot == 13 && (roItem->Locations & ROWOW_EQUIP_POSITION_ACC_R) == 0 && (roItem->Locations & ROWOW_EQUIP_POSITION_ACC_L) != 0))
         return refuse("You can't put this item on.");
+    // MW-DEV4 chunk R8b-3 (R8a-6 W7): a stock slot whose group a worn headgear covers takes nothing.  The core refuses it too, after this hook
+    // (MW_EQUIP_REFUSED_COVERED, which our handler answers with the silent 83), but prints no text for it, so the line is sent here
+    if (bag == INVENTORY_SLOT_BAG_0 && slot < EQUIPMENT_SLOT_END && (player->_GetActiveCoveredGroups(slot) & (1u << slot)) != 0)
+        return refuse("You can't put this item on: the headgear you wear covers that place.");
     return true;
 }
 
@@ -999,7 +1023,11 @@ bool ROWOWMod::CanUnequipROItemFromCore(Player* player, uint16 pos)
     // ((87 + class slot) << 8) | group; never for the core's forced moves).  Only an RO item at a Ragnarok group's address (IsROClassEquipItem: a stock
     // slot 0-18 or a class container place; none while the mask is 0) is ours, and a forced scope passes it.  The refusal's line once per tick
     // (review S3); the core sends the silent code 83 (GetEquipRefusalResult)
-    if (IsROClassEquipItem(pos, player->GetItemByPos(pos)) == false || ROWOWForcedEquipScope::IsOpen(player) == true)
+    // MW-DEV4 chunk R8b-3 (review NIT 2): the cheap tests before the item lookup; never before the player is in the world (this hook has no
+    // not_loading, and the core's covered take-offs can ask it at a load; IsROTakeOffBlocked asks the identity)
+    if (GetROClassEquipmentGroupMask() == 0 || player->IsInWorld() == false || ROWOWForcedEquipScope::IsOpen(player) == true)
+        return true;
+    if (IsROClassEquipItem(pos, player->GetItemByPos(pos)) == false)
         return true;
     if (IsROTakeOffBlocked(player) == false)
         return true;

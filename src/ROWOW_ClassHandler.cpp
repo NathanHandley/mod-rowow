@@ -501,6 +501,10 @@ namespace
             // (0: the slot's choice is not a Midgard class): its line was the hook's own, so silent
             if (source == MW_EQUIP_REFUSED_EQUIP_HOOK || source == MW_EQUIP_REFUSED_UNEQUIP_HOOK)
                 return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
+            // MW-DEV4 chunk R8b-3 (R8a-6 W7): a covered slot refused for our item (asked of the item's world, classId the slot's choice or 0).  Our
+            // equip hook runs first and refuses the same place with its own line (CanEquipROItemFromCore), so silent here too
+            if (source == MW_EQUIP_REFUSED_COVERED)
+                return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
             if (classId == 0 || sMWClassMgr->GetClassInfo(MWClassId(MW_WORLD_MIDGARD, classId)) == nullptr)
                 return stockResult;
             if (source == MW_EQUIP_REFUSED_CLASS_RULE)
@@ -510,6 +514,20 @@ namespace
         // MW-DEV chunk W3b phase B (research 19 D580, G1, G20; D369 reversed for Midgard): a Ragnarok class has its own carried class inventory (its
         // bags: the identity's Adventurer's Bags and its Ragnarok items).  The core's closed-class mail takes it (D589, W2a W2.5)
         bool UsesClassInventory(uint16 /*classId*/) const override { return true; }
+
+        // MW-DEV4 chunk R8b-3 (R8a-6 W7, A1; R8b-PLAN section 2, T810 Q-INT2): a headgear worn in its group (its highest head position) covers its other
+        // REAL head positions' groups: 0x0301 (full face) in Head covers Neck and Shoulder, 0x0300 Neck, 0x0101 Shoulder, 0x0201 (in Neck) Shoulder.
+        // Costume positions cover nothing (review NIT 3); nothing else covers.  The same rule as the worn index's builder
+        // (GetROCoveredGroupMaskOfLocations), so the core and the index agree.  A pure lookup over the item table (fixed at startup); 0 while the group
+        // mask is 0.  CoversGroups is read once at registration, so it answers true from the start
+        uint32 GetCoveredGroupMask(ItemTemplate const* proto) const override
+        {
+            if (ROWOWMod::GetROClassEquipmentGroupMask() == 0 || proto == nullptr || proto->World != MW_WORLD_MIDGARD)
+                return 0;
+            ROWOWItem const* roItem = ROWOW->GetROItemByItemTemplateID(proto->ItemId);
+            return roItem != nullptr ? ROWOWMod::GetROCoveredGroupMaskOfLocations(roItem->Locations) : 0;
+        }
+        bool CoversGroups() const override { return true; }
 
         // MW-DEV chunk W3b phase B (W2.6, D586, G7, G8 b; PHASEB-PLAN section 8).  Asked of the BAG's world, so of this handler for an Adventurer's
         // Bag.  An Adventurer's Bag enters only a Ragnarok class's bag place (inventoryWorld Midgard); Shared (254) and another world's class refuse it.

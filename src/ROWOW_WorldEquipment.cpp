@@ -202,11 +202,13 @@ uint8 ROWOWMod::GetROEquipGroupOfLocations(uint32 locations)
 uint32 ROWOWMod::GetROCoveredGroupMaskOfLocations(uint32 locations)
 {
     // Only a headgear covers (its other head positions' groups): 0x0300 in Head covers Neck, 0x0301 (full face) Neck and Shoulder, 0x0201 in Neck
-    // Shoulder.  A two-handed weapon's off hand is the stock INVTYPE_2HWEAPON's, ammunition covers nothing (R8b-PLAN section 2)
+    // Shoulder.  A two-handed weapon's off hand is the stock INVTYPE_2HWEAPON's, ammunition covers nothing (R8b-PLAN section 2).  MW-DEV4 chunk R8b-3
+    // (review NIT 3): only the real head positions cover (each group's own Position), so a costume 0x0C00 in Head covers nothing and never leaves a
+    // real Neck item out.  The class handler's GetCoveredGroupMask answers this to the core
     uint8 group = GetROEquipGroupOfLocations(locations);
     uint32 coveredMask = 0;
     for (uint8 head = 0; head < ROWOWHeadGroupCount; head++)
-        if (ROWOWEquipGroups[head].Group != group && group < ROWOWEquipGroups[ROWOWHeadGroupCount].Group && (locations & ROWOWEquipGroups[head].Positions) != 0)
+        if (ROWOWEquipGroups[head].Group != group && group < ROWOWEquipGroups[ROWOWHeadGroupCount].Group && (locations & ROWOWEquipGroups[head].Position) != 0)
             coveredMask |= uint32(1) << ROWOWEquipGroups[head].Group;
     return coveredMask;
 }

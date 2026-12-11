@@ -3760,7 +3760,10 @@ public:
     // ClassMayWearROItem is the class handler's ClassMayWearItem (the core's class equipment); SendROWearRefusal the refusal's line
     // (GetROWearRefusalText its text).  MW-DEV4 R8b rebase (R8a-1 W1): isLevelJudged false skips the level (the core's atLoad: already worn, or a
     // probe), so ClassMayWearROItem judges the type, the gender and the job then
-    uint8 GetROWearRuleResult(ROWOWItem const& roItem, ROWOWIdentity const* identity, uint8 gender, bool isSpiritApplied, bool isLevelJudged = true) const;
+    // MW-DEV4 chunk R8b-3 (review S5, S6): facts (a class's linked identity's summary, memory only) stand in for identity when that is null, so a
+    // class whose identity is not loaded is judged by its job and base level as of its last save (no spirit: that is the identity in use's only)
+    uint8 GetROWearRuleResult(ROWOWItem const& roItem, ROWOWIdentity const* identity, uint8 gender, bool isSpiritApplied, bool isLevelJudged = true,
+        ROWOWIdentityFacts const* facts = nullptr) const;
     bool ClassMayWearROItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason, bool atLoad) const;
     std::string GetROWearRefusalText(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem, uint8 result) const;
     void SendROWearRefusal(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem, uint8 result);
