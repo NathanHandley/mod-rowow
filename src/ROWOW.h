@@ -503,6 +503,14 @@ enum ROWOWLentExpResult : uint8
 #define ROWOW_WORN_SLOT_COUNT                       16
 // The client's container id for it (FrameXML WORLD_EQUIPMENT_CONTAINER_FIRST + world - 1), as the ROWOW* addon messages name a bag
 #define ROWOW_CLIENT_BAG_WORN                       61
+// MW-DEV4 chunk R8b-1 (R8b-PLAN section 2; R15e E1, D760, T810): a Ragnarok class's equipment groups (the core's stage 8 groups, Player.h
+// MW_EQUIP_GROUP_*): Head 0, Neck 1, Shoulder 2, Chest 4, Feet 7, Trinket 1 and 2 (12, 13), Back 14, Main Hand 15, Off Hand 16 and Ammunition 21 (R8a's
+// group, no stock slot: its item is in effect in the class's container, Player::GetClassContainerItemInEffect).  The same for every job (E4 is the job's
+// rule).  ROWOWMod::GetROClassEquipmentGroupMask is what the world handler answers: 0 until R8a, and while it is 0 the worn index is built from world
+// equipment as before
+#define ROWOW_EQUIP_GROUP_MASK                      0x0021F097u
+#define ROWOW_EQUIP_GROUP_AMMO                      21
+#define ROWOW_EQUIP_GROUP_NONE                      0xFF
 // PCUnequipItem's flags past rAthena's (1 recalculates the status, 2 sends nothing, 4 keeps the ammo): 8 the player asked (refused when the bags
 // have no room, never mailed), 16 the item stays in its slot for the caller (who destroys, mails or changes it)
 #define ROWOW_UNEQUIP_ASKED                         8
@@ -3664,7 +3672,24 @@ public:
     // place is not listed (it is the bag, not a thing in the bags), as the client's bag walks never named one.  For the finders whose take is by the
     // object found (Player::DestroyItemCount(Item*, ...)), which reaches a held item; a count and the take that follows use this same walk
     std::vector<Item*> GetCarriedItems(Player const* player) const;
-    void RebuildWornEquipment(Player* player, ROWOWIdentity& identity) const; // The index, from the container
+    void RebuildWornEquipment(Player* player, ROWOWIdentity& identity) const; // The index, from the container (from the class's groups: R8b-1)
+    // MW-DEV4 chunk R8b-1 (R8b-PLAN 2 and 3.2; R15e E1, E6; T810).  The Ragnarok classes' equipment group mask (the world handler's
+    // GetEquipmentGroupMask, one source): 0 until R8a, then ROWOW_EQUIP_GROUP_MASK.  While it is 0 nothing below is used: the index comes from world
+    // equipment (RebuildWornEquipment) and GetWornItem looks there only
+    static uint32 GetROClassEquipmentGroupMask() { return 0; }
+    static bool IsWornIndexFromClass() { return GetROClassEquipmentGroupMask() != 0; }
+    // The slot table: the group an RO item is worn in by its positions (a headgear by its highest head position, TOP > MID > LOW, a costume piece in its
+    // headgear's or garment's group), ROWOW_EQUIP_GROUP_NONE for none; the groups a headgear covers (its other head positions', so a full face in Head
+    // covers Neck and Shoulder; 0 for anything else); and the index key of an item worn in a group (its own positions as today: an accessory's side is
+    // the trinket group's, the left hand the Off Hand's, a headgear worn in a group that is not its own only that group's position)
+    static uint8 GetROEquipGroupOfLocations(uint32 locations);
+    static uint32 GetROCoveredGroupMaskOfLocations(uint32 locations);
+    static uint32 GetROEquipPositionOfGroup(uint8 group, uint32 locations);
+    // The class slot (MW_CLASS_SLOT_*) seating the identity's Ragnarok class (ClassID), MAX_MW_CLASS_SLOTS for none
+    static uint8 GetWornClassSlot(Player const* player, ROWOWIdentity const& identity);
+    // The index from the class's chosen groups (R8b-PLAN 3.2): each group whose choice is that class's slot gives its stock slot's item (group 21:
+    // the container item in effect).  Unchosen container items do not count.  Empty when the identity's class is not seated
+    void RebuildWornIndexFromClass(Player* player, ROWOWIdentity& identity) const;
     void ActivateIdentityEquipment(Player* player, ROWOWIdentity& identity); // The identity's set in use, the old rows moved in
     // MW-DEV chunk W3b phase B (G24, S13): the legacy worn rows (mod_rowow_identity_equipment) of the identity in use whose items are in the selected
     // inventory put on; the rest kept in memory for the next try (an adoption of this identity's set).  True when one was put on

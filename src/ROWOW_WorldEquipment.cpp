@@ -29,6 +29,8 @@
 #include "Item.h"
 #include "Log.h"
 #include "Mail.h"
+#include "MWClasses.h"
+#include "MWWorlds.h"
 #include "Player.h"
 
 #include "ROWOW.h"
@@ -61,6 +63,48 @@ namespace
     };
 
     ROWOWWorldEquipmentHandler WorldEquipmentHandlerInstance;
+
+    // MW-DEV4 chunk R8b-1: the slot table (R8b-PLAN section 2), each group's RO positions, a group's own position first.  Head, Neck, Shoulder lead, so the
+    // builder meets a headgear's group before the groups it covers
+    struct ROWOWEquipGroupPositions
+    {
+        uint8 Group;
+        uint32 Position;    // The group's own position
+        uint32 Positions;   // Every position an item worn in the group may hold (its costume position too)
+    };
+
+    constexpr ROWOWEquipGroupPositions ROWOWEquipGroups[] =
+    {
+        { 0,                        ROWOW_EQUIP_POSITION_HEAD_TOP,  ROWOW_EQUIP_POSITION_HEAD_TOP | ROWOW_EQUIP_POSITION_COSTUME_HEAD_TOP },
+        { 1,                        ROWOW_EQUIP_POSITION_HEAD_MID,  ROWOW_EQUIP_POSITION_HEAD_MID | ROWOW_EQUIP_POSITION_COSTUME_HEAD_MID },
+        { 2,                        ROWOW_EQUIP_POSITION_HEAD_LOW,  ROWOW_EQUIP_POSITION_HEAD_LOW | ROWOW_EQUIP_POSITION_COSTUME_HEAD_LOW },
+        { 4,                        ROWOW_EQUIP_POSITION_ARMOR,     ROWOW_EQUIP_POSITION_ARMOR },
+        { 7,                        ROWOW_EQUIP_POSITION_SHOES,     ROWOW_EQUIP_POSITION_SHOES },
+        { 12,                       ROWOW_EQUIP_POSITION_ACC_L,     ROWOW_EQUIP_POSITION_ACC_L },
+        { 13,                       ROWOW_EQUIP_POSITION_ACC_R,     ROWOW_EQUIP_POSITION_ACC_R },
+        { 14,                       ROWOW_EQUIP_POSITION_GARMENT,   ROWOW_EQUIP_POSITION_GARMENT | ROWOW_EQUIP_POSITION_COSTUME_GARMENT },
+        { 15,                       ROWOW_EQUIP_POSITION_HAND_R,    ROWOW_EQUIP_POSITION_HAND_R },
+        { 16,                       ROWOW_EQUIP_POSITION_HAND_L,    ROWOW_EQUIP_POSITION_HAND_L },
+        { ROWOW_EQUIP_GROUP_AMMO,   ROWOW_EQUIP_POSITION_AMMO,      ROWOW_EQUIP_POSITION_AMMO },
+    };
+    constexpr uint8 ROWOWHeadGroupCount = 3;
+
+    constexpr uint32 GetROWOWEquipGroupsMask()
+    {
+        uint32 mask = 0;
+        for (ROWOWEquipGroupPositions const& entry : ROWOWEquipGroups)
+            mask |= uint32(1) << entry.Group;
+        return mask;
+    }
+    static_assert(GetROWOWEquipGroupsMask() == ROWOW_EQUIP_GROUP_MASK, "R8b-PLAN section 2: the slot table's groups are the Ragnarok group mask");
+
+    ROWOWEquipGroupPositions const* FindROWOWEquipGroup(uint8 group)
+    {
+        for (ROWOWEquipGroupPositions const& entry : ROWOWEquipGroups)
+            if (entry.Group == group)
+                return &entry;
+        return nullptr;
+    }
 
     // The positions an item may choose between when it's worn: an accessory's two, and a weapon either hand holds (PCEquipPoint's ARMS)
     bool IsPositionChoice(uint32 equipPoint, uint32 locations)
@@ -99,6 +143,17 @@ uint32 ROWOWMod::GetWornEquipPosition(uint8 slot, ROWOWItem const* roItem)
 
 Item* ROWOWMod::GetWornItem(Player* player, ObjectGuid::LowType itemGUID) const
 {
+    // MW-DEV4 chunk R8b-1 (R8b-PLAN 3.2): once the index is the class's groups', a worn item is in a stock equipment slot or in effect in a class
+    // container (group 21, ammunition), never in world equipment
+    if (IsWornIndexFromClass() == true)
+    {
+        ObjectGuid guid = ObjectGuid::Create<HighGuid::Item>(itemGUID);
+        if (Item* item = player->GetItemByGuid(guid); item != nullptr && item->IsEquipped() == true)
+            return item;
+        if (Item* item = player->GetClassContainerItemInEffect(ROWOW_EQUIP_GROUP_AMMO); item != nullptr && item->GetGUID() == guid)
+            return item;
+        return nullptr;
+    }
     return player->GetWorldEquipmentItemByGuid(ROWOW_MAP_WORLD, ObjectGuid::Create<HighGuid::Item>(itemGUID));
 }
 
@@ -134,8 +189,102 @@ std::vector<Item*> ROWOWMod::GetCarriedItems(Player const* player) const
     return items;
 }
 
+uint8 ROWOWMod::GetROEquipGroupOfLocations(uint32 locations)
+{
+    // In the table's order: a headgear's highest head position (TOP > MID > LOW, T810 Q-INT2) wins, an accessory worn on either side is Trinket 1's, a
+    // weapon for both hands (or either) is Main Hand's
+    for (ROWOWEquipGroupPositions const& entry : ROWOWEquipGroups)
+        if ((locations & entry.Positions) != 0)
+            return entry.Group;
+    return ROWOW_EQUIP_GROUP_NONE;
+}
+
+uint32 ROWOWMod::GetROCoveredGroupMaskOfLocations(uint32 locations)
+{
+    // Only a headgear covers (its other head positions' groups): 0x0300 in Head covers Neck, 0x0301 (full face) Neck and Shoulder, 0x0201 in Neck
+    // Shoulder.  A two-handed weapon's off hand is the stock INVTYPE_2HWEAPON's, ammunition covers nothing (R8b-PLAN section 2)
+    uint8 group = GetROEquipGroupOfLocations(locations);
+    uint32 coveredMask = 0;
+    for (uint8 head = 0; head < ROWOWHeadGroupCount; head++)
+        if (ROWOWEquipGroups[head].Group != group && group < ROWOWEquipGroups[ROWOWHeadGroupCount].Group && (locations & ROWOWEquipGroups[head].Positions) != 0)
+            coveredMask |= uint32(1) << ROWOWEquipGroups[head].Group;
+    return coveredMask;
+}
+
+uint32 ROWOWMod::GetROEquipPositionOfGroup(uint8 group, uint32 locations)
+{
+    // As GetWornEquipPosition for a slot: the item's own positions, but only the group's position for one that chooses between positions (an accessory,
+    // a weapon held in the left hand), whose positions don't hold the group's, or (a headgear) whose own group is another
+    ROWOWEquipGroupPositions const* entry = FindROWOWEquipGroup(group);
+    if (entry == nullptr)
+        return 0;
+    uint32 groupLocations = locations & entry->Positions;
+    if (groupLocations == 0)
+        return entry->Position;
+    if (locations == ROWOW_EQUIP_POSITION_ACC || GetROEquipGroupOfLocations(locations) != group)
+        return groupLocations;
+    return locations;
+}
+
+uint8 ROWOWMod::GetWornClassSlot(Player const* player, ROWOWIdentity const& identity)
+{
+    if (identity.ClassID == 0)
+        return MAX_MW_CLASS_SLOTS;
+    for (uint8 classSlot = MW_CLASS_SLOT_PRIMARY; classSlot < MAX_MW_CLASS_SLOTS; classSlot++)
+    {
+        MWActiveClass const& cls = classSlot == MW_CLASS_SLOT_PRIMARY ? player->GetPrimaryClass() : (classSlot == MW_CLASS_SLOT_SECONDARY ?
+            player->GetSecondaryClass() : player->GetBonusClass());
+        if (cls.IsSet() && cls.cls.world == MW_WORLD_MIDGARD && cls.cls.id == identity.ClassID)
+            return classSlot;
+    }
+    return MAX_MW_CLASS_SLOTS;
+}
+
+void ROWOWMod::RebuildWornIndexFromClass(Player* player, ROWOWIdentity& identity) const
+{
+    // MW-DEV4 chunk R8b-1 (R8b-PLAN 3.2): the derived index.  Only what the class wears counts (its chosen groups), as in WoW.  A group the worn headgear
+    // covers, or an item whose positions are already taken, is left out with an error (the core refuses both from R8a on: A1, INVTYPE_2HWEAPON)
+    identity.ItemGUIDsByEquipPosition.clear();
+    uint8 classSlot = GetWornClassSlot(player, identity);
+    if (classSlot >= MAX_MW_CLASS_SLOTS)
+        return;
+    uint32 coveredGroupMask = 0;
+    uint32 takenPositions = 0;
+    for (ROWOWEquipGroupPositions const& entry : ROWOWEquipGroups)
+    {
+        if (player->GetEquipmentChoice(entry.Group) != classSlot + 1)
+            continue;
+        Item* item = entry.Group < MW_EQUIP_GROUP_NO_STOCK_FIRST ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, entry.Group) :
+            player->GetClassContainerItemInEffect(entry.Group);
+        if (item == nullptr)
+            continue;
+        ROWOWItem const* roItem = GetROItem(item);
+        uint32 locations = roItem != nullptr ? roItem->Locations : 0;
+        uint32 equipPosition = GetROEquipPositionOfGroup(entry.Group, locations);
+        if (roItem == nullptr || (coveredGroupMask & (uint32(1) << entry.Group)) != 0 || (takenPositions & equipPosition) != 0)
+        {
+            LOG_ERROR("module.ROWOW", "RebuildWornIndexFromClass: {} wears item {} (entry {}, positions {:#x}) in group {}, which {}: left out of the status", player->GetName(),
+                item->GetGUID().GetCounter(), item->GetEntry(), locations, entry.Group, roItem == nullptr ? "isn't a Ragnarok item" : ((coveredGroupMask & (uint32(1) <<
+                entry.Group)) != 0 ? "the headgear worn covers" : "another worn item already holds"));
+            continue;
+        }
+        if ((locations & FindROWOWEquipGroup(entry.Group)->Positions) == 0 && !(entry.Group == 16 && locations == ROWOW_EQUIP_POSITION_HAND_R))
+            LOG_ERROR("module.ROWOW", "RebuildWornIndexFromClass: {} wears item {} (entry {}) in group {}, which isn't one of its positions ({:#x})", player->GetName(),
+                item->GetGUID().GetCounter(), item->GetEntry(), entry.Group, locations);
+        takenPositions |= equipPosition;
+        coveredGroupMask |= GetROCoveredGroupMaskOfLocations(equipPosition);
+        identity.ItemGUIDsByEquipPosition[equipPosition] = item->GetGUID().GetCounter();
+    }
+}
+
 void ROWOWMod::RebuildWornEquipment(Player* player, ROWOWIdentity& identity) const
 {
+    // MW-DEV4 chunk R8b-1: from the class's groups once the Ragnarok group mask is set (R8a); until then from world equipment, as before
+    if (IsWornIndexFromClass() == true)
+    {
+        RebuildWornIndexFromClass(player, identity);
+        return;
+    }
     identity.ItemGUIDsByEquipPosition.clear();
     for (uint8 slot = 0; slot < ROWOW_WORN_SLOT_COUNT; slot++)
     {

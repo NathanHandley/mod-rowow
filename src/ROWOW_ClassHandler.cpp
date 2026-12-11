@@ -470,7 +470,8 @@ namespace
             return ROWOW->SetClassLevelFromCore(player, cls.id, level, refusal);
         }
 
-        uint32 GetEquipmentGroupMask(uint16 /*classId*/) const override { return 0; }     // D368
+        // D368; MW-DEV4 chunk R8b-1: the one source the worn index's switch reads too (ROWOWMod::IsWornIndexFromClass), still 0 until R8a
+        uint32 GetEquipmentGroupMask(uint16 /*classId*/) const override { return ROWOWMod::GetROClassEquipmentGroupMask(); }
         // MW-DEV chunk W3b phase B (research 19 D580, G1, G20; D369 reversed for Midgard): a Ragnarok class has its own carried class inventory (its
         // bags: the identity's Adventurer's Bags and its Ragnarok items).  The core's closed-class mail takes it (D589, W2a W2.5)
         bool UsesClassInventory(uint16 /*classId*/) const override { return true; }
