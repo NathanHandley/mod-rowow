@@ -1318,8 +1318,14 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
             // Review S3: a refusal of the core's stock swap has sent its own EquipError already (its CANT_DO_RIGHT_NOW's reason says so; other paths
             // return that code with nothing sent), so no second line then.  A distinct code from Lane Core would be sturdier than the reason's text
             bool const isErrorSent = moveReason.find("its own error was sent") != std::string::npos;
+            // MW-DEV4 chunk R8b-3 fix 4 (review N3): a two-hander refused because the Off Hand item has no room in the bags says so (the stock swap's
+            // CanEquipItem answers ITEMS_CANT_BE_SWAPPED for it, and for other refusals too, so the room is tested here)
+            ItemPosCountVec offHandDest;
+            Item* offHandItem = player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
+            bool const isNoRoomForOffHand = moveResult == EQUIP_ERR_ITEMS_CANT_BE_SWAPPED && pos == ROWOW_EQUIP_POSITION_ARMS &&
+                offHandItem != nullptr && offHandItem != item && player->CanStoreItem(NULL_BAG, NULL_SLOT, offHandDest, offHandItem, false) != EQUIP_ERR_OK;
             if (moveResult != InventoryResult(ROWOW_EQUIP_ERR_SILENT) && isErrorSent == false)
-                SendItemMessage(player, "You can't put this item on.");
+                SendItemMessage(player, isNoRoomForOffHand == true ? "There's no room in your bags for what you're wearing there." : "You can't put this item on.");
             return refuse(InventoryResult(ROWOW_EQUIP_ERR_SILENT));
         }
         UpdateWornIndexFromClass(player, *identity);
