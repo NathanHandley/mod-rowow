@@ -518,8 +518,12 @@ void ROWOWMod::RefreshIllusionHeadgear(Player* player, ROWOWIllusion const* illu
         // Neck = middle, Shoulder = lower): since R8b a Ragnarok class's headgear is worn there (a headgear in its highest head position's group, a
         // costume piece in its headgear's), so each item is shown in the spot of its own visual (upper, middle or lower; the form's rule), not the
         // slot's, and only a headgear visual counts (the old test had no upper bound).  The head is skipped while the helm is hidden
-        for (uint8 headgearSlot : { uint8(EQUIPMENT_SLOT_HEAD), uint8(EQUIPMENT_SLOT_NECK), uint8(EQUIPMENT_SLOT_SHOULDERS) })
+        // Fix 1 (review N4): the visual's spot only with the class's equipment (E1); the dark build keeps the slot's spot and the old test
+        bool const isByVisualSpot = IsWornIndexFromClass();
+        uint8 const headgearSlots[3] = { EQUIPMENT_SLOT_HEAD, EQUIPMENT_SLOT_NECK, EQUIPMENT_SLOT_SHOULDERS };
+        for (uint8 i = 0; i < 3; ++i)
         {
+            uint8 const headgearSlot = headgearSlots[i];
             if (headgearSlot == EQUIPMENT_SLOT_HEAD && player->HasPlayerFlag(PLAYER_FLAGS_HIDE_HELM) == true)
                 continue;
             Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, headgearSlot);
@@ -527,9 +531,15 @@ void ROWOWMod::RefreshIllusionHeadgear(Player* player, ROWOWIllusion const* illu
                 continue;
             auto itemVisualIter = ItemVisualsByItemID.find(item->GetEntry());
             if (itemVisualIter == ItemVisualsByItemID.end() || itemVisualIter->second.VisualType < ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_TOP
-                || itemVisualIter->second.VisualType > ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_LOW)
+                || (isByVisualSpot == true && itemVisualIter->second.VisualType > ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_LOW))
                 continue;
             auto spellIter = HeadgearSpellIDsByKey.find(GetHeadgearKey(itemVisualIter->second.ViewID, itemVisualIter->second.VisualType, illusion->IsMale));
+            if (isByVisualSpot == false)
+            {
+                if (spellIter != HeadgearSpellIDsByKey.end())
+                    wantedSpellIDs[i] = spellIter->second;
+                continue;
+            }
             uint8 const spotIndex = itemVisualIter->second.VisualType - ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_TOP;
             if (spellIter != HeadgearSpellIDsByKey.end() && wantedSpellIDs[spotIndex] == 0)
                 wantedSpellIDs[spotIndex] = spellIter->second;

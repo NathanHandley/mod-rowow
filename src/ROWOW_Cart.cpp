@@ -125,14 +125,22 @@ uint32 ROWOWMod::MailRebirthBelongings(Player* player)
     }
     while (identity->ItemGUIDsByEquipPosition.empty() == false)
     {
+        // MW-DEV4 R8b-4 fix 1 (review S1): 4 keeps the ammunition on when a bow comes off (no ammo_unequip take-off to the bags), so the ammunition
+        // gets its own in-place take-off here and reaches the mail below with the rest, in this transaction
         uint32 equipPosition = identity->ItemGUIDsByEquipPosition.begin()->first;
-        if (equipPosition == 0 || PCUnequipItem(player, equipPosition, 1 | ROWOW_UNEQUIP_IN_PLACE) == false)
+        if (equipPosition == 0 || PCUnequipItem(player, equipPosition, 1 | 4 | ROWOW_UNEQUIP_IN_PLACE) == false)
         {
             identity->ItemGUIDsByEquipPosition.erase(identity->ItemGUIDsByEquipPosition.begin());
             identity->IsEquipmentChanged = true;
         }
     }
-    for (ObjectGuid::LowType itemGUID : wornGUIDs)
+    // Fix 1: group 21's ammunition first, while the bow is still in its stock slot (the core may take the ammunition out of effect once it leaves)
+    std::vector<ObjectGuid::LowType> mailOrder;
+    for (bool isContainerPass : { true, false })
+        for (ObjectGuid::LowType itemGUID : wornGUIDs)
+            if (Item* wornItem = IsWornIndexFromClass() == true ? GetWornItem(player, itemGUID) : nullptr; wornItem != nullptr && wornItem->IsEquipped() != isContainerPass)
+                mailOrder.push_back(itemGUID);
+    for (ObjectGuid::LowType itemGUID : mailOrder)
     {
         Item* item = IsWornIndexFromClass() == true ? GetWornItem(player, itemGUID) : nullptr;
         if (item == nullptr)

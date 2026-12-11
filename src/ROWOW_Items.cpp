@@ -2270,7 +2270,10 @@ Item* ROWOWMod::GetItemByClientPosition(Player* player, uint32 bag, uint32 slot,
             return nullptr;
         // MW-DEV4 chunk R8b-3: the class's equipment by the index (the old window's address, still taken; R8b-4 names worn items by the two below)
         if (IsWornIndexFromClass() == true)
-            return ROWOW->GetWornItemOfSlot(player, *ROWOW->GetIdentity(player), uint8(slot - 1)); // (a static function)
+        {
+            ROWOWIdentity const* identity = ROWOW->GetIdentity(player); // (fix 1, review N5)
+            return identity != nullptr ? ROWOW->GetWornItemOfSlot(player, *identity, uint8(slot - 1)) : nullptr; // (a static function)
+        }
         return player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, uint8(slot - 1));
     }
     // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.4, D764): with the class's equipment, a stock equipment slot (bag 255, slot = inventory slot id) and a class
@@ -2278,12 +2281,17 @@ Item* ROWOWMod::GetItemByClientPosition(Player* player, uint32 bag, uint32 slot,
     // index: group 21's ammunition in effect), so nothing acts on a seated class's unchosen gear
     if (bag == ROWOW_CLIENT_BAG_STOCK_EQUIPMENT || (bag >= MW_CLASS_EQUIPMENT_LUA_CONTAINER && bag < MW_CLASS_EQUIPMENT_LUA_CONTAINER + MAX_MW_CLASS_SLOTS))
     {
-        if (isWornAllowed == false || IsWornIndexFromClass() == false)
+        // MW-DEV4 R8b-4 fix 1 (review N3, N5): a stock slot's item too only when the in-use identity wears it (in its index: not a Secondary
+        // class's item chosen in a stock group), and no identity answers nothing
+        ROWOWIdentity const* identity = isWornAllowed == true && IsWornIndexFromClass() == true ? ROWOW->GetIdentity(player) : nullptr;
+        if (identity == nullptr)
             return nullptr;
+        Item* item = nullptr;
         if (bag == ROWOW_CLIENT_BAG_STOCK_EQUIPMENT)
-            return slot <= EQUIPMENT_SLOT_END ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(slot - 1)) : nullptr;
-        Item* item = slot <= MW_EQUIP_GROUP_COUNT ? player->GetClassContainerItem(uint8(bag - MW_CLASS_EQUIPMENT_LUA_CONTAINER), uint8(slot - 1)) : nullptr;
-        return item != nullptr && ROWOW->GetIdentityEquipPosition(*ROWOW->GetIdentity(player), item->GetGUID().GetCounter()) != 0 ? item : nullptr;
+            item = slot <= EQUIPMENT_SLOT_END ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(slot - 1)) : nullptr;
+        else
+            item = slot <= MW_EQUIP_GROUP_COUNT ? player->GetClassContainerItem(uint8(bag - MW_CLASS_EQUIPMENT_LUA_CONTAINER), uint8(slot - 1)) : nullptr;
+        return item != nullptr && ROWOW->GetIdentityEquipPosition(*identity, item->GetGUID().GetCounter()) != 0 ? item : nullptr;
     }
     if (bag == 0)
     {

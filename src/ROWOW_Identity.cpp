@@ -2964,6 +2964,54 @@ void ROWOWMod::RunStartStore(Player* player, ROWOWIdentity& identity, ROWOWClass
         MailStartStoreItems(player, identity, "its class inventory was not loaded within 30 s");
         return;
     }
+    // MW-DEV4 R8b-4 fix 1 (proof round1 S1b-d; the lane's decision: as in WoW, a new character starts with its gear on).  The core wears nothing from a
+    // held inventory, so with start gear to wear the new identity's class inventory is selected here, unless the player has already chosen another class
+    // for every group that gear goes in.  The selection's own refusals each send a line, so the ones that can be seen are waited out first (a later
+    // update, within the store's 30 s); after that the gear is stored unselected and stays in the bags (logged by WearStartItem)
+    if (IsWornIndexFromClass() == true && player->GetSelectedCarriedInventory() != inventory)
+    {
+        uint8 const classSlot = GetWornClassSlot(player, identity);
+        bool isGearForThisClass = false;
+        for (ROWOWStartItem const& startItem : identity.StartStoreItems)
+        {
+            uint8 const group = startItem.EquipPosition != 0 ? GetROEquipGroupOfLocations(startItem.EquipPosition) : ROWOW_EQUIP_GROUP_NONE;
+            uint8 const choice = group != ROWOW_EQUIP_GROUP_NONE && classSlot < MAX_MW_CLASS_SLOTS ? player->GetEquipmentChoice(group) : uint8(0xFF);
+            if (choice == 0 || choice == classSlot + 1)
+                isGearForThisClass = true;
+        }
+        if (isGearForThisClass == true)
+        {
+            char const* waitWhy = nullptr;
+            if (player->IsInWorld() == false || player->IsBeingTeleported() == true || player->GetSession() == nullptr || player->GetSession()->PlayerLoading() == true)
+                waitWhy = "the character is entering or leaving the world";
+            else if (player->IsClassSwitchPending() == true || player->IsProfileSwapReloading() == true)
+                waitWhy = "a class switch is waiting or running";
+            else if (player->GetTradeData() != nullptr)
+                waitWhy = "a trade is open";
+            else if (player->AreCarriedSlotsBorrowed() == true)
+                waitWhy = "the inventories are frozen";
+            else if (player->GetLootGUID().IsItem() == true)
+                waitWhy = "an item is being looted";
+            if (waitWhy != nullptr)
+            {
+                if (identity.StartStoreWaitStartMS == 0)
+                    identity.StartStoreWaitStartMS = std::max<uint32>(1, getMSTime());
+                if (getMSTimeDiff(identity.StartStoreWaitStartMS, getMSTime()) < 30000)
+                    return;
+                LOG_INFO("module.ROWOW", "{} ({}): identity {}'s class inventory {} not selected for its start gear ({} for 30 s): the gear stays in the bags",
+                    player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID, uint32(inventory), waitWhy);
+            }
+            else
+            {
+                uint8 const selectedBefore = player->GetSelectedCarriedInventory();
+                std::string refusal;
+                bool const isSelected = player->SelectCarriedInventory(inventory, &refusal);
+                LOG_INFO("module.ROWOW", "{} ({}): identity {}'s class inventory {} {} for its start gear (in place of inventory {}){}", player->GetName(),
+                    player->GetGUID().GetCounter(), identity.IdentityID, uint32(inventory), isSelected == true ? "selected" : "not selected", uint32(selectedBefore),
+                    isSelected == true ? std::string() : ": " + refusal);
+            }
+        }
+    }
     GiveStartBags(player, identity);
     while (identity.StartStoreItems.empty() == false)
     {
@@ -3018,18 +3066,51 @@ void ROWOWMod::WearStartItem(Player* player, ROWOWIdentity& identity, Item* item
 {
     // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.5; R8b-3-BUILD deferred "start gear not worn"): a start item to be worn, just stored in the class inventory, is
     // worn by RO's own path (PCEquipItem: the identity's class's group for the position, through the core's WearClassEquipmentItem, then the index and
-    // its consequences).  Only from a stock bag place (the class inventory selected: the core wears nothing from a held inventory, and only the player
-    // or a class switch selects one, so a held one's item is not kept owed: it stays in the bags) and only when RO's rules let this identity wear it
+    // its consequences).  Only from a stock bag place (the class inventory selected: the core wears nothing from a held inventory; RunStartStore selects it
+    // for start gear (fix 1), and an item left in a held one is not kept owed: it stays in the bags) and only when RO's rules let this identity wear it
     // (PCIsEquip, judged first so that a start item it may not wear, such as ammunition with no bow, stays in the bags with no refusal line).  A group
     // whose choice is another class's puts it in the class's container place, not worn (the core's rule).  Anything else leaves it in the bags, logged
+    // MW-DEV4 R8b-4 fix 1 (review S2): quiet.  PCEquipItem sends a line for each of its refusals (and the core's stock swap its red error), which the
+    // player never asked for here, so its class path is followed with every refusal judged first and only logged: the stock rules by CanEquipItem
+    // (swap allowed) for a stock group of this class, then the core's WearClassEquipmentItem and the index (UpdateWornIndexFromClass)
     char const* why = nullptr;
     InventoryResult wearResult = EQUIP_ERR_OK;
+    std::string wearReason;
+    ROWOWItem const* roItem = GetROItem(item);
+    uint32 wearPosition = roItem != nullptr ? uint32(PCEquipPoint(player, identity, *roItem)) & equipPosition : 0;
+    if (wearPosition == ROWOW_EQUIP_POSITION_ACC)
+        wearPosition = GetIdentityEquippedItem(player, ROWOW_EQUIP_POSITION_ACC_R) != nullptr ? ROWOW_EQUIP_POSITION_ACC_L : ROWOW_EQUIP_POSITION_ACC_R;
+    else if (wearPosition == ROWOW_EQUIP_POSITION_ARMS && roItem->Locations == ROWOW_EQUIP_POSITION_HAND_R)
+        wearPosition = GetIdentityEquippedItem(player, ROWOW_EQUIP_POSITION_HAND_R) != nullptr ? ROWOW_EQUIP_POSITION_HAND_L : ROWOW_EQUIP_POSITION_HAND_R;
+    uint8 const group = GetROEquipGroupOfLocations(wearPosition);
+    uint8 const classSlot = GetWornClassSlot(player, identity);
     if (player->GetSelectedCarriedInventory() != inventory || player->GetItemByPos(item->GetBagSlot(), item->GetSlot()) != item)
         why = "it is in a class inventory that is not selected";
-    else if (PCIsEquip(player, identity, item) != ROWOW_EQUIP_ACK_OK)
+    else if (roItem == nullptr || IsROGearWearable(player) == false || PCIsEquip(player, identity, item) != ROWOW_EQUIP_ACK_OK)
         why = "the identity may not wear it";
-    else if (PCEquipItem(player, item, int32(equipPosition), &wearResult) == false)
-        why = "the wear was refused";
+    else if (wearPosition == 0 || group == ROWOW_EQUIP_GROUP_NONE || classSlot >= MAX_MW_CLASS_SLOTS)
+        why = "it has no place in the class's equipment";
+    else if ((identity.IsInForm == true && (identity.ChatRoomID != 0 || PCCantAct(player) == true)) || identity.CanEquipTick > GetTick() ||
+        IsROEquipStripped(player, *roItem) == true)
+        why = "the identity cannot put it on now";
+    else
+    {
+        ROWOWForcedEquipScope forcedScope(player);
+        uint16 dest = 0;
+        if (group < EQUIPMENT_SLOT_END && player->GetEquipmentChoice(group) == classSlot + 1)
+            wearResult = player->CanEquipItem(group, dest, item, true);
+        if (wearResult != EQUIP_ERR_OK)
+            why = "the stock rules refuse it now";
+        else
+        {
+            bool isErrorSent = false;
+            wearResult = player->WearClassEquipmentItem(classSlot, group, item, &wearReason, &isErrorSent);
+            if (wearResult != EQUIP_ERR_OK)
+                why = isErrorSent == true ? "the wear was refused (the core sent its error)" : "the wear was refused";
+            else
+                UpdateWornIndexFromClass(player, identity);
+        }
+    }
     if (why == nullptr)
     {
         bool const isWorn = GetIdentityEquipPosition(identity, item->GetGUID().GetCounter()) != 0;
@@ -3038,8 +3119,8 @@ void ROWOWMod::WearStartItem(Player* player, ROWOWIdentity& identity, Item* item
             "is in its class's container place (another class is the group's choice), not worn, for", equipPosition);
         return;
     }
-    LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} (entry {}, x{}) stays in the bags, not worn in position {}: {} ({})", player->GetName(),
-        player->GetGUID().GetCounter(), identity.IdentityID, item->GetGUID().GetCounter(), item->GetEntry(), item->GetCount(), equipPosition, why, uint32(wearResult));
+    LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} (entry {}, x{}) stays in the bags, not worn in position {}: {} ({}{})", player->GetName(),
+        player->GetGUID().GetCounter(), identity.IdentityID, item->GetGUID().GetCounter(), item->GetEntry(), item->GetCount(), equipPosition, why, uint32(wearResult), wearReason.empty() == true ? std::string() : ": " + wearReason);
 }
 
 void ROWOWMod::MailStartItem(Player* player, uint32 itemTemplateID, uint32 amount, char const* why)
