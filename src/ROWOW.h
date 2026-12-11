@@ -511,7 +511,7 @@ enum ROWOWLentExpResult : uint8
 // MW_EQUIP_GROUP_*): Head 0, Neck 1, Shoulder 2, Chest 4, Feet 7, Trinket 1 and 2 (12, 13), Back 14, Main Hand 15, Off Hand 16 and Ammunition 21 (R8a's
 // group, no stock slot: its item is in effect in the class's container, Player::GetClassContainerItemInEffect).  The same for every job (E4 is the job's
 // rule).  ROWOWMod::GetROClassEquipmentGroupMask is what the world handler answers: 0 until R8a, and while it is 0 the worn index is built from world
-// equipment as before
+// equipment as before.  MW-DEV4 chunk R8b-3 (E1): this mask from R8b-3 on (core lane/r8a 78e893809: groups, covered groups, group 21)
 #define ROWOW_EQUIP_GROUP_MASK                      0x0021F097u
 #define ROWOW_EQUIP_GROUP_AMMO                      21
 #define ROWOW_EQUIP_GROUP_NONE                      0xFF
@@ -3793,9 +3793,9 @@ public:
     std::vector<Item*> GetCarriedItems(Player const* player) const;
     void RebuildWornEquipment(Player* player, ROWOWIdentity& identity) const; // The index, from the container (from the class's groups: R8b-1)
     // MW-DEV4 chunk R8b-1 (R8b-PLAN 2 and 3.2; R15e E1, E6; T810).  The Ragnarok classes' equipment group mask (the world handler's
-    // GetEquipmentGroupMask, one source): 0 until R8a, then ROWOW_EQUIP_GROUP_MASK.  While it is 0 nothing below is used: the index comes from world
-    // equipment (RebuildWornEquipment) and GetWornItem looks there only
-    static uint32 GetROClassEquipmentGroupMask() { return 0; }
+    // GetEquipmentGroupMask, one source): 0 until R8a, then ROWOW_EQUIP_GROUP_MASK (R8b-3).  While it is 0 nothing below is used: the index comes from
+    // world equipment (RebuildWornEquipment) and GetWornItem looks there only
+    static uint32 GetROClassEquipmentGroupMask() { return ROWOW_EQUIP_GROUP_MASK; } // MW-DEV4 chunk R8b-3 (E1): on
     static bool IsWornIndexFromClass() { return GetROClassEquipmentGroupMask() != 0; }
     // The slot table: the group an RO item is worn in by its positions (a headgear by its highest head position, TOP > MID > LOW, a costume piece in its
     // headgear's or garment's group), ROWOW_EQUIP_GROUP_NONE for none; the groups a headgear covers (its other head positions', so a full face in Head

@@ -478,7 +478,7 @@ namespace
             return ROWOW->SetClassLevelFromCore(player, cls.id, level, refusal);
         }
 
-        // D368; MW-DEV4 chunk R8b-1: the one source the worn index's switch reads too (ROWOWMod::IsWornIndexFromClass), still 0 until R8a
+        // D368; MW-DEV4 chunk R8b-1: the one source the worn index's switch reads too (ROWOWMod::IsWornIndexFromClass); 0x0021F097 from R8b-3 (E1)
         uint32 GetEquipmentGroupMask(uint16 /*classId*/) const override { return ROWOWMod::GetROClassEquipmentGroupMask(); }
         // MW-DEV4 R8b (R8a-5, T824): Midgard's ammunition is equipment group 21's (a class container place, used up through the core's
         // ConsumeClassContainerItemInEffect), never PLAYER_AMMO_ID's.  Inert while GetROClassEquipmentGroupMask() is 0: the core strips 21 from the mask
