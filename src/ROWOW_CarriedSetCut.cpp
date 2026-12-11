@@ -23,6 +23,7 @@
 #include "Log.h"
 #include "MWStandby.h"
 #include "MWWorlds.h"
+#include "Mail.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -1042,8 +1043,14 @@ bool ROWOWMod::GetPlayerDumpRefusingCharacter(std::vector<ObjectGuid::LowType> c
             ids.push_back(guid);
     if (ids.empty() == true || AreCarriedSetCutTablesReady() == false)
         return false;
+    // MW-DEV O-295 fix 1 (Nathan, TODO T749): an EMPTY Adventurer's Bag (the start bag at a bag place, nothing pending inside it) does not block: the
+    // destination gives fresh ones.  Any other pending row still does, and so does a row whose item_instance is gone (fails closed); with no start bag
+    // template loaded every row blocks, as before
     QueryResult result = CharacterDatabase.Query("SELECT COUNT(*) AS `n`, MIN(`m`.`guid`) AS `first` FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`guid` IN ({}) "
-        "AND `m`.`adopted_at` = 0 AND EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_pending` `p` WHERE `p`.`identity` = `m`.`identity`)", JoinIDs(ids));
+        "AND `m`.`adopted_at` = 0 AND EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_pending` `p` LEFT JOIN `item_instance` `ii` ON `ii`.`guid` = `p`.`item` "
+        "WHERE `p`.`identity` = `m`.`identity` AND NOT (COALESCE(`ii`.`itemEntry`, 0) = {} AND {} <> 0 AND `p`.`bag` = 255 "
+        "AND NOT EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_pending` `c` WHERE `c`.`identity` = `p`.`identity` AND `c`.`bag` = `p`.`slot`)))",
+        JoinIDs(ids), StartBagItemTemplateID, StartBagItemTemplateID);
     if (!result)
         return true;
     Field* fields = result->Fetch();
@@ -1382,6 +1389,146 @@ bool ROWOWMod::HandleCarriedCheckCommand(ChatHandler* handler)
     SendLine(handler, Acore::StringFormat("unmarked.would_cut={} (outcome_1={} outcome_2={} outcome_3={}) unmarked.would_skip={}", wouldCut, wouldOutcomes[1], wouldOutcomes[2],
         wouldOutcomes[3], wouldSkip));
     SendLine(handler, Acore::StringFormat("carried.check_ms={}", getMSTimeDiff(startMSTime, getMSTime())));
+    return true;
+}
+
+// MW-DEV4 O-295 (2) (TODO T749; O295-FEASIBILITY.md section 6 a): .ro pendingmail <character name>, an administrator's or the console's.  An OFFLINE
+// character's waiting carried-set items (the pending rows of each identity whose marker is not adopted, adopted_at 0: the ones the .pdump guard,
+// GetPlayerDumpRefusingCharacter, counts) go into mails to the character, which a player dump keeps (PlayerDump.cpp: mail, mail_items).  Only the rows
+// ReadAdoptableSet accepts (an empty Problem) are mailed; a left-out row stays, and its identity's marker is stamped adopted (adopted_at now, class_id
+// 0, as section 6 a says) so the guard no longer refuses it (RunAdoption reads a stamped marker as adopted).  The mail is the core's dormant class mail
+// (PlayerClassSwitch.cpp AppendClassEquipmentMail): sent by the character to itself, the game master stationery, MAIL_CHECK_MASK_COPIED, ten years,
+// at most MAX_MAIL_ITEMS items each.  ONE waited transaction; each mail_items row is taken FROM its pending row (INSERT ... SELECT) and that row deleted
+// beside it, so an item is never mailed twice.  Offline only: nothing is put into memory (an online character's mail would have to be)
+bool ROWOWMod::HandlePendingMailCommand(ChatHandler* handler, std::string const& characterText)
+{
+    if (IsEnabled == false)
+    {
+        handler->SendSysMessage("Refused: the Ragnarok Online module is off.");
+        return true;
+    }
+    if (AreCarriedSetCutTablesReady() == false)
+    {
+        handler->SendSysMessage("Refused: the carried-set cut's tables are missing, so there are no waiting items to read.");
+        return true;
+    }
+    std::string name = characterText;
+    uint32 guid = 0;
+    bool isOnline = false;
+    if (normalizePlayerName(name) == true)
+    {
+        std::string escaped = name;
+        CharacterDatabase.EscapeString(escaped);
+        if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `online` FROM `characters` WHERE `name` = '{}'", escaped))
+        {
+            guid = result->Fetch()[0].Get<uint32>();
+            isOnline = result->Fetch()[1].Get<uint8>() != 0;
+        }
+    }
+    if (guid == 0)
+    {
+        handler->SendSysMessage(Acore::StringFormat("Refused: there is no character named '{}'. Use .ro pendingmail <character name>.", characterText));
+        return true;
+    }
+    if (isOnline == true || ObjectAccessor::FindConnectedPlayer(ObjectGuid::Create<HighGuid::Player>(guid)) != nullptr)
+    {
+        handler->SendSysMessage(Acore::StringFormat("Refused: {} is online. Its mail would have to be put into memory too; log it out and try again.", name));
+        return true;
+    }
+    // A character just logged out may still have its save queued: written first, so the reads below are current (ReadAdoptableSet's "after the flush")
+    FlushCharacterWrites(guid);
+    std::vector<uint32> identityIDs;
+    if (QueryResult result = CharacterDatabase.Query("SELECT `m`.`identity` FROM `mod_rowow_identity_carried_migration` `m` WHERE `m`.`guid` = {} AND `m`.`adopted_at` = 0 "
+        "AND EXISTS (SELECT 1 FROM `mod_rowow_identity_carried_pending` `p` WHERE `p`.`identity` = `m`.`identity`) ORDER BY `m`.`identity`", guid))
+    {
+        do
+            identityIDs.push_back(result->Fetch()[0].Get<uint32>());
+        while (result->NextRow());
+    }
+    std::vector<std::pair<uint32, uint32>> mailedItems; // (identity, item)
+    std::vector<std::string> leftOutLines; // O295MAIL-REVIEW S1: shown to the GM
+    std::vector<uint32> stampedIdentityIDs;
+    for (uint32 identityID : identityIDs)
+    {
+        ROWOWAdoptableSet set;
+        if (ReadAdoptableSet(guid, identityID, set) == false || set.HasMarker == false || set.AdoptedAt != 0)
+            continue;
+        bool hasLeftOut = false;
+        for (ROWOWAdoptableRow const& row : set.Rows)
+        {
+            if (row.Problem.empty() == true)
+                mailedItems.emplace_back(identityID, row.Item);
+            else
+            {
+                hasLeftOut = true;
+                // O295MAIL-REVIEW S1: the GM sees each left-out row too (the stamp lets .pdump pass; an owned left-out item travels with no place)
+                leftOutLines.push_back(Acore::StringFormat("Left out: identity {}'s item {} (bag {}, slot {}): it {}", identityID, row.Item, uint32(row.Bag),
+                    uint32(row.Slot), row.Problem));
+                LOG_INFO("module.ROWOW", ".ro pendingmail: {} ({}): identity {}'s pending item {} (bag {}, slot {}) is left out: it {}", name, guid, identityID, row.Item,
+                    uint32(row.Bag), uint32(row.Slot), row.Problem);
+            }
+        }
+        if (hasLeftOut == true)
+            stampedIdentityIDs.push_back(identityID);
+    }
+    if (mailedItems.empty() == true && stampedIdentityIDs.empty() == true)
+    {
+        handler->SendSysMessage(Acore::StringFormat("Nothing to do: {} has no waiting Ragnarok Online items.", name));
+        return true;
+    }
+    uint32 const itemCount = uint32(mailedItems.size());
+    uint32 const mailCount = (itemCount + MAX_MAIL_ITEMS - 1) / MAX_MAIL_ITEMS;
+    uint32 const deliverTime = uint32(GameTime::GetGameTime().count());
+    uint32 const expireTime = deliverTime + 3650 * DAY; // The dormant mail's ten years (PlayerClassSwitch.cpp: the mail system has no "never")
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    std::vector<uint32> mailIDs;
+    for (uint32 m = 0; m < mailCount; m++)
+    {
+        mailIDs.push_back(sObjectMgr->GenerateMailID());
+        uint8 index = 0;
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_INS_MAIL);
+        stmt->SetData(index, mailIDs.back());
+        stmt->SetData(++index, uint8(MAIL_NORMAL));
+        stmt->SetData(++index, int8(MAIL_STATIONERY_GM));
+        stmt->SetData(++index, uint16(0));
+        stmt->SetData(++index, guid);
+        stmt->SetData(++index, guid);
+        stmt->SetData(++index, std::string(mailCount > 1 ? Acore::StringFormat("Your waiting Ragnarok items ({} of {})", m + 1, mailCount) :
+            "Your waiting Ragnarok items"));
+        stmt->SetData(++index, std::string("These Ragnarok Online items were waiting for your first Ragnarok class. A Game Master has sent them to you."));
+        stmt->SetData(++index, true);
+        stmt->SetData(++index, expireTime);
+        stmt->SetData(++index, deliverTime);
+        stmt->SetData(++index, uint32(0));
+        stmt->SetData(++index, uint32(0));
+        stmt->SetData(++index, uint8(MAIL_CHECK_MASK_COPIED));
+        trans->Append(stmt);
+    }
+    for (uint32 i = 0; i < itemCount; i++)
+    {
+        uint32 const identityID = mailedItems[i].first;
+        uint32 const itemID = mailedItems[i].second;
+        trans->Append("INSERT INTO `mail_items` (`mail_id`, `item_guid`, `receiver`) SELECT {}, `item`, {} FROM `mod_rowow_identity_carried_pending` WHERE `identity` = {} "
+            "AND `item` = {}", mailIDs[i / MAX_MAIL_ITEMS], guid, identityID, itemID);
+        // (O295MAIL-REVIEW N1: no owner fix-up; ReadAdoptableSet accepts only the character's own items, and a fix-up could take another's)
+        trans->Append("DELETE FROM `mod_rowow_identity_carried_pending` WHERE `identity` = {} AND `item` = {}", identityID, itemID);
+    }
+    for (uint32 identityID : stampedIdentityIDs)
+        trans->Append("UPDATE `mod_rowow_identity_carried_migration` SET `adopted_at` = UNIX_TIMESTAMP(), `class_id` = 0 WHERE `identity` = {} AND `adopted_at` = 0",
+            identityID);
+    if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
+    {
+        handler->SendSysMessage(Acore::StringFormat("Failed: the transaction for {} did not commit; nothing was changed.", name));
+        LOG_ERROR("module.ROWOW", ".ro pendingmail: {} ({}): the transaction did not commit ({} items in {} mails, {} identities to stamp): nothing changed", name, guid,
+            itemCount, mailCount, uint32(stampedIdentityIDs.size()));
+        return true;
+    }
+    handler->SendSysMessage(Acore::StringFormat("{}: {} items in {} mails, {} identities stamped, {} rows left out.", name, itemCount, mailCount,
+        uint32(stampedIdentityIDs.size()), uint32(leftOutLines.size())));
+    for (std::string const& line : leftOutLines)
+        handler->SendSysMessage(line);
+    LOG_INFO("module.ROWOW", ".ro pendingmail: {} ({}): {} waiting items mailed in {} mails (first mail id {}), {} identities with left-out rows stamped adopted", name,
+        guid, itemCount, mailCount, mailIDs.empty() == true ? 0 : mailIDs.front(), uint32(stampedIdentityIDs.size()));
     return true;
 }
 

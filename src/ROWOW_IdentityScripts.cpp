@@ -624,11 +624,16 @@ public:
         // told was learned on an empty action bar button (up to level 10), and World Return and Order are never the character's own buttons (the form's
         // bars are its identity's).  The client is told quietly after, by SendWorldTravelSpellsToClient
         bool isTravelSpellOnButtons = false;
+        bool isTravelSpellNew = false; // Added on this login (a new character): the client's initial spell list lacked it
         for (uint32 spellID : { uint32(ROWOW_SPELL_WORLD_TRAVEL), uint32(ROWOW_SPELL_WORLD_RETURN), uint32(ROWOW_SPELL_FOLLOWER_ORDER) })
         {
             if (player->HasSpell(spellID) == false && sSpellMgr->GetSpellInfo(spellID) != nullptr && sScriptMgr->OnPlayerCanLearnSpell(player, spellID) == true)
                 if (player->addSpell(spellID, SPEC_MASK_ALL, true) == true)
+                {
                     sScriptMgr->OnPlayerLearnSpell(player, spellID);
+                    if (spellID == ROWOW_SPELL_WORLD_TRAVEL)
+                        isTravelSpellNew = true;
+                }
             // One the client placed before (characters made before this) comes off the character's own buttons; the travel spell stays where the
             // player put it (R4: it is cast from the book or a button in every world)
             if (spellID == ROWOW_SPELL_WORLD_TRAVEL)
@@ -645,7 +650,7 @@ public:
         }
         if (isTravelSpellOnButtons == true && ROWOW->IsInROForm(player) == false)
             player->SendActionButtons(1); // (In the form the client has the identity's buttons)
-        ROWOW->SendWorldTravelSpellsToClient(player);
+        ROWOW->SendWorldTravelSpellsToClient(player, isTravelSpellNew);
 
         // The Midgard achievements of a character whose identities (any of them, MW-DEV R2) are already past their levels
         ROWOW->CheckMidgardAchievements(player);
@@ -868,7 +873,7 @@ public:
         ROWOW->SendWorldTravelSpellsToClient(player);
     }
 
-    bool OnPlayerCanEquipItem(Player* player, uint8 /*slot*/, uint16& /*dest*/, Item* pItem, bool /*swap*/, bool not_loading) override
+    bool OnPlayerCanEquipItem(Player* player, uint8 slot, uint16& /*dest*/, Item* pItem, bool /*swap*/, bool not_loading) override
     {
         // (A load puts back what is there, whatever these say)
         if (not_loading == false || pItem == nullptr)
@@ -886,6 +891,11 @@ public:
             ROWOW->SendAdventurersBagRefusal(player);
             return false;
         }
+        // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item put in a Ragnarok class's group (a stock slot or a class container: the core asks with the
+        // group) is judged by RO's equip rules, in the form or out of it, before the form's refusal below.  WoW and EQ items never take this branch,
+        // and no item does while GetROClassEquipmentGroupMask() is 0
+        if (ROWOW->IsEnabled == true && ROWOW->IsROClassEquipItem(slot, pItem) == true)
+            return ROWOW->CanEquipROItemFromCore(player, slot, pItem);
         // The character's equipment slots aren't the form's (only bags can still go on)
         if (ROWOW->IsInROForm(player) == false)
             return true;
@@ -893,6 +903,15 @@ public:
             return true;
         SendNotInROFormMessage(player);
         return false;
+    }
+
+    bool OnPlayerCanUnequipItem(Player* player, uint16 pos, bool /*swap*/) override
+    {
+        // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item in a Ragnarok class's stock slot comes off only when the player may (the NPC run, PCCantAct in
+        // the form), unless the module forces it (ROWOWForcedEquipScope).  Every other position and item passes; all of them while the mask is 0
+        if (ROWOW->IsEnabled == false || player == nullptr)
+            return true;
+        return ROWOW->CanUnequipROItemFromCore(player, pos);
     }
 
     void OnPlayerGetReputationPriceDiscount(Player const* player, Creature const* /*creature*/, float& discount) override
@@ -1426,6 +1445,7 @@ public:
             { "hidelook", HandleROHideLookCommand, SEC_PLAYER,   Console::No },
             { "enter",    HandleROEnterCommand,  SEC_PLAYER,     Console::No },
             { "content",  HandleROContentCommand, SEC_GAMEMASTER, Console::Yes },
+            { "pendingmail", HandleROPendingMailCommand, SEC_ADMINISTRATOR, Console::Yes }, // MW-DEV4 O-295 (2): offline only, writes mail
             { "statup",   HandleROStatUpCommand, SEC_PLAYER,     Console::No },
             { "pet",      HandleROPetCommand,    SEC_PLAYER,     Console::No },
             { "hom",      HandleROHomCommand,    SEC_PLAYER,     Console::No },
@@ -3611,11 +3631,8 @@ public:
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
         if (player == nullptr || ROWOW->IsROGearWearable(player) == false) // MW-DEV chunk W3b (D587): its Ragnarok class in a slot, in the form or not
             return SendGearRefusal(handler, player); // MW-DEV chunk RO-H1b (W3b-PHASEB-PROOF-W2b F-7): a line, not the USAGE lines
-        if (ROWOW->IsItemUseBlockedByNpc(player) == true)
-        {
-            handler->SendSysMessage("You can't take this item off.");
+        if (ROWOW->IsROTakeOffRefused(player) == true) // MW-DEV4 chunk R8b-2 (the take-off fix): the NPC run's check, and now PCCantAct in the form
             return true;
-        }
         ROWOW->PCUnequipItem(player, equipPosition, 1 | ROWOW_UNEQUIP_ASKED); // Refused with no room in the bags (D4)
         return true;
     }
@@ -3885,6 +3902,13 @@ public:
         return ROWOW->HandleCarriedCheckCommand(handler);
     }
 
+    // MW-DEV4 O-295 (2) (T749; O295-FEASIBILITY.md 6 a): .ro pendingmail <character name> mails an offline character's waiting carried-set items so a
+    // .pdump keeps them (ROWOW_CarriedSetCut.cpp HandlePendingMailCommand; it answers the module being off itself)
+    static bool HandleROPendingMailCommand(ChatHandler* handler, std::string characterName)
+    {
+        return ROWOW->HandlePendingMailCommand(handler, characterName);
+    }
+
     static bool HandleROHairCommand(ChatHandler* handler, uint32 style, uint32 color)
     {
         // Options > Video > Ragnarok (the RO_Identity addon): the identity's hair style and color, as a stylist sets them (R9.1)
@@ -4024,6 +4048,7 @@ public:
             return false;
         if (mode == "on")
         {
+            player->CustomData.GetDefault<ROWOWGMFormOffHold>("ROWOWGMFormOffHold")->IsSet = false; // MW-DEV4 (T831)
             // MW-DEV stage 10 chunk 10.2: only on a Ragnarok map, where the form stays (off one the arrival's safety net ended it at once, before the
             // client answered the form's action bar, and the character's saved bar was deleted: TODO T152 e); the core refuses it there too
             if (ROWOW->IsROMap(player->GetMapId()) == false)
@@ -4039,7 +4064,13 @@ public:
             }
         }
         else if (mode == "off")
+        {
+            // MW-DEV4 (T831): held off on this map, or the core's game-form layer turns it straight back on (WantsGameForm)
+            ROWOWGMFormOffHold* hold = player->CustomData.GetDefault<ROWOWGMFormOffHold>("ROWOWGMFormOffHold");
+            hold->IsSet = true;
+            hold->MapID = player->GetMapId();
             ROWOW->LeaveROForm(player);
+        }
         else
             return false;
         return true;

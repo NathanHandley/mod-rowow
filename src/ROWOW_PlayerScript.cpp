@@ -27,9 +27,15 @@ class ROWOW_PlayerScript : public PlayerScript
 public:
     ROWOW_PlayerScript() : PlayerScript("ROWOW_PlayerScript") {}
 
-    void OnPlayerEquip(Player* player, Item* /*it*/, uint8 /*bag*/, uint8 /*slot*/, bool /*update*/) override
+    void OnPlayerEquip(Player* player, Item* it, uint8 /*bag*/, uint8 /*slot*/, bool /*update*/) override
     {
         ROWOW->RefreshIllusionDisplay(player);
+        ROWOW->MarkWornIndexDirty(player, it); // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.3): a mark only, the next update refreshes (R8b-3)
+    }
+
+    void OnPlayerUnequip(Player* player, Item* it) override
+    {
+        ROWOW->MarkWornIndexDirty(player, it); // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.3): a mark only, the next update refreshes (R8b-3)
     }
 
     void OnPlayerUpdate(Player* player, uint32 /*p_time*/) override

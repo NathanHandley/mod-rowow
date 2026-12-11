@@ -503,6 +503,14 @@ enum ROWOWLentExpResult : uint8
 #define ROWOW_WORN_SLOT_COUNT                       16
 // The client's container id for it (FrameXML WORLD_EQUIPMENT_CONTAINER_FIRST + world - 1), as the ROWOW* addon messages name a bag
 #define ROWOW_CLIENT_BAG_WORN                       61
+// MW-DEV4 chunk R8b-1 (R8b-PLAN section 2; R15e E1, D760, T810): a Ragnarok class's equipment groups (the core's stage 8 groups, Player.h
+// MW_EQUIP_GROUP_*): Head 0, Neck 1, Shoulder 2, Chest 4, Feet 7, Trinket 1 and 2 (12, 13), Back 14, Main Hand 15, Off Hand 16 and Ammunition 21 (R8a's
+// group, no stock slot: its item is in effect in the class's container, Player::GetClassContainerItemInEffect).  The same for every job (E4 is the job's
+// rule).  ROWOWMod::GetROClassEquipmentGroupMask is what the world handler answers: 0 until R8a, and while it is 0 the worn index is built from world
+// equipment as before
+#define ROWOW_EQUIP_GROUP_MASK                      0x0021F097u
+#define ROWOW_EQUIP_GROUP_AMMO                      21
+#define ROWOW_EQUIP_GROUP_NONE                      0xFF
 // PCUnequipItem's flags past rAthena's (1 recalculates the status, 2 sends nothing, 4 keeps the ammo): 8 the player asked (refused when the bags
 // have no room, never mailed), 16 the item stays in its slot for the caller (who destroys, mails or changes it)
 #define ROWOW_UNEQUIP_ASKED                         8
@@ -523,6 +531,29 @@ enum ROWOWLentExpResult : uint8
 #define ROWOW_EQUIP_ACK_OK                          0
 #define ROWOW_EQUIP_ACK_FAIL                        1
 #define ROWOW_EQUIP_ACK_FAIL_LEVEL                  2
+// MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): ROWOWMod::GetROWearRuleResult's own answer, never sent: the Super Novice spirit passes the item at once, before
+// the level, gender, broken, ammo and job checks (pc_isequip's early return)
+#define ROWOW_EQUIP_ACK_SPIRIT_PASS                 3
+
+// MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1, 3.5): while one is open for a player, the module's own equip/unequip gate (OnPlayerCanEquipItem,
+// OnPlayerCanUnequipItem: ROWOWMod::CanEquipROItemFromCore, CanUnequipROItemFromCore) lets everything through, so the module's forced take-offs
+// (strips, breaks, rebirth, what an equip displaces: PCUnequipItem without ROWOW_UNEQUIP_ASKED) are never refused by its own PCCantAct gate.  A depth
+// (scopes nest: PCEquipItem's take-offs), in the player's own CustomData entry (not the identity, which a swap or a reset erases).  The player's thread
+struct ROWOWForcedEquipState : public DataMap::Base
+{
+    uint32 Depth = 0;
+};
+class ROWOWForcedEquipScope
+{
+public:
+    explicit ROWOWForcedEquipScope(Player* player);
+    ~ROWOWForcedEquipScope();
+    ROWOWForcedEquipScope(ROWOWForcedEquipScope const&) = delete;
+    ROWOWForcedEquipScope& operator=(ROWOWForcedEquipScope const&) = delete;
+    static bool IsOpen(Player const* player);
+private:
+    Player* _player;
+};
 
 // An RO item's own state (refine level, broken, unidentified) is in its permanent enchantment: the converter's fixed enchantments from
 // 8000 (RO_DBCID_SPELLITEMENCHANTMENT_ITEM_STATE_*), 8000 plus the refine level, plus 16 when broken, plus 32 when unidentified
@@ -2318,6 +2349,9 @@ struct ROWOWIdentity : public DataMap::Base
     bool AreActionsChanged = false;
     std::map<uint32, ObjectGuid::LowType> ItemGUIDsByEquipPosition; // The RO equipment worn, in world equipment's container (ROWOW_WorldEquipment.cpp): its index
     bool IsEquipmentChanged = false;
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.3): an RO item went on or came off a stock slot or a class container (OnPlayerEquip, OnPlayerUnequip mark it
+    // only, never at a load); the next update rebuilds the index from the class's groups (R8b-3).  Never set while GetROClassEquipmentGroupMask() is 0
+    bool IsWornIndexDirty = false;
     std::map<uint32, ObjectGuid::LowType> LegacyEquipmentRows; // mod_rowow_identity_equipment's, from before world equipment: moved in once (ActivateIdentityEquipment)
     bool IsLegacyEquipmentDeletePending = false; // Those rows go with the next save of the inventory, in which the moved items' rows are written
     bool IsWorldEquipmentActivationPending = false; // Loaded before the core's world equipment: put in use by the player's own update (ROWOW_ItemScripts.cpp)
@@ -2672,6 +2706,14 @@ struct ROWOWLoginRefusal : public DataMap::Base
 };
 // MW-DEV chunk W3b (fix batch N2): the D586 refusal's notification, sent once a second at most (the core asks a bank or an equip test more than once
 // per move)
+// MW-DEV4 (T831): GM .ro form off's test hold.  The core's game-form layer puts the form back on a Ragnarok map (WantsGameForm), so the hold keeps it off
+// on the map it was set on, until .ro form on, another map or a logout (the player's CustomData goes with the session)
+struct ROWOWGMFormOffHold : public DataMap::Base
+{
+    uint32 MapID = 0;
+    bool IsSet = false;
+};
+
 struct ROWOWBagRefusalNotice : public DataMap::Base
 {
     uint32 SentAtMS = 0;
@@ -3199,6 +3241,9 @@ public:
     // fails closed).  One blocking read
     bool GetPlayerDumpRefusingCharacter(std::vector<ObjectGuid::LowType> const& characterGuids, ObjectGuid::LowType& refusedGuid) const;
     bool HandleCarriedCheckCommand(ChatHandler* handler); // .ro carried check: research 19 3.4's counts and the cut's invariants (read only)
+    // MW-DEV4 O-295 (2) (T749; O295-FEASIBILITY.md 6 a): .ro pendingmail <character name>: an offline character's adoptable pending rows mailed to it, the
+    // markers of identities with left-out rows stamped adopted (ROWOW_CarriedSetCut.cpp)
+    bool HandlePendingMailCommand(ChatHandler* handler, std::string const& characterText);
 private:
     void ReadCarriedSetCutStateLocked() const; // Under CarriedSetCutStateMutex
     mutable std::mutex CarriedSetCutStateMutex;
@@ -3220,7 +3265,7 @@ public:
     bool CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor);
     void StartWorldTravel(Player* player); // The page's Enter button (.ro enter): the world travel spell's 8 second cast into the RO world
     bool IsWorldTravelRequested(Player* player) const; // .ro enter's request, or a travel cast under way: a class or identity change waits (R4)
-    void SendWorldTravelSpellsToClient(Player* player) const; // The book shows the travel spell in every world (R4), World Return only in the RO world
+    void SendWorldTravelSpellsToClient(Player* player, bool isTravelSpellNew = false) const; // The book shows the travel spell in every world (R4), World Return only in the RO world
 
     // Turning into the form and back, on arriving in and leaving the RO world (and at login).  These change the character's values,
     // spells and action bars, which works before the character is added to the map, so the client is first sent the character already
@@ -3664,7 +3709,24 @@ public:
     // place is not listed (it is the bag, not a thing in the bags), as the client's bag walks never named one.  For the finders whose take is by the
     // object found (Player::DestroyItemCount(Item*, ...)), which reaches a held item; a count and the take that follows use this same walk
     std::vector<Item*> GetCarriedItems(Player const* player) const;
-    void RebuildWornEquipment(Player* player, ROWOWIdentity& identity) const; // The index, from the container
+    void RebuildWornEquipment(Player* player, ROWOWIdentity& identity) const; // The index, from the container (from the class's groups: R8b-1)
+    // MW-DEV4 chunk R8b-1 (R8b-PLAN 2 and 3.2; R15e E1, E6; T810).  The Ragnarok classes' equipment group mask (the world handler's
+    // GetEquipmentGroupMask, one source): 0 until R8a, then ROWOW_EQUIP_GROUP_MASK.  While it is 0 nothing below is used: the index comes from world
+    // equipment (RebuildWornEquipment) and GetWornItem looks there only
+    static uint32 GetROClassEquipmentGroupMask() { return 0; }
+    static bool IsWornIndexFromClass() { return GetROClassEquipmentGroupMask() != 0; }
+    // The slot table: the group an RO item is worn in by its positions (a headgear by its highest head position, TOP > MID > LOW, a costume piece in its
+    // headgear's or garment's group), ROWOW_EQUIP_GROUP_NONE for none; the groups a headgear covers (its other head positions', so a full face in Head
+    // covers Neck and Shoulder; 0 for anything else); and the index key of an item worn in a group (its own positions as today: an accessory's side is
+    // the trinket group's, the left hand the Off Hand's, a headgear worn in a group that is not its own only that group's position)
+    static uint8 GetROEquipGroupOfLocations(uint32 locations);
+    static uint32 GetROCoveredGroupMaskOfLocations(uint32 locations);
+    static uint32 GetROEquipPositionOfGroup(uint8 group, uint32 locations);
+    // The class slot (MW_CLASS_SLOT_*) seating the identity's Ragnarok class (ClassID), MAX_MW_CLASS_SLOTS for none
+    static uint8 GetWornClassSlot(Player const* player, ROWOWIdentity const& identity);
+    // The index from the class's chosen groups (R8b-PLAN 3.2): each group whose choice is that class's slot gives its stock slot's item (group 21:
+    // the container item in effect).  Unchosen container items do not count.  Empty when the identity's class is not seated
+    void RebuildWornIndexFromClass(Player* player, ROWOWIdentity& identity) const;
     void ActivateIdentityEquipment(Player* player, ROWOWIdentity& identity); // The identity's set in use, the old rows moved in
     // MW-DEV chunk W3b phase B (G24, S13): the legacy worn rows (mod_rowow_identity_equipment) of the identity in use whose items are in the selected
     // inventory put on; the rest kept in memory for the next try (an adoption of this identity's set).  True when one was put on
@@ -3691,6 +3753,27 @@ public:
     static void SetItemState(Player* player, Item* item, uint32 refine, bool isBroken, bool isIdentified);
     uint32 GetIdentityEquipPosition(ROWOWIdentity const& identity, ObjectGuid::LowType itemGUID) const; // Where an item is worn, 0 for not
     uint8 PCIsEquip(Player* player, ROWOWIdentity const& identity, Item const* item) const; // pc_isequip
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): pc_isequip split by what each caller sees.  GetROWearRuleResult: the item's rules against a job, a base level
+    // and the character's gender (gender: ROWOW_GENDER_*), in pc_isequip's order: equipment types only, the Super Novice spirit (only when
+    // isSpiritApplied: ROWOW_EQUIP_ACK_SPIRIT_PASS), the level, the gender, the job and Upper/Baby masks.  identity null (a class whose identity is not
+    // loaded) judges the type and the gender only (PASS on the job and the level).  PCIsEquip (.ro wear, drags, PCCheckItem) adds broken and ammo;
+    // ClassMayWearROItem is the class handler's ClassMayWearItem (the core's class equipment); SendROWearRefusal the refusal's line
+    uint8 GetROWearRuleResult(ROWOWItem const& roItem, ROWOWIdentity const* identity, uint8 gender, bool isSpiritApplied) const;
+    bool ClassMayWearROItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason) const;
+    void SendROWearRefusal(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem, uint8 result);
+    bool IsROEquipStripped(Player* player, ROWOWItem const& roItem) const; // pc_isequip's strip statuses: that place can't be dressed until they end
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1; T804 Q-RO1): the player may not take RO gear off now (an NPC run's disable_items, or pc_cant_act2 in the form,
+    // as clif_parse_UnequipItem); true after sending "You can't take this item off."  .ro takeoff, the drag off and OnPlayerCanUnequipItem
+    bool IsROTakeOffRefused(Player* player);
+    // MW-DEV4 chunk R8b-2: the core's equip/unequip hooks for RO items in a Ragnarok class's groups (stock slots 0-18, the class containers).  Each
+    // passes a WoW or EQ item, a group outside GetROClassEquipmentGroupMask() (all of them while it is 0) and a forced scope (ROWOWForcedEquipScope).
+    // IsROClassEquipItem: the item is RO and slot is one of those groups.  CanEquipROItemFromCore (not_loading only): identified, the NPC run and
+    // PCCantAct in the form, broken, CanEquipTick, strips, ammo, the accessory's side; each refusal sends its RO line.  CanUnequipROItemFromCore:
+    // IsROTakeOffRefused.  MarkWornIndexDirty: OnPlayerEquip/OnPlayerUnequip of an RO item (in the world only)
+    bool IsROClassEquipItem(uint8 slot, Item const* item) const;
+    bool CanEquipROItemFromCore(Player* player, uint8 slot, Item* item);
+    bool CanUnequipROItemFromCore(Player* player, uint16 pos);
+    void MarkWornIndexDirty(Player* player, Item const* item);
     int32 PCEquipPoint(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem) const; // pc_equippoint
     // pc_equipitem (resultOut: why not).  True can mean the item is gone (ammo that joined the worn stack of its kind): don't use it after
     bool PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryResult* resultOut = nullptr);

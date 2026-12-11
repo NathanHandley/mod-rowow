@@ -760,42 +760,18 @@ uint32 ROWOWMod::GetIdentityEquipPosition(ROWOWIdentity const& identity, ObjectG
 
 uint8 ROWOWMod::PCIsEquip(Player* player, ROWOWIdentity const& identity, Item const* item) const
 {
-    // pc_isequip
+    // pc_isequip.  MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): the item's rules for the identity's job, level and gender are GetROWearRuleResult's (shared with
+    // the class equipment's ClassMayWearROItem); broken and ammo stay here.  The answers are pc_isequip's: the spirit passes before anything else, and
+    // a rule's refusal (the level's FAIL_LEVEL first) is returned before broken and ammo, all of which answer FAIL
     ROWOWItem const* roItem = GetROItem(item);
-    if (roItem == nullptr || roItem->Locations == 0)
+    if (roItem == nullptr)
         return ROWOW_EQUIP_ACK_FAIL;
-    // Only equipment is worn (itemdb_isequip2): a card's Locations are where it's compounded, not a place to wear it (a Zombie Card was put on as
-    // shoes with ".ro wear"; Nathan 2026-11-14)
-    if (roItem->Type != ROWOW_ITEM_TYPE_WEAPON && roItem->Type != ROWOW_ITEM_TYPE_ARMOR && roItem->Type != ROWOW_ITEM_TYPE_AMMO)
-        return ROWOW_EQUIP_ACK_FAIL;
-    if (identity.SpiritSkillID == ROWOW_SKILL_SL_SUPERNOVICE)
-    {
-        // Spirit of Super Novice equip bonuses. [Skotlex]
-        if (identity.BaseLevel >= 90 && (roItem->Locations & (ROWOW_EQUIP_POSITION_HEAD_TOP | ROWOW_EQUIP_POSITION_HEAD_MID | ROWOW_EQUIP_POSITION_HEAD_LOW)) != 0)
-            return ROWOW_EQUIP_ACK_OK; // Can equip all helms
-        if (identity.BaseLevel >= 96 && (roItem->Locations & ROWOW_EQUIP_POSITION_ARMS) != 0 && roItem->Type == ROWOW_ITEM_TYPE_WEAPON && roItem->WeaponLevel == 4)
-        {
-            switch (roItem->WeaponType)
-            {
-                // In weapons, the look determines type of weapon: all level 4 daggers, 1H swords, axes, maces and staves
-                case ROWOW_WEAPON_TYPE_DAGGER:
-                case ROWOW_WEAPON_TYPE_1HSWORD:
-                case ROWOW_WEAPON_TYPE_1HAXE:
-                case ROWOW_WEAPON_TYPE_2HAXE: // All level 4 - 2H Axes (works, but low ASPD)
-                case ROWOW_WEAPON_TYPE_MACE:
-                case ROWOW_WEAPON_TYPE_STAFF:
-                case ROWOW_WEAPON_TYPE_2HSTAFF:
-                    return ROWOW_EQUIP_ACK_OK;
-            }
-        }
-    }
-    if (roItem->EquipLevelMin != 0 && identity.BaseLevel < roItem->EquipLevelMin)
-        return ROWOW_EQUIP_ACK_FAIL_LEVEL;
-    if (roItem->EquipLevelMax != 0 && identity.BaseLevel > roItem->EquipLevelMax)
-        return ROWOW_EQUIP_ACK_FAIL_LEVEL;
     uint8 gender = ROWOWGetOwnGender(player) == GENDER_MALE ? ROWOW_GENDER_MALE : ROWOW_GENDER_FEMALE;
-    if (roItem->Gender != ROWOW_GENDER_BOTH && roItem->Gender != gender)
-        return ROWOW_EQUIP_ACK_FAIL;
+    uint8 result = GetROWearRuleResult(*roItem, &identity, gender, true);
+    if (result == ROWOW_EQUIP_ACK_SPIRIT_PASS)
+        return ROWOW_EQUIP_ACK_OK;
+    if (result != ROWOW_EQUIP_ACK_OK)
+        return result;
 
     // Broken equipment
     if (IsItemBroken(item) == true)
@@ -809,14 +785,207 @@ uint8 ROWOWMod::PCIsEquip(Player* player, ROWOWIdentity const& identity, Item co
         if (BattleConfig.AmmoCheckWeapon != 0 && IsAmmoForWeaponType(roItem->AmmoType, GetAmmoCheckWeaponType(this, player, identity)) == false)
             return ROWOW_EQUIP_ACK_FAIL;
     }
+    return ROWOW_EQUIP_ACK_OK;
+}
+
+uint8 ROWOWMod::GetROWearRuleResult(ROWOWItem const& roItem, ROWOWIdentity const* identity, uint8 gender, bool isSpiritApplied) const
+{
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): pc_isequip's rules of the item itself against a job, a level and a gender, in pc_isequip's order
+    if (roItem.Locations == 0)
+        return ROWOW_EQUIP_ACK_FAIL;
+    // Only equipment is worn (itemdb_isequip2): a card's Locations are where it's compounded, not a place to wear it (a Zombie Card was put on as
+    // shoes with ".ro wear"; Nathan 2026-11-14)
+    if (roItem.Type != ROWOW_ITEM_TYPE_WEAPON && roItem.Type != ROWOW_ITEM_TYPE_ARMOR && roItem.Type != ROWOW_ITEM_TYPE_AMMO)
+        return ROWOW_EQUIP_ACK_FAIL;
+    if (identity != nullptr && isSpiritApplied == true && identity->SpiritSkillID == ROWOW_SKILL_SL_SUPERNOVICE)
+    {
+        // Spirit of Super Novice equip bonuses. [Skotlex]
+        if (identity->BaseLevel >= 90 && (roItem.Locations & (ROWOW_EQUIP_POSITION_HEAD_TOP | ROWOW_EQUIP_POSITION_HEAD_MID | ROWOW_EQUIP_POSITION_HEAD_LOW)) != 0)
+            return ROWOW_EQUIP_ACK_SPIRIT_PASS; // Can equip all helms
+        if (identity->BaseLevel >= 96 && (roItem.Locations & ROWOW_EQUIP_POSITION_ARMS) != 0 && roItem.Type == ROWOW_ITEM_TYPE_WEAPON && roItem.WeaponLevel == 4)
+        {
+            switch (roItem.WeaponType)
+            {
+                // In weapons, the look determines type of weapon: all level 4 daggers, 1H swords, axes, maces and staves
+                case ROWOW_WEAPON_TYPE_DAGGER:
+                case ROWOW_WEAPON_TYPE_1HSWORD:
+                case ROWOW_WEAPON_TYPE_1HAXE:
+                case ROWOW_WEAPON_TYPE_2HAXE: // All level 4 - 2H Axes (works, but low ASPD)
+                case ROWOW_WEAPON_TYPE_MACE:
+                case ROWOW_WEAPON_TYPE_STAFF:
+                case ROWOW_WEAPON_TYPE_2HSTAFF:
+                    return ROWOW_EQUIP_ACK_SPIRIT_PASS;
+            }
+        }
+    }
+    if (identity != nullptr && roItem.EquipLevelMin != 0 && identity->BaseLevel < roItem.EquipLevelMin)
+        return ROWOW_EQUIP_ACK_FAIL_LEVEL;
+    if (identity != nullptr && roItem.EquipLevelMax != 0 && identity->BaseLevel > roItem.EquipLevelMax)
+        return ROWOW_EQUIP_ACK_FAIL_LEVEL;
+    if (roItem.Gender != ROWOW_GENDER_BOTH && roItem.Gender != gender)
+        return ROWOW_EQUIP_ACK_FAIL;
+    if (identity == nullptr)
+        return ROWOW_EQUIP_ACK_OK;
 
     // Not equipable by class (pc_job_can_use_item and pc_isItemClass)
-    ROWOWJob const* job = GetJob(identity.JobID);
-    if (job == nullptr || job->ItemJobIndex < 0 || (roItem->JobMask & (uint64(1) << job->ItemJobIndex)) == 0)
+    ROWOWJob const* job = GetJob(identity->JobID);
+    if (job == nullptr || job->ItemJobIndex < 0 || (roItem.JobMask & (uint64(1) << job->ItemJobIndex)) == 0)
         return ROWOW_EQUIP_ACK_FAIL;
-    if ((roItem->ClassMask & GetItemClassMask(*job)) == 0)
+    if ((roItem.ClassMask & GetItemClassMask(*job)) == 0)
         return ROWOW_EQUIP_ACK_FAIL;
     return ROWOW_EQUIP_ACK_OK;
+}
+
+bool ROWOWMod::ClassMayWearROItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason) const
+{
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1; R15e E4): the Ragnarok class handler's ClassMayWearItem.  The item (proto only) is judged against the CLASS:
+    // the identity linked to it when it is loaded (the body in use, or the lent Secondary), else PASS on the job and the level (judged again when it
+    // is).  The spirit's exceptions only for the identity in use (no hidden buffs on a seated class you are not playing).  Memory only: never
+    // GetIdentity (it makes and loads one), so a load's call is safe.  The core asks this only for a group of GetEquipmentGroupMask (0 until R8a), so it
+    // is not asked yet.  An item of Midgard that is no RO item (an Adventurer's Bag) passes.
+    // TODO(R8a): the core's ClassMayWearItem has no atLoad at bf10216e4 (PCE:311, PCE:1199 call it at a load too): a base level judged at a load
+    // could refuse gear that was legal (the core skips its own level then).  Ask Lane Core for atLoad, then skip the level when it is set
+    if (IsEnabled == false || player == nullptr || proto == nullptr)
+        return true;
+    ROWOWItem const* roItem = GetROItemByItemTemplateID(proto->ItemId);
+    if (roItem == nullptr)
+        return true;
+    ROWOWIdentity const* identity = nullptr;
+    bool isInUse = false;
+    if (ROWOWIdentity const* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"); body != nullptr && body->AreRowsLoaded == true)
+    {
+        if (body->ClassID != 0 && body->ClassID == classId)
+        {
+            identity = body;
+            isInUse = true;
+        }
+        else if (body->Lent != nullptr && body->Lent->ClassID != 0 && body->Lent->ClassID == classId)
+            identity = body->Lent.get();
+    }
+    uint8 gender = ROWOWGetOwnGender(player) == GENDER_MALE ? ROWOW_GENDER_MALE : ROWOW_GENDER_FEMALE;
+    uint8 result = GetROWearRuleResult(*roItem, identity, gender, isInUse);
+    if (result == ROWOW_EQUIP_ACK_OK || result == ROWOW_EQUIP_ACK_SPIRIT_PASS)
+        return true;
+    if (reason != nullptr)
+        *reason = result == ROWOW_EQUIP_ACK_FAIL_LEVEL ? "You can't equip this item at your current level." : "You can't put this item on.";
+    return false;
+}
+
+void ROWOWMod::SendROWearRefusal(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem, uint8 result)
+{
+    // MW-DEV4 chunk R8b-2: PCEquipItem's line for a PCIsEquip refusal (pc_isequip's texts, ROIT:858-862), the class equipment's too
+    if ((roItem.Locations & ROWOW_EQUIP_POSITION_AMMO) != 0 && IsAmmoForWeaponType(roItem.AmmoType, GetAmmoCheckWeaponType(this, player, identity)) == false)
+        SendItemMessage(player, roItem.AmmoType == ROWOW_AMMO_TYPE_ARROW ? "You need a bow equipped to equip arrows." : "This ammunition doesn't fit the weapon equipped.");
+    else
+        SendItemMessage(player, result == ROWOW_EQUIP_ACK_FAIL_LEVEL ? "You can't equip this item at your current level." : "You can't put this item on.");
+}
+
+bool ROWOWMod::IsROEquipStripped(Player* player, ROWOWItem const& roItem) const
+{
+    // pc_isequip's statuses: a stripped place can't be dressed again until its strip ends.  (Not in PCIsEquip, which PCCheckItem asks too:
+    // rAthena's pc_checkitem doesn't take off what these forbid, so Brandish Spear's own SC_STRIPWEAPON leaves the spear in hand)
+    ROWOWStatusChange const* sc = GetStatusChange(static_cast<Unit const*>(player));
+    if (sc == nullptr)
+        return false;
+    return ((roItem.Locations & ROWOW_EQUIP_POSITION_ARMS) != 0 && roItem.IsWeapon == true && sc->HasSCE(ROWOW_SC_STRIPWEAPON) == true) || // Also works with left-hand weapons [DracoRPG]
+        ((roItem.Locations & ROWOW_EQUIP_POSITION_HAND_L) != 0 && roItem.IsArmor == true && sc->HasSCE(ROWOW_SC_STRIPSHIELD) == true) ||
+        ((roItem.Locations & ROWOW_EQUIP_POSITION_ARMOR) != 0 && sc->HasSCE(ROWOW_SC_STRIPARMOR) == true) ||
+        ((roItem.Locations & ROWOW_EQUIP_POSITION_HEAD_TOP) != 0 && sc->HasSCE(ROWOW_SC_STRIPHELM) == true);
+}
+
+bool ROWOWMod::IsROTakeOffRefused(Player* player)
+{
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1; T804 Q-RO1, T809): the take-off fix.  .ro takeoff and the drag off had the NPC run's check only; now also
+    // pc_cant_act2 in the form (a shop open, a room, a trade going), as clif_parse_UnequipItem, the equip (PCEquipItem) and the move between slots
+    // (MoveWornSlotFromClient) have it
+    if (IsItemUseBlockedByNpc(player) == false && (GetIdentity(player)->IsInForm == false || PCCantAct(player) == false))
+        return false;
+    SendItemMessage(player, "You can't take this item off.");
+    return true;
+}
+
+bool ROWOWMod::IsROClassEquipItem(uint8 slot, Item const* item) const
+{
+    // MW-DEV4 chunk R8b-2: slot is a group of the Ragnarok classes' mask (none while it is 0) and the item is RO (WoW and EQ items are never ours)
+    return slot < 32 && (GetROClassEquipmentGroupMask() & (uint32(1) << slot)) != 0 && item != nullptr && GetROItem(item) != nullptr;
+}
+
+bool ROWOWMod::CanEquipROItemFromCore(Player* player, uint8 slot, Item* item)
+{
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): OnPlayerCanEquipItem for an RO item put in a Ragnarok class's group (not_loading only; the caller tests
+    // IsROClassEquipItem, so nothing reaches here while the mask is 0).  The class's job, level and gender are ClassMayWearROItem's (the core asks it
+    // in CanClassWearItem); here what the hook alone sees.  Each refusal sends its RO line.
+    // TODO(R8a): A4's GetEquipRefusalResult (the silent code, so no stock red line after ours) is not in bf10216e4: the core answers
+    // EQUIP_ERR_CANT_DO_RIGHT_NOW for every false here until then
+    if (IsROClassEquipItem(slot, item) == false || ROWOWForcedEquipScope::IsOpen(player) == true)
+        return true;
+    ROWOWItem const* roItem = GetROItem(item);
+    ROWOWIdentity* identity = GetIdentity(player);
+    auto refuse = [player](char const* text)
+    {
+        SendItemMessage(player, text);
+        return false; // TODO(R8a) A4: the silent code
+    };
+    if (IsItemIdentified(item) == false)
+        return refuse("Appraise it before wearing it.");
+    if (IsItemUseBlockedByNpc(player) == true || (identity->IsInForm == true && PCCantAct(player) == true)) // clif_parse_EquipItem's pc_cant_act2
+        return refuse("You can't put this item on.");
+    if (IsItemBroken(item) == true || identity->CanEquipTick > GetTick() || IsROEquipStripped(player, *roItem) == true)
+        return refuse("You can't put this item on.");
+    // Ammo needs its weapon (ammo_check_weapon), and the Venom Knives the skill that throws them (pc_isequip)
+    if ((roItem->Locations & ROWOW_EQUIP_POSITION_AMMO) != 0)
+    {
+        if ((roItem->AmmoType == AMMO_TYPE_DAGGER && PCCheckSkill(player, ROWOW_SKILL_AS_VENOMKNIFE) == 0) ||
+            (BattleConfig.AmmoCheckWeapon != 0 && IsAmmoForWeaponType(roItem->AmmoType, GetAmmoCheckWeaponType(this, player, *identity)) == false))
+        {
+            SendROWearRefusal(player, *identity, *roItem, ROWOW_EQUIP_ACK_FAIL);
+            return false; // TODO(R8a) A4: the silent code
+        }
+    }
+    // A one-sided accessory goes on its own side only: Trinket 1 is ACC_L's, Trinket 2 ACC_R's (R8b-PLAN 2)
+    if ((slot == 12 && (roItem->Locations & ROWOW_EQUIP_POSITION_ACC_L) == 0 && (roItem->Locations & ROWOW_EQUIP_POSITION_ACC_R) != 0) ||
+        (slot == 13 && (roItem->Locations & ROWOW_EQUIP_POSITION_ACC_R) == 0 && (roItem->Locations & ROWOW_EQUIP_POSITION_ACC_L) != 0))
+        return refuse("You can't put this item on.");
+    return true;
+}
+
+bool ROWOWMod::CanUnequipROItemFromCore(Player* player, uint16 pos)
+{
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): OnPlayerCanUnequipItem.  Asked for every position (bag places too) before the core's own tests: only an
+    // RO item in a stock slot of the Ragnarok classes' mask (none while it is 0) is ours, and a forced scope passes it.
+    // TODO(R8a): A5 brings the class containers' take-off (_CanTakeClassItemOut, group 21) here; A4's silent code after the refusal's line
+    if (Player::IsEquipmentPos(pos) == false || IsROClassEquipItem(uint8(pos & 255), player->GetItemByPos(pos)) == false ||
+        ROWOWForcedEquipScope::IsOpen(player) == true)
+        return true;
+    return IsROTakeOffRefused(player) == false;
+}
+
+void ROWOWMod::MarkWornIndexDirty(Player* player, Item const* item)
+{
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.3): OnPlayerEquip / OnPlayerUnequip only mark the identity in use (no moves inside a hook: PS:4647 fires mid-swap),
+    // never at a load (the player not in the world yet: PS:3646's load equip), never while the mask is 0.  The memory lookup only (no GetIdentity).
+    // TODO(R8b-3): OnPlayerUpdate's consumer (rebuild the index, the Equip/UnequipScripts in the form, RefreshROForm or SendROStatusToClient, ammo)
+    if (IsEnabled == false || IsWornIndexFromClass() == false || player == nullptr || item == nullptr || player->IsInWorld() == false || GetROItem(item) == nullptr)
+        return;
+    if (ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"); identity != nullptr && identity->AreRowsLoaded == true)
+        identity->IsWornIndexDirty = true;
+}
+
+ROWOWForcedEquipScope::ROWOWForcedEquipScope(Player* player) : _player(player)
+{
+    ++_player->CustomData.GetDefault<ROWOWForcedEquipState>("ROWOWForcedEquipState")->Depth;
+}
+
+ROWOWForcedEquipScope::~ROWOWForcedEquipScope()
+{
+    if (ROWOWForcedEquipState* state = _player->CustomData.Get<ROWOWForcedEquipState>("ROWOWForcedEquipState"); state != nullptr && state->Depth > 0)
+        --state->Depth;
+}
+
+bool ROWOWForcedEquipScope::IsOpen(Player const* player)
+{
+    ROWOWForcedEquipState const* state = player != nullptr ? player->CustomData.Get<ROWOWForcedEquipState>("ROWOWForcedEquipState") : nullptr;
+    return state != nullptr && state->Depth > 0;
 }
 
 int32 ROWOWMod::PCEquipPoint(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem) const
@@ -856,10 +1025,7 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
     uint8 result = PCIsEquip(player, *identity, item);
     if (result != ROWOW_EQUIP_ACK_OK)
     {
-        if ((roItem->Locations & ROWOW_EQUIP_POSITION_AMMO) != 0 && IsAmmoForWeaponType(roItem->AmmoType, GetAmmoCheckWeaponType(this, player, *identity)) == false)
-            SendItemMessage(player, roItem->AmmoType == ROWOW_AMMO_TYPE_ARROW ? "You need a bow equipped to equip arrows." : "This ammunition doesn't fit the weapon equipped.");
-        else
-            SendItemMessage(player, result == ROWOW_EQUIP_ACK_FAIL_LEVEL ? "You can't equip this item at your current level." : "You can't put this item on.");
+        SendROWearRefusal(player, *identity, *roItem, result); // MW-DEV4 chunk R8b-2: the same lines, shared with the class equipment's hook
         return refuse(InventoryResult(ROWOW_EQUIP_ERR_SILENT)); // MW-DEV chunk T430 (W4 Q2)
     }
     if ((pos & reqPos) == 0)
@@ -872,18 +1038,11 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
         return refuse(InventoryResult(ROWOW_EQUIP_ERR_SILENT)); // MW-DEV chunk T430 (W4 Q2)
     }
 
-    // pc_isequip's statuses: a stripped place can't be dressed again until its strip ends.  (Not in PCIsEquip, which PCCheckItem asks too:
-    // rAthena's pc_checkitem doesn't take off what these forbid, so Brandish Spear's own SC_STRIPWEAPON leaves the spear in hand)
-    if (ROWOWStatusChange const* sc = GetStatusChange(static_cast<Unit const*>(player)))
+    // pc_isequip's statuses (MW-DEV4 chunk R8b-2: IsROEquipStripped, shared with the class equipment's hook)
+    if (IsROEquipStripped(player, *roItem) == true)
     {
-        if (((roItem->Locations & ROWOW_EQUIP_POSITION_ARMS) != 0 && roItem->IsWeapon == true && sc->HasSCE(ROWOW_SC_STRIPWEAPON) == true) || // Also works with left-hand weapons [DracoRPG]
-            ((roItem->Locations & ROWOW_EQUIP_POSITION_HAND_L) != 0 && roItem->IsArmor == true && sc->HasSCE(ROWOW_SC_STRIPSHIELD) == true) ||
-            ((roItem->Locations & ROWOW_EQUIP_POSITION_ARMOR) != 0 && sc->HasSCE(ROWOW_SC_STRIPARMOR) == true) ||
-            ((roItem->Locations & ROWOW_EQUIP_POSITION_HEAD_TOP) != 0 && sc->HasSCE(ROWOW_SC_STRIPHELM) == true))
-        {
-            SendItemMessage(player, "You can't put this item on.");
-            return refuse(InventoryResult(ROWOW_EQUIP_ERR_SILENT)); // MW-DEV chunk T430 (W4 Q2)
-        }
+        SendItemMessage(player, "You can't put this item on.");
+        return refuse(InventoryResult(ROWOW_EQUIP_ERR_SILENT)); // MW-DEV chunk T430 (W4 Q2)
     }
 
     // Accessories go in one of the two positions, and a weapon either hand can hold in the one asked for (or the free one)
@@ -977,6 +1136,11 @@ bool ROWOWMod::PCUnequipItem(Player* player, uint32 equipPosition, int32 flag, u
     // pc_unequipitem: flag 1 recalculates the status after, 2 sends nothing (the caller does), 4 keeps the ammo (that's checked by the caller),
     // ROWOW_UNEQUIP_ASKED and ROWOW_UNEQUIP_IN_PLACE (ROWOW.h).  The item comes off to the RO bags (bag, bagSlot, or anywhere), or when it's
     // forced and there's no room, by mail (MoveWornItemOff)
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1, 3.5): a take-off the module forces (no ROWOW_UNEQUIP_ASKED: strips, breaks, rebirth, what an equip
+    // displaces) is never refused by the module's own gate (OnPlayerCanUnequipItem); the player's ask is gated where it comes in (IsROTakeOffRefused)
+    std::optional<ROWOWForcedEquipScope> forcedScope;
+    if ((flag & ROWOW_UNEQUIP_ASKED) == 0)
+        forcedScope.emplace(player);
     ROWOWIdentity* identity = GetIdentity(player);
     auto itemGUIDIter = identity->ItemGUIDsByEquipPosition.begin();
     for (; itemGUIDIter != identity->ItemGUIDsByEquipPosition.end(); ++itemGUIDIter)
