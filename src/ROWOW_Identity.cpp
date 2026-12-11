@@ -2894,7 +2894,7 @@ void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity
     {
         // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.5): with the class's equipment a start item to be worn is stored in the class inventory by the start store
         // and worn from there (RunStartStore: the class's group through the core, so the stock slot when the class is the group's choice), never put
-        // in world equipment; the whole amount is stored (an ammunition stack arrives at its count)
+        // in world equipment; the amount start_items_pre gives is stored as one stack (it lists no ammunition today)
         if (startItem.EquipPosition == 0 || IsWornIndexFromClass() == true)
         {
             identity.StartStoreItems.push_back(startItem);
@@ -2976,7 +2976,7 @@ void ROWOWMod::RunStartStore(Player* player, ROWOWIdentity& identity, ROWOWClass
             if (stored != nullptr)
                 SendNewROItem(player, stored, startItem.Amount);
             if (stored != nullptr && startItem.EquipPosition != 0)
-                WearStartItem(player, identity, stored, startItem.EquipPosition);
+                WearStartItem(player, identity, stored, startItem.EquipPosition, inventory);
         }
         else if (result == EQUIP_ERR_CANT_DO_RIGHT_NOW)
         {
@@ -3014,16 +3014,17 @@ void ROWOWMod::MailStartStoreItems(Player* player, ROWOWIdentity& identity, char
         links->IsStartStorePending = false;
 }
 
-void ROWOWMod::WearStartItem(Player* player, ROWOWIdentity& identity, Item* item, uint32 equipPosition)
+void ROWOWMod::WearStartItem(Player* player, ROWOWIdentity& identity, Item* item, uint32 equipPosition, uint8 inventory)
 {
     // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.5; R8b-3-BUILD deferred "start gear not worn"): a start item to be worn, just stored in the class inventory, is
     // worn by RO's own path (PCEquipItem: the identity's class's group for the position, through the core's WearClassEquipmentItem, then the index and
-    // its consequences).  Only from a stock bag place (the class inventory selected: the core wears nothing from a held inventory) and only when RO's
-    // rules let this identity wear it (PCIsEquip, judged first so that a start item it may not wear, such as ammunition with no bow, stays in the bags
-    // with no refusal line).  Anything else leaves it in the bags, with a log line
+    // its consequences).  Only from a stock bag place (the class inventory selected: the core wears nothing from a held inventory, and only the player
+    // or a class switch selects one, so a held one's item is not kept owed: it stays in the bags) and only when RO's rules let this identity wear it
+    // (PCIsEquip, judged first so that a start item it may not wear, such as ammunition with no bow, stays in the bags with no refusal line).  A group
+    // whose choice is another class's puts it in the class's container place, not worn (the core's rule).  Anything else leaves it in the bags, logged
     char const* why = nullptr;
     InventoryResult wearResult = EQUIP_ERR_OK;
-    if (player->GetItemByPos(item->GetBagSlot(), item->GetSlot()) != item)
+    if (player->GetSelectedCarriedInventory() != inventory || player->GetItemByPos(item->GetBagSlot(), item->GetSlot()) != item)
         why = "it is in a class inventory that is not selected";
     else if (PCIsEquip(player, identity, item) != ROWOW_EQUIP_ACK_OK)
         why = "the identity may not wear it";
@@ -3031,8 +3032,10 @@ void ROWOWMod::WearStartItem(Player* player, ROWOWIdentity& identity, Item* item
         why = "the wear was refused";
     if (why == nullptr)
     {
-        LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} (entry {}, x{}) is worn in position {}", player->GetName(), player->GetGUID().GetCounter(),
-            identity.IdentityID, item->GetGUID().GetCounter(), item->GetEntry(), item->GetCount(), equipPosition);
+        bool const isWorn = GetIdentityEquipPosition(identity, item->GetGUID().GetCounter()) != 0;
+        LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} (entry {}, x{}) {} position {}", player->GetName(), player->GetGUID().GetCounter(),
+            identity.IdentityID, item->GetGUID().GetCounter(), item->GetEntry(), item->GetCount(), isWorn == true ? "is worn in" :
+            "is in its class's container place (another class is the group's choice), not worn, for", equipPosition);
         return;
     }
     LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} (entry {}, x{}) stays in the bags, not worn in position {}: {} ({})", player->GetName(),

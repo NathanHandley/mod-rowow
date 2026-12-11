@@ -1315,17 +1315,17 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
             return refuse(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT);
         InventoryResult moveResult = EQUIP_ERR_OK;
         std::string moveReason;
+        bool isErrorSent = false;
         {
             ROWOWForcedEquipScope forcedScope(player);
-            moveResult = player->WearClassEquipmentItem(classSlot, group, item, &moveReason);
+            moveResult = player->WearClassEquipmentItem(classSlot, group, item, &moveReason, &isErrorSent);
         }
         if (moveResult != EQUIP_ERR_OK)
         {
             LOG_DEBUG("module.ROWOW", "PCEquipItem: {} couldn't wear item {} in class slot {} group {} ({}: {})", player->GetName(), item->GetGUID().GetCounter(),
                 classSlot, group, uint32(moveResult), moveReason);
-            // Review S3: a refusal of the core's stock swap has sent its own EquipError already (its CANT_DO_RIGHT_NOW's reason says so; other paths
-            // return that code with nothing sent), so no second line then.  A distinct code from Lane Core would be sturdier than the reason's text
-            bool const isErrorSent = moveReason.find("its own error was sent") != std::string::npos;
+            // Review S3: a refusal of the core's stock swap has sent its own EquipError already, so no second line then.  MW-DEV4 chunk R8b-4: the
+            // core says so in WearClassEquipmentItem's stockErrorSent (T883), no longer read from the reason's text
             // MW-DEV4 chunk R8b-3 fix 4 (review N3): a two-hander refused because the Off Hand item has no room in the bags says so (the stock swap's
             // CanEquipItem answers ITEMS_CANT_BE_SWAPPED for it, and for other refusals too, so the room is tested here)
             ItemPosCountVec offHandDest;
@@ -2319,6 +2319,10 @@ void ROWOWMod::SendEquipmentToClient(Player* player, ROWOWIdentity& identity, bo
         uint32 bag = 0;
         uint32 slot = 0;
         if (item == nullptr || GetClientItemPosition(item, bag, slot) == false)
+            continue;
+        // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.4, 3.12): the RO Equipment window (retired by R5w) knows only its own container (ROWOW_CLIENT_BAG_WORN),
+        // so a stock slot or class container address is not sent to it: with the class's equipment its list stays empty, as in R8b-3
+        if (bag == ROWOW_CLIENT_BAG_STOCK_EQUIPMENT || (bag >= MW_CLASS_EQUIPMENT_LUA_CONTAINER && bag < MW_CLASS_EQUIPMENT_LUA_CONTAINER + MAX_MW_CLASS_SLOTS))
             continue;
         message += fmt::format("{}{}:{}:{}", isFirst == true ? "" : ",", itemGUIDByEquipPosition.first, bag, slot);
         isFirst = false;

@@ -3399,7 +3399,7 @@ public:
     // a bag), one start item by mail, the Adventurer's Bags into a loaded class inventory's empty bag places (the bags given), and the refill
     void RunStartStore(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links);
     void MailStartStoreItems(Player* player, ROWOWIdentity& identity, char const* why);
-    void WearStartItem(Player* player, ROWOWIdentity& identity, Item* item, uint32 equipPosition); // MW-DEV4 chunk R8b-4: a stored start item worn (class equipment)
+    void WearStartItem(Player* player, ROWOWIdentity& identity, Item* item, uint32 equipPosition, uint8 inventory); // MW-DEV4 chunk R8b-4: a stored start item worn (class equipment)
     void MailStartItem(Player* player, uint32 itemTemplateID, uint32 amount, char const* why);
     uint32 FillEmptyBagPlaces(Player* player, uint8 inventory, char const* why);
     void RunBagRefill(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links);
