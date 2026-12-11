@@ -3758,20 +3758,29 @@ public:
     // isSpiritApplied: ROWOW_EQUIP_ACK_SPIRIT_PASS), the level, the gender, the job and Upper/Baby masks.  identity null (a class whose identity is not
     // loaded) judges the type and the gender only (PASS on the job and the level).  PCIsEquip (.ro wear, drags, PCCheckItem) adds broken and ammo;
     // ClassMayWearROItem is the class handler's ClassMayWearItem (the core's class equipment); SendROWearRefusal the refusal's line
-    uint8 GetROWearRuleResult(ROWOWItem const& roItem, ROWOWIdentity const* identity, uint8 gender, bool isSpiritApplied) const;
-    bool ClassMayWearROItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason) const;
+    // (GetROWearRefusalText its text).  MW-DEV4 R8b rebase (R8a-1 W1): isLevelJudged false skips the level (the core's atLoad: already worn, or a
+    // probe), so ClassMayWearROItem judges the type, the gender and the job then
+    uint8 GetROWearRuleResult(ROWOWItem const& roItem, ROWOWIdentity const* identity, uint8 gender, bool isSpiritApplied, bool isLevelJudged = true) const;
+    bool ClassMayWearROItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason, bool atLoad) const;
+    std::string GetROWearRefusalText(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem, uint8 result) const;
     void SendROWearRefusal(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem, uint8 result);
     bool IsROEquipStripped(Player* player, ROWOWItem const& roItem) const; // pc_isequip's strip statuses: that place can't be dressed until they end
     // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1; T804 Q-RO1): the player may not take RO gear off now (an NPC run's disable_items, or pc_cant_act2 in the form,
-    // as clif_parse_UnequipItem); true after sending "You can't take this item off."  .ro takeoff, the drag off and OnPlayerCanUnequipItem
+    // as clif_parse_UnequipItem); true after sending "You can't take this item off."  .ro takeoff and the drag off (our own command paths).
+    // IsROTakeOffBlocked is the test alone: OnPlayerCanUnequipItem sends its line through the hook's once-per-tick sender (R8b rebase, review S3)
     bool IsROTakeOffRefused(Player* player);
+    bool IsROTakeOffBlocked(Player* player);
     // MW-DEV4 chunk R8b-2: the core's equip/unequip hooks for RO items in a Ragnarok class's groups (stock slots 0-18, the class containers).  Each
     // passes a WoW or EQ item, a group outside GetROClassEquipmentGroupMask() (all of them while it is 0) and a forced scope (ROWOWForcedEquipScope).
-    // IsROClassEquipItem: the item is RO and slot is one of those groups.  CanEquipROItemFromCore (not_loading only): identified, the NPC run and
-    // PCCantAct in the form, broken, CanEquipTick, strips, ammo, the accessory's side; each refusal sends its RO line.  CanUnequipROItemFromCore:
-    // IsROTakeOffRefused.  MarkWornIndexDirty: OnPlayerEquip/OnPlayerUnequip of an RO item (in the world only)
-    bool IsROClassEquipItem(uint8 slot, Item const* item) const;
-    bool CanEquipROItemFromCore(Player* player, uint8 slot, Item* item);
+    // IsROClassEquipItem (MW-DEV4 R8b rebase, R8a-1 W3): the item is RO and pos is a Ragnarok group's address: a stock equipment slot 0-18
+    // ((INVENTORY_SLOT_BAG_0 << 8) | slot; never a bag holder 19-22, review S2) that the item fits, or a class container place
+    // (((87 + class slot) << 8) | group).  CanEquipROItemFromCore (not_loading only; dest is the core's resolved address, review S1): identified, the
+    // NPC run and PCCantAct in the form, broken, CanEquipTick, strips, ammo, the accessory's side; each refusal sends its RO line (once per tick: the
+    // core's trial checks, review S3), and the core sends the silent code 83 (the class handler's GetEquipRefusalResult).  CanUnequipROItemFromCore:
+    // IsROTakeOffBlocked, at a stock slot or a class container place (R8a-3 W4).  MarkWornIndexDirty: OnPlayerEquip/OnPlayerUnequip of an RO item
+    // (in the world only)
+    bool IsROClassEquipItem(uint16 pos, Item const* item) const;
+    bool CanEquipROItemFromCore(Player* player, uint16 dest, Item* item);
     bool CanUnequipROItemFromCore(Player* player, uint16 pos);
     void MarkWornIndexDirty(Player* player, Item const* item);
     int32 PCEquipPoint(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem) const; // pc_equippoint

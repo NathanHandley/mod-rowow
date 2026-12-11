@@ -1018,7 +1018,7 @@ public:
         ROWOW->SendWorldTravelSpellsToClient(player);
     }
 
-    bool OnPlayerCanEquipItem(Player* player, uint8 slot, uint16& /*dest*/, Item* pItem, bool /*swap*/, bool not_loading) override
+    bool OnPlayerCanEquipItem(Player* player, uint8 /*slot*/, uint16& dest, Item* pItem, bool /*swap*/, bool not_loading) override
     {
         // (A load puts back what is there, whatever these say)
         if (not_loading == false || pItem == nullptr)
@@ -1036,11 +1036,12 @@ public:
             ROWOW->SendAdventurersBagRefusal(player);
             return false;
         }
-        // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item put in a Ragnarok class's group (a stock slot or a class container: the core asks with the
-        // group) is judged by RO's equip rules, in the form or out of it, before the form's refusal below.  WoW and EQ items never take this branch,
-        // and no item does while GetROClassEquipmentGroupMask() is 0
-        if (ROWOW->IsEnabled == true && ROWOW->IsROClassEquipItem(slot, pItem) == true)
-            return ROWOW->CanEquipROItemFromCore(player, slot, pItem);
+        // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item put in a Ragnarok class's group (a stock slot or a class container) is judged by RO's equip
+        // rules, in the form or out of it, before the form's refusal below.  WoW and EQ items never take this branch, and no item does while
+        // GetROClassEquipmentGroupMask() is 0.  MW-DEV4 R8b rebase (R8a-1 W3): the core asks after FindEquipSlot, so dest is the resolved address
+        // ((INVENTORY_SLOT_BAG_0 << 8) | slot, or ((87 + class slot) << 8) | group), a right-click and an auto-equip's too
+        if (ROWOW->IsEnabled == true && ROWOW->IsROClassEquipItem(dest, pItem) == true)
+            return ROWOW->CanEquipROItemFromCore(player, dest, pItem);
         // The character's equipment slots aren't the form's (only bags can still go on)
         if (ROWOW->IsInROForm(player) == false)
             return true;
@@ -1053,7 +1054,9 @@ public:
     bool OnPlayerCanUnequipItem(Player* player, uint16 pos, bool /*swap*/) override
     {
         // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item in a Ragnarok class's stock slot comes off only when the player may (the NPC run, PCCantAct in
-        // the form), unless the module forces it (ROWOWForcedEquipScope).  Every other position and item passes; all of them while the mask is 0
+        // the form), unless the module forces it (ROWOWForcedEquipScope).  MW-DEV4 R8b rebase (R8a-3 W4): the core also asks for an item in effect in a
+        // class container (pos ((87 + class slot) << 8) | group), and never for its own forced moves.  Every other position and item passes; all of them
+        // while the mask is 0
         if (ROWOW->IsEnabled == false || player == nullptr)
             return true;
         return ROWOW->CanUnequipROItemFromCore(player, pos);

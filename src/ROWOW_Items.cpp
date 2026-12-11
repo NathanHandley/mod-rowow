@@ -76,6 +76,26 @@ namespace
         ChatHandler(player->GetSession()).SendSysMessage(message);
     }
 
+    // MW-DEV4 R8b rebase (R8b-12-REVIEW SHOULD 3): the core asks its equip/unequip hooks in trial checks too (CanEquipItem's off hand test asks
+    // CanUnequipItem; swap pre-checks), so one player action can ask a hook more than once.  The hooks' refusal line is sent once per game tick for
+    // the same text (the core prints no text for a hook refusal: it sends only the code, 83 for ours).  The player's own thread
+    struct ROWOWEquipHookLineState : public DataMap::Base
+    {
+        std::string Text;
+        uint64 TimeMS = 0;
+    };
+
+    void SendEquipHookLine(Player* player, std::string const& message)
+    {
+        uint64 const now = uint64(GameTime::GetGameTimeMS().count());
+        ROWOWEquipHookLineState* state = player->CustomData.GetDefault<ROWOWEquipHookLineState>("ROWOWEquipHookLineState");
+        if (state->TimeMS == now && state->Text == message)
+            return;
+        state->TimeMS = now;
+        state->Text = message;
+        SendItemMessage(player, message);
+    }
+
     // Whether a weapon type shoots ammo of an ammo type (pc_isequip's ammo checks)
     bool IsAmmoForWeaponType(uint8 ammoType, uint8 weaponType)
     {
@@ -788,7 +808,7 @@ uint8 ROWOWMod::PCIsEquip(Player* player, ROWOWIdentity const& identity, Item co
     return ROWOW_EQUIP_ACK_OK;
 }
 
-uint8 ROWOWMod::GetROWearRuleResult(ROWOWItem const& roItem, ROWOWIdentity const* identity, uint8 gender, bool isSpiritApplied) const
+uint8 ROWOWMod::GetROWearRuleResult(ROWOWItem const& roItem, ROWOWIdentity const* identity, uint8 gender, bool isSpiritApplied, bool isLevelJudged) const
 {
     // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): pc_isequip's rules of the item itself against a job, a level and a gender, in pc_isequip's order
     if (roItem.Locations == 0)
@@ -818,9 +838,10 @@ uint8 ROWOWMod::GetROWearRuleResult(ROWOWItem const& roItem, ROWOWIdentity const
             }
         }
     }
-    if (identity != nullptr && roItem.EquipLevelMin != 0 && identity->BaseLevel < roItem.EquipLevelMin)
+    // MW-DEV4 R8b rebase (R8a-1 W1): not at the core's atLoad (isLevelJudged false: already worn, or a probe)
+    if (identity != nullptr && isLevelJudged == true && roItem.EquipLevelMin != 0 && identity->BaseLevel < roItem.EquipLevelMin)
         return ROWOW_EQUIP_ACK_FAIL_LEVEL;
-    if (identity != nullptr && roItem.EquipLevelMax != 0 && identity->BaseLevel > roItem.EquipLevelMax)
+    if (identity != nullptr && isLevelJudged == true && roItem.EquipLevelMax != 0 && identity->BaseLevel > roItem.EquipLevelMax)
         return ROWOW_EQUIP_ACK_FAIL_LEVEL;
     if (roItem.Gender != ROWOW_GENDER_BOTH && roItem.Gender != gender)
         return ROWOW_EQUIP_ACK_FAIL;
@@ -836,15 +857,15 @@ uint8 ROWOWMod::GetROWearRuleResult(ROWOWItem const& roItem, ROWOWIdentity const
     return ROWOW_EQUIP_ACK_OK;
 }
 
-bool ROWOWMod::ClassMayWearROItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason) const
+bool ROWOWMod::ClassMayWearROItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason, bool atLoad) const
 {
     // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1; R15e E4): the Ragnarok class handler's ClassMayWearItem.  The item (proto only) is judged against the CLASS:
     // the identity linked to it when it is loaded (the body in use, or the lent Secondary), else PASS on the job and the level (judged again when it
     // is).  The spirit's exceptions only for the identity in use (no hidden buffs on a seated class you are not playing).  Memory only: never
     // GetIdentity (it makes and loads one), so a load's call is safe.  The core asks this only for a group of GetEquipmentGroupMask (0 until R8a), so it
-    // is not asked yet.  An item of Midgard that is no RO item (an Adventurer's Bag) passes.
-    // TODO(R8a): the core's ClassMayWearItem has no atLoad at bf10216e4 (PCE:311, PCE:1199 call it at a load too): a base level judged at a load
-    // could refuse gear that was legal (the core skips its own level then).  Ask Lane Core for atLoad, then skip the level when it is set
+    // is not asked yet.  An item of Midgard that is no RO item (an Adventurer's Bag) passes.  MW-DEV4 R8b rebase (R8a-1 W1): atLoad (the item is
+    // already worn: a load, a switch's park and unpark, the in-effect machinery; or a probe) skips the level, so gear that was legal is never refused
+    // then; the type, the gender and the job are judged.  A refusal's reason is printed by the core (R8a-2 W2, code 83: GetEquipRefusalResult)
     if (IsEnabled == false || player == nullptr || proto == nullptr)
         return true;
     ROWOWItem const* roItem = GetROItemByItemTemplateID(proto->ItemId);
@@ -863,7 +884,7 @@ bool ROWOWMod::ClassMayWearROItem(Player const* player, uint16 classId, ItemTemp
             identity = body->Lent.get();
     }
     uint8 gender = ROWOWGetOwnGender(player) == GENDER_MALE ? ROWOW_GENDER_MALE : ROWOW_GENDER_FEMALE;
-    uint8 result = GetROWearRuleResult(*roItem, identity, gender, isInUse);
+    uint8 result = GetROWearRuleResult(*roItem, identity, gender, isInUse, atLoad == false);
     if (result == ROWOW_EQUIP_ACK_OK || result == ROWOW_EQUIP_ACK_SPIRIT_PASS)
         return true;
     if (reason != nullptr)
@@ -871,13 +892,17 @@ bool ROWOWMod::ClassMayWearROItem(Player const* player, uint16 classId, ItemTemp
     return false;
 }
 
-void ROWOWMod::SendROWearRefusal(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem, uint8 result)
+std::string ROWOWMod::GetROWearRefusalText(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem, uint8 result) const
 {
     // MW-DEV4 chunk R8b-2: PCEquipItem's line for a PCIsEquip refusal (pc_isequip's texts, ROIT:858-862), the class equipment's too
     if ((roItem.Locations & ROWOW_EQUIP_POSITION_AMMO) != 0 && IsAmmoForWeaponType(roItem.AmmoType, GetAmmoCheckWeaponType(this, player, identity)) == false)
-        SendItemMessage(player, roItem.AmmoType == ROWOW_AMMO_TYPE_ARROW ? "You need a bow equipped to equip arrows." : "This ammunition doesn't fit the weapon equipped.");
-    else
-        SendItemMessage(player, result == ROWOW_EQUIP_ACK_FAIL_LEVEL ? "You can't equip this item at your current level." : "You can't put this item on.");
+        return roItem.AmmoType == ROWOW_AMMO_TYPE_ARROW ? "You need a bow equipped to equip arrows." : "This ammunition doesn't fit the weapon equipped.";
+    return result == ROWOW_EQUIP_ACK_FAIL_LEVEL ? "You can't equip this item at your current level." : "You can't put this item on.";
+}
+
+void ROWOWMod::SendROWearRefusal(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem, uint8 result)
+{
+    SendItemMessage(player, GetROWearRefusalText(player, identity, roItem, result));
 }
 
 bool ROWOWMod::IsROEquipStripped(Player* player, ROWOWItem const& roItem) const
@@ -897,34 +922,55 @@ bool ROWOWMod::IsROTakeOffRefused(Player* player)
 {
     // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1; T804 Q-RO1, T809): the take-off fix.  .ro takeoff and the drag off had the NPC run's check only; now also
     // pc_cant_act2 in the form (a shop open, a room, a trade going), as clif_parse_UnequipItem, the equip (PCEquipItem) and the move between slots
-    // (MoveWornSlotFromClient) have it
-    if (IsItemUseBlockedByNpc(player) == false && (GetIdentity(player)->IsInForm == false || PCCantAct(player) == false))
+    // (MoveWornSlotFromClient) have it.  This is our own command paths' (.ro takeoff, the drag off): the line is sent here, always
+    if (IsROTakeOffBlocked(player) == false)
         return false;
     SendItemMessage(player, "You can't take this item off.");
     return true;
 }
 
-bool ROWOWMod::IsROClassEquipItem(uint8 slot, Item const* item) const
+bool ROWOWMod::IsROTakeOffBlocked(Player* player)
 {
-    // MW-DEV4 chunk R8b-2: slot is a group of the Ragnarok classes' mask (none while it is 0) and the item is RO (WoW and EQ items are never ours)
-    return slot < 32 && (GetROClassEquipmentGroupMask() & (uint32(1) << slot)) != 0 && item != nullptr && GetROItem(item) != nullptr;
+    // MW-DEV4 R8b rebase (review S3): IsROTakeOffRefused's test alone, for the core's unequip hook (which sends its line once per tick)
+    return IsItemUseBlockedByNpc(player) == true || (GetIdentity(player)->IsInForm == true && PCCantAct(player) == true);
 }
 
-bool ROWOWMod::CanEquipROItemFromCore(Player* player, uint8 slot, Item* item)
+bool ROWOWMod::IsROClassEquipItem(uint16 pos, Item const* item) const
+{
+    // MW-DEV4 chunk R8b-2: the place is a group of the Ragnarok classes' mask (none while it is 0) and the item is RO (WoW and EQ items are never
+    // ours).  MW-DEV4 R8b rebase (R8a-1 W3; Lane Core's finding, review S2): by the address, not the slot number alone, so an RO bag on a bag holder
+    // 19-22 (bit 21 is the ammunition group's) is never ours.  A stock slot (INVENTORY_SLOT_BAG_0) is one of 0-18 that the item fits
+    // (Player::GetEquipGroupMaskOfItem); a class container place (bag 87 + class slot, slot the group) is the core's own, which tested the fit
+    // before asking (group 21 has no inventory type of the core's yet, so that mask is not asked there)
+    uint32 const mask = GetROClassEquipmentGroupMask();
+    uint8 const bag = uint8(pos >> 8);
+    uint8 const slot = uint8(pos & 255);
+    if (mask == 0 || slot >= 32 || (mask & (uint32(1) << slot)) == 0 || item == nullptr || GetROItem(item) == nullptr)
+        return false;
+    if (bag == INVENTORY_SLOT_BAG_0)
+        return slot < EQUIPMENT_SLOT_END && (Player::GetEquipGroupMaskOfItem(item->GetTemplate()) & (uint32(1) << slot)) != 0;
+    uint8 block = 0;
+    uint8 index = 0;
+    return Player::GetWorldContainerOfAddress(bag, block, index) == true && block == WORLD_CONTAINER_CLASS_EQUIPMENT && index >= 1 &&
+        index <= MAX_MW_CLASS_SLOTS;
+}
+
+bool ROWOWMod::CanEquipROItemFromCore(Player* player, uint16 dest, Item* item)
 {
     // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): OnPlayerCanEquipItem for an RO item put in a Ragnarok class's group (not_loading only; the caller tests
     // IsROClassEquipItem, so nothing reaches here while the mask is 0).  The class's job, level and gender are ClassMayWearROItem's (the core asks it
-    // in CanClassWearItem); here what the hook alone sees.  Each refusal sends its RO line.
-    // TODO(R8a): A4's GetEquipRefusalResult (the silent code, so no stock red line after ours) is not in bf10216e4: the core answers
-    // EQUIP_ERR_CANT_DO_RIGHT_NOW for every false here until then
-    if (IsROClassEquipItem(slot, item) == false || ROWOWForcedEquipScope::IsOpen(player) == true)
+    // in CanClassWearItem); here what the hook alone sees.  Each refusal sends its RO line (once per tick, review S3); the core then sends the silent
+    // code 83 (the class handler's GetEquipRefusalResult, R8a-2 W2), so no stock red line follows ours.  MW-DEV4 R8b rebase (R8a-1 W3): dest is the
+    // resolved address, a right-click's and an auto-equip's too (review S1), and its slot the group (a stock slot's number is its group's)
+    if (IsROClassEquipItem(dest, item) == false || ROWOWForcedEquipScope::IsOpen(player) == true)
         return true;
+    uint8 const slot = uint8(dest & 255);
     ROWOWItem const* roItem = GetROItem(item);
     ROWOWIdentity* identity = GetIdentity(player);
-    auto refuse = [player](char const* text)
+    auto refuse = [player](std::string const& text)
     {
-        SendItemMessage(player, text);
-        return false; // TODO(R8a) A4: the silent code
+        SendEquipHookLine(player, text);
+        return false;
     };
     if (IsItemIdentified(item) == false)
         return refuse("Appraise it before wearing it.");
@@ -937,10 +983,7 @@ bool ROWOWMod::CanEquipROItemFromCore(Player* player, uint8 slot, Item* item)
     {
         if ((roItem->AmmoType == AMMO_TYPE_DAGGER && PCCheckSkill(player, ROWOW_SKILL_AS_VENOMKNIFE) == 0) ||
             (BattleConfig.AmmoCheckWeapon != 0 && IsAmmoForWeaponType(roItem->AmmoType, GetAmmoCheckWeaponType(this, player, *identity)) == false))
-        {
-            SendROWearRefusal(player, *identity, *roItem, ROWOW_EQUIP_ACK_FAIL);
-            return false; // TODO(R8a) A4: the silent code
-        }
+            return refuse(GetROWearRefusalText(player, *identity, *roItem, ROWOW_EQUIP_ACK_FAIL));
     }
     // A one-sided accessory goes on its own side only: Trinket 1 is ACC_L's, Trinket 2 ACC_R's (R8b-PLAN 2)
     if ((slot == 12 && (roItem->Locations & ROWOW_EQUIP_POSITION_ACC_L) == 0 && (roItem->Locations & ROWOW_EQUIP_POSITION_ACC_R) != 0) ||
@@ -951,13 +994,17 @@ bool ROWOWMod::CanEquipROItemFromCore(Player* player, uint8 slot, Item* item)
 
 bool ROWOWMod::CanUnequipROItemFromCore(Player* player, uint16 pos)
 {
-    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): OnPlayerCanUnequipItem.  Asked for every position (bag places too) before the core's own tests: only an
-    // RO item in a stock slot of the Ragnarok classes' mask (none while it is 0) is ours, and a forced scope passes it.
-    // TODO(R8a): A5 brings the class containers' take-off (_CanTakeClassItemOut, group 21) here; A4's silent code after the refusal's line
-    if (Player::IsEquipmentPos(pos) == false || IsROClassEquipItem(uint8(pos & 255), player->GetItemByPos(pos)) == false ||
-        ROWOWForcedEquipScope::IsOpen(player) == true)
+    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): OnPlayerCanUnequipItem.  Asked for every position (bag places too) before the core's own tests (a stock
+    // take-off), and after them for an item in effect in a class container (MW-DEV4 R8b rebase, R8a-3 W4: _CanTakeClassItemOut, pos
+    // ((87 + class slot) << 8) | group; never for the core's forced moves).  Only an RO item at a Ragnarok group's address (IsROClassEquipItem: a stock
+    // slot 0-18 or a class container place; none while the mask is 0) is ours, and a forced scope passes it.  The refusal's line once per tick
+    // (review S3); the core sends the silent code 83 (GetEquipRefusalResult)
+    if (IsROClassEquipItem(pos, player->GetItemByPos(pos)) == false || ROWOWForcedEquipScope::IsOpen(player) == true)
         return true;
-    return IsROTakeOffRefused(player) == false;
+    if (IsROTakeOffBlocked(player) == false)
+        return true;
+    SendEquipHookLine(player, "You can't take this item off.");
+    return false;
 }
 
 void ROWOWMod::MarkWornIndexDirty(Player* player, Item const* item)

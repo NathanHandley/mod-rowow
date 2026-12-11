@@ -479,10 +479,25 @@ namespace
         // D368; MW-DEV4 chunk R8b-1: the one source the worn index's switch reads too (ROWOWMod::IsWornIndexFromClass), still 0 until R8a
         uint32 GetEquipmentGroupMask(uint16 /*classId*/) const override { return ROWOWMod::GetROClassEquipmentGroupMask(); }
         // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item in a Ragnarok class's group, by RO's rules for that class (job, level, gender).  The core asks it
-        // only for a group of the mask above, so not while it is 0
-        bool ClassMayWearItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason) const override
+        // only for a group of the mask above, so not while it is 0.  MW-DEV4 R8b rebase (R8a-1 W1): the 5-argument form the core asks; atLoad (already
+        // worn, or a probe) skips the level, as the core skips RequiredLevel then.  The using-declaration keeps the 4-argument form visible (the base's)
+        using MWClassWorldHandler::ClassMayWearItem;
+        bool ClassMayWearItem(Player const* player, uint16 classId, ItemTemplate const* proto, std::string* reason, bool atLoad) const override
         {
-            return ROWOW->ClassMayWearROItem(player, classId, proto, reason);
+            return ROWOW->ClassMayWearROItem(player, classId, proto, reason, atLoad);
+        }
+        // MW-DEV4 R8b rebase (R8a-2 W2, Lane RO need A4): a refusal of one of our Ragnarok classes by its class rule (the core prints our text) or by
+        // our equip/unequip hooks (the hook sent its line) goes out as the silent code 83, so the player sees our line only, with no stock red line.
+        // classId 0 (the core judged no class of Midgard) and every other source keep the stock code, and so does everything while the group mask is
+        // 0 (the Adventurer's Bag and in-form refusals stay as they are).  A pure lookup
+        InventoryResult GetEquipRefusalResult(uint16 classId, MWEquipRefusalSource source, std::string const& /*reason*/, InventoryResult stockResult) const override
+        {
+            if (ROWOW->IsEnabled == false || ROWOWMod::GetROClassEquipmentGroupMask() == 0 || classId == 0 ||
+                sMWClassMgr->GetClassInfo(MWClassId(MW_WORLD_MIDGARD, classId)) == nullptr)
+                return stockResult;
+            if (source == MW_EQUIP_REFUSED_CLASS_RULE || source == MW_EQUIP_REFUSED_EQUIP_HOOK || source == MW_EQUIP_REFUSED_UNEQUIP_HOOK)
+                return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
+            return stockResult;
         }
         // MW-DEV chunk W3b phase B (research 19 D580, G1, G20; D369 reversed for Midgard): a Ragnarok class has its own carried class inventory (its
         // bags: the identity's Adventurer's Bags and its Ragnarok items).  The core's closed-class mail takes it (D589, W2a W2.5)
