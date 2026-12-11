@@ -2892,9 +2892,12 @@ void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity
     identity.StartStoreItems.clear();
     for (ROWOWStartItem const& startItem : StartItems)
     {
-        if (startItem.EquipPosition == 0)
+        // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.5): with the class's equipment a start item to be worn is stored in the class inventory by the start store
+        // and worn from there (RunStartStore: the class's group through the core, so the stock slot when the class is the group's choice), never put
+        // in world equipment; the whole amount is stored (an ammunition stack arrives at its count)
+        if (startItem.EquipPosition == 0 || IsWornIndexFromClass() == true)
         {
-            identity.StartStoreItems.push_back({ startItem.ItemTemplateID, startItem.Amount });
+            identity.StartStoreItems.push_back(startItem);
             continue;
         }
         // W3b review S3: an item to be worn is made in no inventory and put straight on (Player::PutWorldEquipmentItem takes an item in no slot).  Stored
@@ -2914,7 +2917,7 @@ void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity
         delete item;
         LOG_ERROR("module.ROWOW", "GiveNewIdentityStartItems: {}'s start item {} couldn't be worn in slot {} ({}): given by the start store instead", player->GetName(),
             startItem.ItemTemplateID, slot, uint32(result));
-        identity.StartStoreItems.push_back({ startItem.ItemTemplateID, startItem.Amount });
+        identity.StartStoreItems.push_back({ startItem.ItemTemplateID, startItem.Amount, 0 });
     }
     identity.IsEquipmentChanged = true;
     identity.IsNewIdentityPending = false;
@@ -2924,10 +2927,11 @@ void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity
     identity.StartStoreWaitStartMS = 0;
     GetClassLinks(player)->IsStartStorePending = true;
     std::string itemsText;
-    for (std::pair<uint32, uint32> const& startItem : identity.StartStoreItems)
-        itemsText += Acore::StringFormat("{}{} x{}", itemsText.empty() == true ? "" : ", ", startItem.first, startItem.second);
+    for (ROWOWStartItem const& startItem : identity.StartStoreItems)
+        itemsText += Acore::StringFormat("{}{} x{}{}", itemsText.empty() == true ? "" : ", ", startItem.ItemTemplateID, startItem.Amount,
+            startItem.EquipPosition != 0 ? Acore::StringFormat(" (worn in position {})", startItem.EquipPosition) : std::string());
     LOG_INFO("module.ROWOW", "{} ({}): new Ragnarok identity {} (class {}): its start store waits for the session update: {} Adventurer's Bags (entry {}) and the start "
-        "items not worn: {} (if they are lost, a Game Master gives them back from this line)", player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID,
+        "items it stores: {} (if they are lost, a Game Master gives them back from this line)", player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID,
         identity.ClassID, ROWOW_START_BAG_COUNT, StartBagItemTemplateID, itemsText.empty() == true ? std::string("none") : itemsText);
 }
 
@@ -2963,28 +2967,30 @@ void ROWOWMod::RunStartStore(Player* player, ROWOWIdentity& identity, ROWOWClass
     GiveStartBags(player, identity);
     while (identity.StartStoreItems.empty() == false)
     {
-        std::pair<uint32, uint32> const startItem = identity.StartStoreItems.front();
+        ROWOWStartItem const startItem = identity.StartStoreItems.front();
         Item* stored = nullptr;
         std::string refusal;
-        InventoryResult const result = player->StoreNewItemInCarriedInventory(inventory, startItem.first, startItem.second, -1, &stored, &refusal);
+        InventoryResult const result = player->StoreNewItemInCarriedInventory(inventory, startItem.ItemTemplateID, startItem.Amount, -1, &stored, &refusal);
         if (result == EQUIP_ERR_OK)
         {
             if (stored != nullptr)
-                SendNewROItem(player, stored, startItem.second);
+                SendNewROItem(player, stored, startItem.Amount);
+            if (stored != nullptr && startItem.EquipPosition != 0)
+                WearStartItem(player, identity, stored, startItem.EquipPosition);
         }
         else if (result == EQUIP_ERR_CANT_DO_RIGHT_NOW)
         {
             // W2.3's passing states (a switch, frozen inventories, entering, leaving, teleporting, the inventory not loaded): a later update
             LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} x{} waits for a later update ({})", player->GetName(), player->GetGUID().GetCounter(),
-                identity.IdentityID, startItem.first, startItem.second, refusal);
+                identity.IdentityID, startItem.ItemTemplateID, startItem.Amount, refusal);
             return;
         }
         else
         {
             // No room (EQUIP_ERR_INVENTORY_FULL), or a lasting refusal (the world rule, the unique count, no template): by mail, never tried every update
             LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} x{}: not stored in its class inventory ({}: {}): sent by mail", player->GetName(),
-                player->GetGUID().GetCounter(), identity.IdentityID, startItem.first, startItem.second, uint32(result), refusal);
-            MailStartItem(player, startItem.first, startItem.second, "your Ragnarok bags could not take it");
+                player->GetGUID().GetCounter(), identity.IdentityID, startItem.ItemTemplateID, startItem.Amount, uint32(result), refusal);
+            MailStartItem(player, startItem.ItemTemplateID, startItem.Amount, "your Ragnarok bags could not take it");
         }
         identity.StartStoreItems.erase(identity.StartStoreItems.begin());
     }
@@ -2998,14 +3004,39 @@ void ROWOWMod::RunStartStore(Player* player, ROWOWIdentity& identity, ROWOWClass
 void ROWOWMod::MailStartStoreItems(Player* player, ROWOWIdentity& identity, char const* why)
 {
     // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): the start store given up: its unworn items by mail, never a bag (S2: the refill gives the bags)
-    for (std::pair<uint32, uint32> const& startItem : identity.StartStoreItems)
-        MailStartItem(player, startItem.first, startItem.second, why);
+    for (ROWOWStartItem const& startItem : identity.StartStoreItems)
+        MailStartItem(player, startItem.ItemTemplateID, startItem.Amount, why);
     LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start store is given up ({}): {} start items sent by mail, no bag (the refill gives them later)", player->GetName(),
         player->GetGUID().GetCounter(), identity.IdentityID, why, identity.StartStoreItems.size());
     identity.StartStoreItems.clear();
     identity.IsStartStorePending = false;
     if (ROWOWClassLinks* links = player->CustomData.Get<ROWOWClassLinks>("ROWOWClassLinks"))
         links->IsStartStorePending = false;
+}
+
+void ROWOWMod::WearStartItem(Player* player, ROWOWIdentity& identity, Item* item, uint32 equipPosition)
+{
+    // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.5; R8b-3-BUILD deferred "start gear not worn"): a start item to be worn, just stored in the class inventory, is
+    // worn by RO's own path (PCEquipItem: the identity's class's group for the position, through the core's WearClassEquipmentItem, then the index and
+    // its consequences).  Only from a stock bag place (the class inventory selected: the core wears nothing from a held inventory) and only when RO's
+    // rules let this identity wear it (PCIsEquip, judged first so that a start item it may not wear, such as ammunition with no bow, stays in the bags
+    // with no refusal line).  Anything else leaves it in the bags, with a log line
+    char const* why = nullptr;
+    InventoryResult wearResult = EQUIP_ERR_OK;
+    if (player->GetItemByPos(item->GetBagSlot(), item->GetSlot()) != item)
+        why = "it is in a class inventory that is not selected";
+    else if (PCIsEquip(player, identity, item) != ROWOW_EQUIP_ACK_OK)
+        why = "the identity may not wear it";
+    else if (PCEquipItem(player, item, int32(equipPosition), &wearResult) == false)
+        why = "the wear was refused";
+    if (why == nullptr)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} (entry {}, x{}) is worn in position {}", player->GetName(), player->GetGUID().GetCounter(),
+            identity.IdentityID, item->GetGUID().GetCounter(), item->GetEntry(), item->GetCount(), equipPosition);
+        return;
+    }
+    LOG_INFO("module.ROWOW", "{} ({}): identity {}'s start item {} (entry {}, x{}) stays in the bags, not worn in position {}: {} ({})", player->GetName(),
+        player->GetGUID().GetCounter(), identity.IdentityID, item->GetGUID().GetCounter(), item->GetEntry(), item->GetCount(), equipPosition, why, uint32(wearResult));
 }
 
 void ROWOWMod::MailStartItem(Player* player, uint32 itemTemplateID, uint32 amount, char const* why)

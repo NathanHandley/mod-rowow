@@ -17,6 +17,7 @@
 //  Ported from rAthena (https://github.com/rathena/rathena), src/map/pc.cpp and status.cpp, pre-renewal paths:
 //  Copyright (c) rAthena Dev Teams - Licensed under GNU GPL.  For more information, see LICENCE in rAthena's main folder
 
+#include "Bag.h"
 #include "Chat.h"
 #include "DatabaseEnv.h"
 #include "Item.h"
@@ -139,10 +140,39 @@ uint32 ROWOWMod::MailRebirthBelongings(Player* player)
             continue;
         if (item->IsEquipped() == false)
         {
-            // Group 21 (in effect in its class container): the core has no take-out into a transaction, so its take-off to the bags.  Refused (logged
-            // by TakeWornItemOffFromClass), it is still in effect: the index is rebuilt (its EquipScript runs again after the UnEquipScript above)
+            // Group 21 (in effect in its class container): the core has no take-out into a transaction.  MW-DEV4 chunk R8b-4 (R8b-PLAN 3.10): it is
+            // taken off into an EMPTY bag place (no stack merge can free the item) and from there into the mail, in this transaction.  With no empty
+            // place, or that take-off refused, the take-off to the bags as before; refused (logged by TakeWornItemOffFromClass), it is still in effect:
+            // the index is rebuilt (its EquipScript runs again after the UnEquipScript above)
             ROWOWForcedEquipScope forcedScope(player);
-            if (TakeWornItemOffFromClass(player, item, false) != EQUIP_ERR_OK)
+            uint8 const classSlot = GetWornClassSlot(player, *identity);
+            uint8 emptyBag = NULL_BAG;
+            uint8 emptySlot = NULL_SLOT;
+            for (uint8 slot = INVENTORY_SLOT_ITEM_START; slot < INVENTORY_SLOT_ITEM_END && emptyBag == NULL_BAG; slot++)
+                if (player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot) == nullptr)
+                {
+                    emptyBag = INVENTORY_SLOT_BAG_0;
+                    emptySlot = slot;
+                }
+            for (uint8 bagSlot = INVENTORY_SLOT_BAG_START; bagSlot < INVENTORY_SLOT_BAG_END && emptyBag == NULL_BAG; bagSlot++)
+                if (Bag* bag = player->GetBagByPos(bagSlot))
+                    for (uint32 slot = 0; slot < bag->GetBagSize() && emptyBag == NULL_BAG; slot++)
+                        if (bag->GetItemByPos(uint8(slot)) == nullptr)
+                        {
+                            emptyBag = bagSlot;
+                            emptySlot = uint8(slot);
+                        }
+            if (classSlot < MAX_MW_CLASS_SLOTS && emptyBag != NULL_BAG && player->GetClassContainerItemInEffect(ROWOW_EQUIP_GROUP_AMMO) == item &&
+                player->TakeOffClassEquipmentItem(classSlot, ROWOW_EQUIP_GROUP_AMMO, emptyBag, emptySlot) == EQUIP_ERR_OK &&
+                player->GetItemByPos(emptyBag, emptySlot) == item)
+            {
+                player->MoveItemFromInventory(emptyBag, emptySlot, true);
+                item->DeleteFromInventoryDB(trans);
+                item->SaveToDB(trans);
+                mailItems.push_back(item);
+                continue;
+            }
+            if (player->GetClassContainerItemInEffect(ROWOW_EQUIP_GROUP_AMMO) != item || TakeWornItemOffFromClass(player, item, false) != EQUIP_ERR_OK)
                 identity->IsWornIndexDirty = true;
             continue;
         }

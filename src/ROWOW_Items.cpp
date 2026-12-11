@@ -780,7 +780,15 @@ void ROWOWMod::SetItemState(Player* player, Item* item, uint32 refine, bool isBr
     uint32 enchantmentID = state != 0 ? ROWOW_ITEM_STATE_ENCHANTMENT_START + state : 0;
     if (item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT) == enchantmentID)
         return;
+    // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.4): an item worn in a stock slot (the class's equipment) has its permanent enchantment applied by the core (its
+    // visible enchantment too): the old state off, the new one on, as the core's own enchanting does
+    bool const isApplied = IsWornIndexFromClass() == true && player != nullptr && item->GetBagSlot() == INVENTORY_SLOT_BAG_0 && item->GetSlot() < EQUIPMENT_SLOT_END &&
+        item->GetOwnerGUID() == player->GetGUID();
+    if (isApplied == true)
+        player->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, false);
     item->SetEnchantment(PERM_ENCHANTMENT_SLOT, enchantmentID, 0, 0);
+    if (isApplied == true)
+        player->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, true);
     item->SetState(ITEM_CHANGED, player);
 }
 
@@ -2216,9 +2224,24 @@ bool ROWOWMod::GetClientItemPosition(Item const* item, uint32& bagOut, uint32& s
     uint8 world = 0;
     if (Player::GetWorldContainerOfAddress(bag, block, world) == true)
     {
+        // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.4, D764): with the class's equipment a class container's item is named as the client's Lua container does
+        // (MW_CLASS_EQUIPMENT_LUA_CONTAINER + class slot, slot = group + 1, PaperDollFrame.lua)
+        if (IsWornIndexFromClass() == true && block == WORLD_CONTAINER_CLASS_EQUIPMENT && world >= 1 && world <= MAX_MW_CLASS_SLOTS)
+        {
+            bagOut = uint32(MW_CLASS_EQUIPMENT_LUA_CONTAINER) + world - 1;
+            slotOut = uint32(slot) + 1;
+            return true;
+        }
         if (block != WORLD_CONTAINER_EQUIPMENT || world != ROWOW_MAP_WORLD)
             return false;
         bagOut = ROWOW_CLIENT_BAG_WORN;
+        slotOut = uint32(slot) + 1;
+        return true;
+    }
+    // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.4): a stock equipment slot's item (the class's worn gear) as the client's inventory slot id (bag 255, slot + 1)
+    if (IsWornIndexFromClass() == true && bag == INVENTORY_SLOT_BAG_0 && slot < EQUIPMENT_SLOT_END)
+    {
+        bagOut = ROWOW_CLIENT_BAG_STOCK_EQUIPMENT;
         slotOut = uint32(slot) + 1;
         return true;
     }
@@ -2245,10 +2268,22 @@ Item* ROWOWMod::GetItemByClientPosition(Player* player, uint32 bag, uint32 slot,
     {
         if (isWornAllowed == false || slot > ROWOW_WORN_SLOT_COUNT)
             return nullptr;
-        // MW-DEV4 chunk R8b-3: the class's equipment by the index (R8b-4 re-points the card windows' addresses, R8b-PLAN 3.4)
+        // MW-DEV4 chunk R8b-3: the class's equipment by the index (the old window's address, still taken; R8b-4 names worn items by the two below)
         if (IsWornIndexFromClass() == true)
             return ROWOW->GetWornItemOfSlot(player, *ROWOW->GetIdentity(player), uint8(slot - 1)); // (a static function)
         return player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, uint8(slot - 1));
+    }
+    // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.4, D764): with the class's equipment, a stock equipment slot (bag 255, slot = inventory slot id) and a class
+    // container place (125-127, slot = group + 1), for what may act on a worn item only.  A container place only for the item worn there (in the
+    // index: group 21's ammunition in effect), so nothing acts on a seated class's unchosen gear
+    if (bag == ROWOW_CLIENT_BAG_STOCK_EQUIPMENT || (bag >= MW_CLASS_EQUIPMENT_LUA_CONTAINER && bag < MW_CLASS_EQUIPMENT_LUA_CONTAINER + MAX_MW_CLASS_SLOTS))
+    {
+        if (isWornAllowed == false || IsWornIndexFromClass() == false)
+            return nullptr;
+        if (bag == ROWOW_CLIENT_BAG_STOCK_EQUIPMENT)
+            return slot <= EQUIPMENT_SLOT_END ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(slot - 1)) : nullptr;
+        Item* item = slot <= MW_EQUIP_GROUP_COUNT ? player->GetClassContainerItem(uint8(bag - MW_CLASS_EQUIPMENT_LUA_CONTAINER), uint8(slot - 1)) : nullptr;
+        return item != nullptr && ROWOW->GetIdentityEquipPosition(*ROWOW->GetIdentity(player), item->GetGUID().GetCounter()) != 0 ? item : nullptr;
     }
     if (bag == 0)
     {
