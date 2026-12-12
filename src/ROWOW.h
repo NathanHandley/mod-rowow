@@ -1615,6 +1615,10 @@ struct ROWOWMobData : public DataMap::Base
     int32 ChaseRange = 0; // chaserange
     bool IsAttackContinue = false; // state.attack_continue
     ObjectGuid AttackTargetID; // target, with attacktimer: who it's swinging at, empty when not
+
+    // MergedWorlds astral twin of Midgard (no RO cells, so its chase is the core's navmesh path): the targets that path just failed to reach, and
+    // until when (GetTick) each isn't path-searched again or taken as a target.  Never filled anywhere else
+    std::vector<std::pair<ObjectGuid, uint64>> AstralUnreachable;
 };
 
 #define ROWOW_LOOTITEM_SIZE                         10 // LOOTITEM_SIZE: what a looter can hold
@@ -4722,6 +4726,7 @@ public:
     bool IsMobMovementBlocked(Creature* md, bool isIgnoreDisableMove = false) const; // Movement the core controls, or that's impossible right now
     bool UnitCanMove(Creature* md, ROWOWMobData const* mob, uint64 tick) const; // unit_can_move
     bool UnitCanReachBL(Creature* md, Unit const* tbl, int32 range, int32& xOut, int32& yOut) const; // unit_can_reach_bl
+    static bool MobIsAstralUnreachable(ROWOWMobData* mob, ObjectGuid const& guid, uint64 tick); // Its astral twin back-off on the target (expired ones go)
     bool UnitCanReachCell(Creature* md, int32 x1, int32 y1, int32 range) const; // unit_can_reach_bl for a floor item, which stands on its cell
     bool UnitWalkToCell(Creature* md, ROWOWMobData* mob, int32 x, int32 y); // unit_walktobl with range 0, for a floor item
     uint32 UnitWalkPathPos(Creature* md, ROWOWMobData const* mob, uint64 tick) const; // walkpath.path_pos

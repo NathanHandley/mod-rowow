@@ -3684,7 +3684,7 @@ int64 ROWOWMod::StatusHeal(Unit* bl, int64 hp, int64 sp, int32 flag, Unit* src, 
             (src != nullptr ? src : bl)->HealBySpell(healInfo);
         }
         if (MWAstralVeils::ForMap(bl->GetMapId()) == MWAstralVeils::Grow)
-            hp = int64(missingHP) - (bl->GetMaxHealth() - bl->GetHealth());
+            hp = std::max<int64>(0, int64(missingHP) - (int64(bl->GetMaxHealth()) - int64(bl->GetHealth()))); // Never below 0 (an on-heal proc lowering the maximum)
         else
             hp = std::min<int64>(hp, missingHP);
     }

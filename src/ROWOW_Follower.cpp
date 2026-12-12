@@ -28,6 +28,7 @@
 #include "Item.h"
 #include "MotionMaster.h"
 #include "MoveSpline.h"
+#include "MWAstralVeils.h"
 #include "MWModuleGuardians.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
@@ -1213,6 +1214,10 @@ void ROWOWMod::FollowerNaturalHeal(Player* /*sd*/, ROWOWFollower& fd, Creature* 
         flag = 0;
     if (mob->IsWalking == true && fd.FollowerType == ROWOW_BL_HOM)
         flag &= ~(ROWOW_RGN_HP | ROWOW_RGN_SP);
+    // MergedWorlds astral Growveil: no natural HP or SP for a player's homunculus or mercenary either (its master's is paused in UpdateNaturalRegen,
+    // the core's pets' in Creature::Regenerate), held like a hidden one's
+    if (MWAstralVeils::ForMap(md->GetMapId()) == MWAstralVeils::Grow)
+        flag = 0;
 
     // The tick interval rAthena takes off to round to its timer
     constexpr int32 NATURAL_HEAL_HALF_INTERVAL = 250;
