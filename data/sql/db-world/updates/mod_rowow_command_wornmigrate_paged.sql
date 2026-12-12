@@ -1,0 +1,5 @@
+-- MW-DEV4 chunk R8b-5 fix 1 (review S-2): the help row of GM .ro wornmigrate with the paged all dry run ([from guid]) and the seat rule.  Replaces the
+-- row of mod_rowow_command_wornmigrate.sql (runs after it by name).  Safe to run twice: its own row only.
+DELETE FROM `command` WHERE `name` = 'ro wornmigrate';
+INSERT INTO `command` (`name`, `security`, `help`) VALUES
+('ro wornmigrate', 3, 'Syntax: .ro wornmigrate $characterName|all [dry] [$fromGuid]\nThe migration of old Ragnarok Online worn sets into the class equipment. It runs at a login or a class switch while a Ragnarok class is seated. With dry: one line per item and a summary (an online character from memory; an offline one from its rows, its places and wear rules checked at login); all dry prints the totals of one page of 500 characters from $fromGuid on (default 0) and names the next page. Without dry: marks the online character (or every online one for all) so its migration runs at its next update; an offline character migrates at its next login. Refused without dry while the Ragnarok classes have no equipment groups (E1 off).');

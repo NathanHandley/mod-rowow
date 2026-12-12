@@ -2671,7 +2671,8 @@ struct ROWOWClassLinks : public DataMap::Base
     bool IsLentCheckPending = false;
     std::map<uint16, ROWOWLentReport> LentReportsByClassID;
     // MW-DEV4 chunk R8b-5 (D763; R8b-5-PLAN section 3, design check S1): the worn-gear migration (RunWornMigrationPass) is to look at this character's
-    // linked identities' old world-1 sets.  Set at the login, after a link, after a legacy move into a set and by .ro wornmigrate; cleared when nothing is
+    // linked identities' old world-1 sets.  Set at the login, after a link, after a class switch (fix 1: the pass waits while no Ragnarok class is
+    // seated), after a legacy move into a set and by .ro wornmigrate; cleared when nothing is
     // left, or after one pass of this session that left items waiting (full bags) or LEFT (a fault): the next login tries again.  A wait that costs
     // nothing (busy, a save asked for) keeps it.  WornMigrationSaveRequests: the saves asked for (at most two); IsWornMigrationBagLineSent: the
     // "make room" line was sent this session (once per login, Q1)
@@ -2707,6 +2708,7 @@ struct ROWOWWornMigrationItem
     uint32 ItemLevel = 0;
     ROWOWWornMigrationOutcome Outcome = ROWOW_WORN_MIGRATION_LEFT;
     bool IsStockTarget = false; // INBOX into a stock slot of a seated, chosen class (design check S3)
+    bool IsElsewhere = false;   // Another row holds the item (read before the plan, review NIT): LEFT
     std::string Reason;
     Item* ItemObject = nullptr; // Online: the item in its world-1 set; null for a dry run read from the database
 };
@@ -3748,16 +3750,16 @@ public:
     // The class's rules with the player (handler groups, ClassMayWearItem, the seated class's stock and container places, the stock probe)
     void PlanWornMigrationPlaces(Player* player, ROWOWWornMigrationSet& set) const;
     // Kind 1 rows (unseated classes) and inbox rows (every target pair) from the database (design check S2): a taken place goes to the bags, an inbox row
-    // in the place waits.  False when the rows could not be read
-    bool ApplyWornMigrationOccupancy(ObjectGuid::LowType guid, std::vector<ROWOWWornMigrationSet>& sets, bool isSeatKnown) const;
+    // in the place waits.  A query that fails reads as no rows (the pass's plain INSERTs then fail its transaction, and nothing moves)
+    void ApplyWornMigrationOccupancy(ObjectGuid::LowType guid, std::vector<ROWOWWornMigrationSet>& sets, bool isSeatKnown) const;
     // The one writer of the core inbox for the migration (Q-LC1: pair (1, class_id, 255, 0) is exactly that class), from the item's own kind 0 row and only
     // while item_instance names the character as the owner
     void AppendWornMigrationInboxRow(CharacterDatabaseTransaction trans, ObjectGuid::LowType guid, uint16 classID, uint8 group, ObjectGuid::LowType identityID,
         ObjectGuid::LowType itemGUID) const;
     void AppendWornMigrationAudit(CharacterDatabaseTransaction trans, ObjectGuid::LowType guid, ObjectGuid::LowType identityID, uint16 classID,
         ROWOWWornMigrationItem const& item, ROWOWWornMigrationOutcome outcome) const;
-    // GM .ro wornmigrate <name|all> [dry]
-    bool HandleWornMigrateCommand(ChatHandler* handler, std::string const& target, std::string const& mode);
+    // GM .ro wornmigrate <name|all> [dry] [from guid] (all dry: one page of characters from that guid on, review S-2)
+    bool HandleWornMigrateCommand(ChatHandler* handler, std::string const& target, std::string const& mode, uint32 fromGuid);
     // A .pdump load (O-295, Lane Core's R8b-5 answer): the loaded kind 0 world-1 sets take their identities' new ids, through an offset so no unique key clashes
     void AppendWornMigrationDumpRemap(uint32 newCharGuid, PlayerDumpIdMaps const& maps, CharacterDatabaseTransaction trans) const;
     // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588; PHASEB-PLAN 5.2 and 5.3; core W2a/W2b PrepareAdoptClassInventoryItems): from the session
@@ -3771,6 +3773,11 @@ public:
     // The world tick counter (ROWOW_WorldScript::OnUpdate, after the sessions' updates) and the tick of the last adoption attempt.  World thread only
     uint32 WorldTick = 0;
     uint32 AdoptionTick = 0xFFFFFFFF; // (No attempt yet: never equal to the first tick)
+    // MW-DEV4 chunk R8b-5 fix 1 (review S-2): the worn-gear passes that reached the database in WornMigrationTick; at most WornMigrationPassesPerTick per
+    // world tick for the server, so a relog wave or a non-dry `all` spreads over ticks.  World thread only
+    static constexpr uint32 WornMigrationPassesPerTick = 20;
+    uint32 WornMigrationTick = 0xFFFFFFFF;
+    uint32 WornMigrationPassesInTick = 0;
     static uint8 GetWornSlot(uint32 equipPosition); // The lowest position bit's number (ROWOW_WORN_SLOT_COUNT for none)
     static uint32 GetWornEquipPosition(uint8 slot, ROWOWItem const* roItem); // The positions an item in a slot is worn in
     uint32 GetWornEquipPositionOfSlot(ROWOWIdentity const& identity, uint8 slot) const; // The index entry whose item is in a slot, 0 for none

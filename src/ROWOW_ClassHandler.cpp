@@ -449,6 +449,8 @@ namespace
                 if (slot->IsSet() && slot->cls.world == MW_WORLD_MIDGARD && links->LinksByClassID.count(slot->cls.id) != 0)
                     links->RequestAdoption(slot->cls.id);
             links->IsRefillPending = true;
+            // MW-DEV4 chunk R8b-5 fix 1: the worn-gear migration waits while no Ragnarok class is seated, so a switch looks again (free when nothing is left)
+            links->IsWornMigrationPending = true;
         }
 
         // MW-DEV chunk 31-B23 (B23-PLAN 5.4, C2, C3; core 31-B22's final answers 3a-3d): the lent Secondary changed.  Flags only, memory accessors only, on

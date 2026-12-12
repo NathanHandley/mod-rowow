@@ -22,7 +22,9 @@
 // - a costume piece, a collision's loser, a covered piece, one whose place is taken or that the class may not wear, to the bags (WoW: what can't be
 //   worn goes to the bags).  Bags full: it waits in its row and the next login tries again, with one line per login (Q1, O-312 (a)); never a mail;
 // - a closed class's set is mailed by the worn half of MailClosedClassIdentity (D4);
-// - a fault (not converted, no group, not one of its positions, two places, an orphan set) is LEFT in its row, with an ERROR line.
+// - a fault (not converted, no group, not one of its positions, two places, a row the core's loader skips) is LEFT in its row, with an ERROR line;
+//   an orphan set (no identity of the character) is never loaded, so only the dry run names it.
+// Fix 1: the pass waits, free and silent, while no Ragnarok class is seated (a character playing other worlds keeps its old sets until it seats one).
 // Rows first: one transaction per character, waited for, takes each INBOX item's row into the inbox and deletes the kind 0 row; memory changes only after
 // it committed.  The kind 0 rows are the truth, so a re-run finds only what is left.  The audit table mod_rowow_identity_worn_migration records the last
 // outcome of each item (ON DUPLICATE KEY UPDATE, design check S5)
@@ -51,7 +53,10 @@ namespace
 {
     constexpr char const* WORN_MIGRATION_TABLE = "mod_rowow_identity_worn_migration";
     constexpr uint8 WornMigrationGroupOrder[] = { 0, 1, 2, 4, 7, 12, 13, 14, 15, 16, ROWOW_EQUIP_GROUP_AMMO }; // The slot table's order: a headgear first
-    constexpr uint32 WORN_MIGRATION_DUMP_KEY_OFFSET = 0x80000000u;
+    // A .pdump load's keys above every identity id (fix 1, review S-3): a parking key for each remapped set while the load runs, and an orphan key for
+    // what a merged set could not keep (AppendWornMigrationDumpRemap)
+    constexpr uint32 WORN_MIGRATION_DUMP_PARK_KEY = 0xF0000000u;
+    constexpr uint32 WORN_MIGRATION_DUMP_ORPHAN_KEY = 0xF8000000u;
     std::atomic<int8> WornMigrationTablesState{ -1 }; // -1 not read, 0 missing, 1 ready
 
     char const* GetWornMigrationOutcomeName(ROWOWWornMigrationOutcome outcome)
@@ -82,6 +87,15 @@ namespace
                 return classSlot;
         }
         return MAX_MW_CLASS_SLOTS;
+    }
+
+    // Fix 1: the worn-gear migration runs only while a Ragnarok class sits in a class slot
+    bool IsAnyMidgardClassSeated(Player const* player)
+    {
+        for (MWActiveClass const* cls : { &player->GetPrimaryClass(), &player->GetSecondaryClass(), &player->GetBonusClass() })
+            if (cls->IsSet() && cls->cls.world == MW_WORLD_MIDGARD)
+                return true;
+        return false;
     }
 
     // The core's test in _MailClosedClassEquipment, as the login's re-mark loop (UpdateClassIdentity) asks it: closed by the roles or the alignment
@@ -147,11 +161,17 @@ void ROWOWMod::PlanWornMigrationItems(ROWOWWornMigrationSet& set) const
     {
         ItemTemplate const* proto = sObjectMgr->GetItemTemplate(item.Entry);
         ROWOWItem const* roItem = GetROItemByItemTemplateID(item.Entry);
-        uint32 const slotPosition = uint32(1) << item.Slot;
+        // (Review NIT: a row's slot is a raw tinyint; a shift by 32 or more is undefined, so a slot out of the table is LEFT before any shift)
+        bool const isSlotKnown = item.Slot < ROWOW_WORN_SLOT_COUNT;
+        uint32 const slotPosition = isSlotKnown == true ? uint32(1) << item.Slot : 0;
         item.Locations = roItem != nullptr ? roItem->Locations : 0;
         item.ItemLevel = proto != nullptr ? proto->ItemLevel : 0;
-        item.Position = GetWornEquipPosition(item.Slot, roItem);
-        if (proto == nullptr || roItem == nullptr)
+        item.Position = isSlotKnown == true ? GetWornEquipPosition(item.Slot, roItem) : 0;
+        if (isSlotKnown == false)
+            SetOutcome(item, ROWOW_WORN_MIGRATION_LEFT, Acore::StringFormat("slot {} is outside the worn slot table", item.Slot));
+        else if (item.IsElsewhere == true)
+            SetOutcome(item, ROWOW_WORN_MIGRATION_LEFT, "two places (another row holds it, or another owner)");
+        else if (proto == nullptr || roItem == nullptr)
             SetOutcome(item, ROWOW_WORN_MIGRATION_LEFT, proto == nullptr ? "no item template" : "not a Ragnarok item");
         else if ((slotPosition & ROWOW_EQUIP_POSITION_COSTUME) != 0)
             SetOutcome(item, ROWOW_WORN_MIGRATION_BAGS, "a costume piece (no real position)");
@@ -231,7 +251,8 @@ void ROWOWMod::PlanWornMigrationPlaces(Player* player, ROWOWWornMigrationSet& se
         }
         if (ClassMayWearROItem(player, set.ClassID, proto, &reason, true) == false)
         {
-            SetOutcome(item, ROWOW_WORN_MIGRATION_BAGS, Acore::StringFormat("the class may not wear it ({})", reason.empty() == true ? "its rules" : reason));
+            // (Fix 1: not the player's refusal text, whose "can't" reads as a problem to the error gate: this is a planned move)
+            SetOutcome(item, ROWOW_WORN_MIGRATION_BAGS, "the class's wear rules (job, gender) keep it off");
             continue;
         }
         if (set.ClassSlot >= MAX_MW_CLASS_SLOTS)
@@ -249,6 +270,12 @@ void ROWOWMod::PlanWornMigrationPlaces(Player* player, ROWOWWornMigrationSet& se
                 uint16 dest = 0;
                 InventoryResult result = player->CanEquipItem(item.Group, dest, item.ItemObject, false, false);
                 player->ClearClassRefusalText();
+                // (Review NIT: the core's canActivate suspends the level test, PCE:1041-1043, so a level refusal is not one here either)
+                if (result == EQUIP_ERR_CANT_EQUIP_LEVEL_I)
+                {
+                    result = EQUIP_ERR_OK;
+                    dest = (uint16(INVENTORY_SLOT_BAG_0) << 8) | item.Group;
+                }
                 if (result != EQUIP_ERR_OK || (dest & 255) != item.Group)
                 {
                     SetOutcome(item, ROWOW_WORN_MIGRATION_BAGS, Acore::StringFormat("the stock rules refuse it in slot {} ({})", item.Group, uint32(result)));
@@ -262,7 +289,7 @@ void ROWOWMod::PlanWornMigrationPlaces(Player* player, ROWOWWornMigrationSet& se
     }
 }
 
-bool ROWOWMod::ApplyWornMigrationOccupancy(ObjectGuid::LowType guid, std::vector<ROWOWWornMigrationSet>& sets, bool isSeatKnown) const
+void ROWOWMod::ApplyWornMigrationOccupancy(ObjectGuid::LowType guid, std::vector<ROWOWWornMigrationSet>& sets, bool isSeatKnown) const
 {
     for (ROWOWWornMigrationSet& set : sets)
     {
@@ -302,7 +329,6 @@ bool ROWOWMod::ApplyWornMigrationOccupancy(ObjectGuid::LowType guid, std::vector
                 SetOutcome(item, ROWOW_WORN_MIGRATION_BAGS, Acore::StringFormat("place taken (class {}'s set, group {})", set.ClassID, item.Group));
         }
     }
-    return true;
 }
 
 void ROWOWMod::AppendWornMigrationInboxRow(CharacterDatabaseTransaction trans, ObjectGuid::LowType guid, uint16 classID, uint8 group, ObjectGuid::LowType identityID,
@@ -339,10 +365,20 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
         links.IsWornMigrationPending = false;
         return;
     }
+    // Fix 1: only while a Ragnarok class is seated.  A character that plays other worlds keeps its old sets (nothing wears them either way): no query, no
+    // line, no row.  A class switch marks the pass again (OnClassSwitchEnded), and so does the next login
+    if (player->GetClassSet().loaded == false)
+        return;
+    if (IsAnyMidgardClassSeated(player) == false)
+    {
+        links.IsWornMigrationPending = false;
+        links.WornMigrationSaveRequests = 0;
+        return;
+    }
     // MUST-2: the busy rules only (combat, death, teleport, trade, loot, cast, travel, reset, an NPC run), never the RO world or the form; the sets
     // loaded and the identity's set put in use; Q-LC1 rule 3: nothing that makes DistributeEquipInboxNow refuse after the commit
     if (GetIdentityBusyBlockedText(player, identity) != nullptr || player->IsWorldEquipmentLoaded() == false || identity.IsWorldEquipmentActivationPending == true ||
-        player->GetClassSet().loaded == false || player->IsInWorld() == false || player->IsClassSwitchPending() == true || player->IsProfileSwapReloading() == true)
+        player->IsInWorld() == false || player->IsClassSwitchPending() == true || player->IsProfileSwapReloading() == true)
         return;
 
     // The linked identities' sets in memory (an unlinked identity's set waits for its link, Q31)
@@ -428,15 +464,18 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
         return;
     }
 
-    // The plan (memory)
-    for (ROWOWWornMigrationSet& set : sets)
+    // Review S-2: at most WornMigrationPassesPerTick passes per world tick for the server reach the database; the others keep their flag for a later tick
+    if (WornMigrationTick != WorldTick)
     {
-        PlanWornMigrationItems(set);
-        PlanWornMigrationPlaces(player, set);
+        WornMigrationTick = WorldTick;
+        WornMigrationPassesInTick = 0;
     }
+    if (WornMigrationPassesInTick >= WornMigrationPassesPerTick)
+        return;
+    ++WornMigrationPassesInTick;
 
     // The flush (everything queued for the character is written: the one character database worker runs the queue in order, and the row lock is
-    // behind it), then the rows: the kind 0 rows must equal memory
+    // behind it), then the rows: the kind 0 rows the core's loader reads must equal memory
     {
         CharacterDatabaseTransaction flushTrans = CharacterDatabase.BeginTransaction();
         CharacterDatabasePreparedStatement* lockStmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
@@ -447,14 +486,33 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
     std::string setKeys;
     for (ROWOWWornMigrationSet const& set : sets)
         setKeys += Acore::StringFormat("{}{}", setKeys.empty() == true ? "" : ",", set.IdentityID);
+    // Review MUST-1: the loader's join (CharacterDatabase.cpp:679-680, item_instance with owner_guid = the character).  A row it skips never reaches
+    // memory: it is LEFT (an ERROR and an audit row each) and blocks nothing else
     std::map<std::pair<uint32, uint8>, uint32> rows;
-    if (QueryResult result = CharacterDatabase.Query("SELECT `set_key`, `slot`, `item` FROM `character_world_item` WHERE `guid` = {} AND `kind` = 0 AND `world` = {} AND `set_key` IN ({})",
-        guid, uint32(ROWOW_MAP_WORLD), setKeys))
+    std::vector<std::pair<uint32, ROWOWWornMigrationItem>> skippedRows; // (set key, row)
+    std::map<uint32, uint16> classBySetKey;
+    for (ROWOWWornMigrationSet const& set : sets)
+        classBySetKey[set.IdentityID] = set.ClassID;
+    if (QueryResult result = CharacterDatabase.Query("SELECT w.`set_key`, w.`slot`, w.`item`, CAST(ii.`guid` IS NOT NULL AND ii.`owner_guid` = w.`guid` AS UNSIGNED), "
+        "COALESCE(ii.`itemEntry`, 0), COALESCE(ii.`owner_guid`, 0) FROM `character_world_item` w LEFT JOIN `item_instance` ii ON ii.`guid` = w.`item` WHERE w.`guid` = {} "
+        "AND w.`kind` = 0 AND w.`world` = {} AND w.`set_key` IN ({})", guid, uint32(ROWOW_MAP_WORLD), setKeys))
     {
         do
         {
             Field* fields = result->Fetch();
-            rows[{ fields[0].Get<uint32>(), fields[1].Get<uint8>() }] = fields[2].Get<uint32>();
+            if (fields[3].Get<uint64>() != 0)
+            {
+                rows[{ fields[0].Get<uint32>(), fields[1].Get<uint8>() }] = fields[2].Get<uint32>();
+                continue;
+            }
+            ROWOWWornMigrationItem skipped;
+            skipped.Slot = fields[1].Get<uint8>();
+            skipped.ItemGUID = fields[2].Get<uint32>();
+            skipped.Entry = fields[4].Get<uint32>();
+            uint32 const owner = fields[5].Get<uint32>();
+            skipped.Reason = skipped.Entry == 0 ? "the core's loader skips its row (no item_instance)" : Acore::StringFormat("the core's loader skips its row (item owner {})",
+                owner);
+            skippedRows.emplace_back(fields[0].Get<uint32>(), skipped);
         } while (result->NextRow());
     }
     std::size_t itemCount = 0;
@@ -477,7 +535,7 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
     links.WornMigrationSaveRequests = 0;
 
     // Two places (S4: the login already drops an inbox row of an item in a world set, and a kind 0 row of an item in a loaded class inventory or the
-    // bags; what is found here is real): LEFT, an ERROR
+    // bags; what is found here is real): LEFT, an ERROR.  Read before the plan (review NIT), so a LEFT item never wins a group or covers another
     std::string const allIDs = JoinItemGUIDs(sets, nullptr);
     std::set<uint32> elsewhere;
     {
@@ -485,7 +543,7 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
             "UNION SELECT `itemguid` FROM `auctionhouse` WHERE `itemguid` IN ({0}) UNION SELECT `item_guid` FROM `mail_items` WHERE `item_guid` IN ({0}) UNION SELECT `item_guid` "
             "FROM `guild_bank_item` WHERE `item_guid` IN ({0}) UNION SELECT `item` FROM `mw_character_inventory` WHERE `item` IN ({0}) UNION SELECT `item` FROM "
             "`mw_character_combo_inventory` WHERE `item` IN ({0}) UNION SELECT `item` FROM `character_world_item` WHERE `item` IN ({0}) AND NOT (`guid` = {1} AND `kind` = 0 "
-            "AND `world` = {2}) UNION SELECT `guid` FROM `item_instance` WHERE `guid` IN ({0}) AND `owner_guid` <> {1}", allIDs, guid, uint32(ROWOW_MAP_WORLD));
+            "AND `world` = {2})", allIDs, guid, uint32(ROWOW_MAP_WORLD));
         if (AreCarriedSetCutTablesReady() == true)
             sql += Acore::StringFormat(" UNION SELECT `item` FROM `mod_rowow_identity_carried_pending` WHERE `item` IN ({0}) UNION SELECT `item_guid` FROM "
                 "`mod_rowow_identity_stowed_item` WHERE `item_guid` IN ({0}) AND `guid` NOT IN (SELECT `identity` FROM `mod_rowow_identity_carried_migration`)", allIDs);
@@ -496,8 +554,14 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
     }
     for (ROWOWWornMigrationSet& set : sets)
         for (ROWOWWornMigrationItem& item : set.Items)
-            if (elsewhere.count(item.ItemGUID) != 0)
-                SetOutcome(item, ROWOW_WORN_MIGRATION_LEFT, "two places (another row holds it, or another owner)");
+            item.IsElsewhere = elsewhere.count(item.ItemGUID) != 0;
+
+    // The plan (memory), then the unseated targets' rows
+    for (ROWOWWornMigrationSet& set : sets)
+    {
+        PlanWornMigrationItems(set);
+        PlanWornMigrationPlaces(player, set);
+    }
     ApplyWornMigrationOccupancy(guid, sets, true);
 
     // S3: the core sends a stock refusal to the bags (else the item error mail).  Stock-targeted items wait unless the bags hold them all
@@ -520,8 +584,11 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
                     isBagWait = true;
                 }
 
-    // Log the plan, one line per item
+    // Log the plan, one line per item (an ERROR only for a fault: LEFT)
     uint32 inboxCount = 0;
+    for (auto const& [setKey, skipped] : skippedRows)
+        LOG_ERROR("module.ROWOW", "WornMigration: {} ({}) identity {} {}: item {} (entry {}, slot {}) is LEFT in its row: {}", player->GetName(), guid, setKey,
+            GetClassText(classBySetKey[setKey]), skipped.ItemGUID, skipped.Entry, skipped.Slot, skipped.Reason);
     for (ROWOWWornMigrationSet const& set : sets)
     {
         for (ROWOWWornMigrationItem const& item : set.Items)
@@ -539,12 +606,18 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
         }
     }
 
-    // One transaction for the character, waited for: each INBOX item's row into the inbox, its kind 0 row deleted, its audit; the LEFT items' audit
+    // One transaction for the character, waited for: each INBOX item's row into the inbox, its kind 0 row deleted only where its inbox row now exists
+    // (review S-1), its audit; the audit of the LEFT, BAGS and waiting items and of the rows the loader skips
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     CharacterDatabasePreparedStatement* lockStmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MW_CLASS_SWITCH_ROW_LOCK);
     lockStmt->SetData(0, guid);
     trans->Append(lockStmt);
     bool hasRows = false;
+    for (auto const& [setKey, skipped] : skippedRows)
+    {
+        AppendWornMigrationAudit(trans, guid, setKey, classBySetKey[setKey], skipped, ROWOW_WORN_MIGRATION_LEFT);
+        hasRows = true;
+    }
     for (ROWOWWornMigrationSet const& set : sets)
     {
         for (ROWOWWornMigrationItem const& item : set.Items)
@@ -552,14 +625,14 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
             if (item.Outcome == ROWOW_WORN_MIGRATION_INBOX)
             {
                 AppendWornMigrationInboxRow(trans, guid, set.ClassID, item.Group, set.IdentityID, item.ItemGUID);
-                trans->Append("DELETE FROM `character_world_item` WHERE `guid` = {} AND `kind` = 0 AND `world` = {} AND `set_key` = {} AND `item` = {}", guid,
-                    uint32(ROWOW_MAP_WORLD), set.IdentityID, item.ItemGUID);
+                trans->Append("DELETE w FROM `character_world_item` w JOIN `mw_character_combo_inventory` c ON c.`guid` = w.`guid` AND c.`item` = w.`item` WHERE w.`guid` = {} "
+                    "AND w.`kind` = 0 AND w.`world` = {} AND w.`set_key` = {} AND w.`item` = {}", guid, uint32(ROWOW_MAP_WORLD), set.IdentityID, item.ItemGUID);
                 AppendWornMigrationAudit(trans, guid, set.IdentityID, set.ClassID, item, ROWOW_WORN_MIGRATION_INBOX);
                 hasRows = true;
             }
-            else if (item.Outcome == ROWOW_WORN_MIGRATION_LEFT || item.Outcome == ROWOW_WORN_MIGRATION_BAGS)
+            else
             {
-                // S5: a BAGS item's audit row before its take-off (a re-plan overwrites it)
+                // S5: a BAGS item's audit row before its take-off (a re-plan overwrites it); a stock reserve's WAIT too (review NIT)
                 AppendWornMigrationAudit(trans, guid, set.IdentityID, set.ClassID, item, item.Outcome);
                 hasRows = true;
             }
@@ -572,25 +645,36 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
         return;
     }
 
-    // Memory follows the committed rows (Q-LC1 rule 2): every INBOX item out of its set and its object deleted BEFORE the inbox is read, else the core
-    // finds it loaded and drops the inbox row as stale.  The rows of the throwaway transaction are never committed
-    bool isInUseChanged = false;
+    // Memory follows the committed rows (Q-LC1 rule 2): every moved item out of its set and its object deleted BEFORE the inbox is read, else the core
+    // finds it loaded and drops the inbox row as stale.  Review S-1: an item whose inbox row was not written (its owner changed between the reads and
+    // the commit) kept its kind 0 row, so it stays in its set: LEFT, an ERROR.  The rows of the throwaway transaction are never committed
+    CharacterDatabaseTransaction waitTrans = CharacterDatabase.BeginTransaction();
+    bool hasWaitRows = false;
     if (inboxCount > 0)
     {
         std::string const inboxIDs = JoinItemGUIDs(sets, [](ROWOWWornMigrationItem const& item) { return item.Outcome == ROWOW_WORN_MIGRATION_INBOX; });
-        uint64 inboxRows = 0;
-        if (QueryResult result = CharacterDatabase.Query("SELECT COUNT(*) FROM `mw_character_combo_inventory` WHERE `guid` = {} AND `item` IN ({})", guid, inboxIDs))
-            inboxRows = result->Fetch()[0].Get<uint64>();
-        bool isDetached = inboxRows == inboxCount;
-        if (isDetached == false)
-            LOG_ERROR("module.ROWOW", "WornMigration: {} ({}): {} inbox rows for {} items taken from their rows (items {})", player->GetName(), guid, inboxRows, inboxCount,
-                inboxIDs);
-        for (ROWOWWornMigrationSet const& set : sets)
+        std::set<uint32> movedItems;
+        if (QueryResult result = CharacterDatabase.Query("SELECT `item` FROM `mw_character_combo_inventory` WHERE `guid` = {} AND `item` IN ({})", guid, inboxIDs))
+            do
+                movedItems.insert(result->Fetch()[0].Get<uint32>());
+            while (result->NextRow());
+        bool isDetached = true;
+        uint32 movedCount = 0;
+        for (ROWOWWornMigrationSet& set : sets)
         {
-            for (ROWOWWornMigrationItem const& item : set.Items)
+            for (ROWOWWornMigrationItem& item : set.Items)
             {
                 if (item.Outcome != ROWOW_WORN_MIGRATION_INBOX)
                     continue;
+                if (movedItems.count(item.ItemGUID) == 0)
+                {
+                    SetOutcome(item, ROWOW_WORN_MIGRATION_LEFT, "its inbox row was not written (the item's owner changed?), so its row stays");
+                    LOG_ERROR("module.ROWOW", "WornMigration: {} ({}) identity {} {}: item {} (entry {}, slot {}, pos {:#x}) is LEFT in its row: {}", player->GetName(), guid,
+                        set.IdentityID, GetClassText(set.ClassID), item.ItemGUID, item.Entry, item.Slot, item.Position, item.Reason);
+                    AppendWornMigrationAudit(waitTrans, guid, set.IdentityID, set.ClassID, item, ROWOW_WORN_MIGRATION_LEFT);
+                    hasWaitRows = true;
+                    continue;
+                }
                 CharacterDatabaseTransaction unusedTrans = CharacterDatabase.BeginTransaction();
                 Item* removedItem = player->RemoveWorldEquipmentSetItem(ROWOW_MAP_WORLD, set.IdentityID, item.Slot, unusedTrans);
                 if (removedItem != item.ItemObject)
@@ -599,8 +683,7 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
                     continue;
                 }
                 delete removedItem;
-                if (set.IdentityID == identity.IdentityID)
-                    isInUseChanged = true;
+                ++movedCount;
             }
         }
         if (isDetached == false)
@@ -608,28 +691,32 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
             // Not reached after the checks above.  The rows are in the inbox; memory is not trusted: the session ends, the next login places them
             LOG_ERROR("module.ROWOW", "WornMigration: {} ({}): the rows moved but memory does not agree; the session is closed so the next login reads the inbox",
                 player->GetName(), guid);
+            if (hasWaitRows == true)
+                CharacterDatabase.AsyncCommitTransaction(waitTrans).m_future.wait();
             links.IsWornMigrationPending = false;
             player->GetSession()->KickPlayer("ROWOWMod::RunWornMigrationPass");
             return;
         }
-        // MUST-3: the core places them now (Q2 is moot): stock, the class's container, or a kind 1 row
-        std::string outcome;
-        bool const isDistributed = player->DistributeEquipInboxNow(outcome);
-        uint64 leftRows = 0;
-        if (QueryResult result = CharacterDatabase.Query("SELECT COUNT(*) FROM `mw_character_combo_inventory` WHERE `guid` = {} AND `item` IN ({})", guid, inboxIDs))
-            leftRows = result->Fetch()[0].Get<uint64>();
-        if (isDistributed == false || leftRows != 0)
-            LOG_ERROR("module.ROWOW", "WornMigration: {} ({}): the core's inbox placement left {} of {} rows ({}); the next login places them", player->GetName(), guid, leftRows,
-                inboxCount, outcome);
-        else
-            LOG_INFO("module.ROWOW", "WornMigration: {} ({}): {} items into the class equipment ({})", player->GetName(), guid, inboxCount, outcome);
+        if (movedCount > 0)
+        {
+            // MUST-3: the core places them now (Q2 is moot): stock, the class's container, or a kind 1 row
+            std::string outcome;
+            bool const isDistributed = player->DistributeEquipInboxNow(outcome);
+            uint64 leftRows = 0;
+            if (QueryResult result = CharacterDatabase.Query("SELECT COUNT(*) FROM `mw_character_combo_inventory` WHERE `guid` = {} AND `item` IN ({})", guid, inboxIDs))
+                leftRows = result->Fetch()[0].Get<uint64>();
+            if (isDistributed == false || leftRows != 0)
+                LOG_ERROR("module.ROWOW", "WornMigration: {} ({}): the core's inbox placement left {} of {} rows ({}); the next login places them", player->GetName(), guid,
+                    leftRows, movedCount, outcome);
+            else
+                LOG_INFO("module.ROWOW", "WornMigration: {} ({}): {} items into the class equipment ({})", player->GetName(), guid, movedCount, outcome);
+        }
+        inboxCount = movedCount;
     }
 
     // BAGS: each item taken off its set into the bags (the selected inventory, then anywhere); its kind 0 row goes with the next save.  No room: it waits
     // in its row (Q1, O-312 (a)), with one line per login
     uint32 bagCount = 0;
-    CharacterDatabaseTransaction waitTrans = CharacterDatabase.BeginTransaction();
-    bool hasWaitRows = false;
     for (ROWOWWornMigrationSet& set : sets)
     {
         for (ROWOWWornMigrationItem& item : set.Items)
@@ -640,8 +727,6 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
             if (result == EQUIP_ERR_OK)
             {
                 ++bagCount;
-                if (set.IdentityID == identity.IdentityID)
-                    isInUseChanged = true;
                 continue;
             }
             item.Reason = Acore::StringFormat("bags full ({}); was: {}", uint32(result), item.Reason);
@@ -658,7 +743,6 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
     // No index rebuild here: with the class's equipment the worn index is the class's groups' (the world-1 set is not in it), and the R8b-3 backstop
     // (CheckWornIndexFromClass, the next player update) sees the placed items by its signature and refreshes the status; a rebuild here would reset
     // that signature and hide the change from it
-    (void)isInUseChanged;
     if (isBagWait == true && links.IsWornMigrationBagLineSent == false)
     {
         links.IsWornMigrationBagLineSent = true;
@@ -671,30 +755,54 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
 
 void ROWOWMod::AppendWornMigrationDumpRemap(uint32 newCharGuid, PlayerDumpIdMaps const& maps, CharacterDatabaseTransaction trans) const
 {
-    // Lane Core's R8b-5 answer (O-295): only guid and item are remapped by the core, so a loaded kind 0 world-1 set_key still names the old identity.
-    // Through an offset, so an old id equal to another identity's new id never clashes on UNIQUE(guid, kind, world, set_key, slot): (1) each old key
-    // to old + offset, (2) to its new id; a slot two merged sets share keeps its row (UPDATE IGNORE), then (3) such a row goes back to its old key (an
-    // orphan set, named by the dry run; its item keeps its place).  Kind 1 rows (set_key = class_id) are never touched; no row is dropped
+    // Lane Core's R8b-5 answer (O-295), with fix 1 (review S-3): only guid and item are remapped by the core, so a loaded kind 0 world-1 set_key still
+    // names the old identity.  Identity ids are the guid (slot 1) or 2147483648 and up, so the steps use keys above both:
+    // (1) each old key to its own parking key (WORN_MIGRATION_DUMP_PARK_KEY + n), so an old id equal to another identity's new id never clashes on
+    //     UNIQUE(guid, kind, world, set_key, slot);
+    // (2) each parked set to its new id.  UPDATE IGNORE: when several old ids share one new id (PlayerDump.h:87), or the new id is already a set's key,
+    //     a slot both use keeps the first set's row;
+    // (3) what is still parked goes to its own orphan key (WORN_MIGRATION_DUMP_ORPHAN_KEY + n): never into another identity's set, and no row stays at a
+    //     parking key.  The orphan set is no identity's: the dry run names it and a GM places it.  Kind 1 rows (set_key = class_id) are never touched;
+    //     no row is dropped
     std::vector<std::pair<uint32, uint32>> remaps;
+    std::map<uint32, std::vector<uint32>> oldIDsByNewID;
+    std::set<uint32> keptIDs;
     for (auto const& [key, newID] : maps.ModuleIds)
-        if (key.first == "rowow_identity" && key.second != newID && key.second < WORN_MIGRATION_DUMP_KEY_OFFSET && newID < WORN_MIGRATION_DUMP_KEY_OFFSET)
+    {
+        if (key.first != "rowow_identity")
+            continue;
+        if (key.second == newID)
+            keptIDs.insert(newID);
+        else if (key.second < WORN_MIGRATION_DUMP_PARK_KEY && newID < WORN_MIGRATION_DUMP_PARK_KEY)
+        {
             remaps.emplace_back(key.second, newID);
+            oldIDsByNewID[newID].push_back(key.second);
+        }
+    }
     if (remaps.empty() == true)
         return;
-    for (auto const& [oldID, newID] : remaps)
-        trans->Append("UPDATE `character_world_item` SET `set_key` = {} WHERE `guid` = {} AND `kind` = 0 AND `world` = {} AND `set_key` = {}", oldID + WORN_MIGRATION_DUMP_KEY_OFFSET,
-            newCharGuid, uint32(ROWOW_MAP_WORLD), oldID);
-    for (auto const& [oldID, newID] : remaps)
-        trans->Append("UPDATE IGNORE `character_world_item` SET `set_key` = {} WHERE `guid` = {} AND `kind` = 0 AND `world` = {} AND `set_key` = {}", newID, newCharGuid,
-            uint32(ROWOW_MAP_WORLD), oldID + WORN_MIGRATION_DUMP_KEY_OFFSET);
-    for (auto const& [oldID, newID] : remaps)
-        trans->Append("UPDATE IGNORE `character_world_item` SET `set_key` = {} WHERE `guid` = {} AND `kind` = 0 AND `world` = {} AND `set_key` = {}", oldID, newCharGuid,
-            uint32(ROWOW_MAP_WORLD), oldID + WORN_MIGRATION_DUMP_KEY_OFFSET);
+    for (std::size_t n = 0; n < remaps.size(); n++)
+        trans->Append("UPDATE `character_world_item` SET `set_key` = {} WHERE `guid` = {} AND `kind` = 0 AND `world` = {} AND `set_key` = {}",
+            WORN_MIGRATION_DUMP_PARK_KEY + uint32(n), newCharGuid, uint32(ROWOW_MAP_WORLD), remaps[n].first);
+    for (std::size_t n = 0; n < remaps.size(); n++)
+        trans->Append("UPDATE IGNORE `character_world_item` SET `set_key` = {} WHERE `guid` = {} AND `kind` = 0 AND `world` = {} AND `set_key` = {}", remaps[n].second,
+            newCharGuid, uint32(ROWOW_MAP_WORLD), WORN_MIGRATION_DUMP_PARK_KEY + uint32(n));
+    for (std::size_t n = 0; n < remaps.size(); n++)
+        trans->Append("UPDATE `character_world_item` SET `set_key` = {} WHERE `guid` = {} AND `kind` = 0 AND `world` = {} AND `set_key` = {}",
+            WORN_MIGRATION_DUMP_ORPHAN_KEY + uint32(n), newCharGuid, uint32(ROWOW_MAP_WORLD), WORN_MIGRATION_DUMP_PARK_KEY + uint32(n));
+    for (std::size_t n = 0; n < remaps.size(); n++)
+    {
+        uint32 const newID = remaps[n].second;
+        if (oldIDsByNewID[newID].size() > 1 || keptIDs.count(newID) != 0)
+            LOG_ERROR("module.ROWOW", "ROWOW .pdump load of character {} (was {}): old identity {} takes the new id {}, which {}: a worn slot both sets use keeps the first "
+                "set's item, and this set's other items go to the orphan set key {} (the dry run names it; a GM places them)", newCharGuid, maps.OldCharGuid, remaps[n].first,
+                newID, keptIDs.count(newID) != 0 ? "an identity the load kept has too" : "other old identities share", WORN_MIGRATION_DUMP_ORPHAN_KEY + uint32(n));
+    }
     LOG_INFO("module.ROWOW", "ROWOW .pdump load of character {} (was {}): the old worn sets (world 1, kind 0) of {} identities take their new identity ids", newCharGuid,
         maps.OldCharGuid, remaps.size());
 }
 
-bool ROWOWMod::HandleWornMigrateCommand(ChatHandler* handler, std::string const& target, std::string const& mode)
+bool ROWOWMod::HandleWornMigrateCommand(ChatHandler* handler, std::string const& target, std::string const& mode, uint32 fromGuid)
 {
     if (IsEnabled == false)
     {
@@ -709,7 +817,7 @@ bool ROWOWMod::HandleWornMigrateCommand(ChatHandler* handler, std::string const&
     bool const isDry = mode == "dry";
     if (mode.empty() == false && isDry == false)
     {
-        handler->SendSysMessage("Syntax: .ro wornmigrate <name|all> [dry]");
+        handler->SendSysMessage("Syntax: .ro wornmigrate <name|all> [dry] [from guid]");
         return true;
     }
     std::string const e1Text = IsWornIndexFromClass() == true ? "" : " (E1 off: nothing would move)";
@@ -758,21 +866,40 @@ bool ROWOWMod::HandleWornMigrateCommand(ChatHandler* handler, std::string const&
 
     if (isAll == true)
     {
-        // S6: set-based, in the count queries' categories (R8b-5-PLAN 5, with design check S9's orphan test)
+        // S6: set-based, in the count queries' categories (R8b-5-PLAN 5, with design check S9's orphan test).  Fix 1 (review S-2): one page of
+        // characters from the guid on (the unique key leads with guid, so each query reads that range only); the last line names the next page
+        uint32 constexpr pageCharacters = 500;
+        QueryResult page = CharacterDatabase.Query("SELECT COUNT(*), COALESCE(MIN(p.`guid`), 0), COALESCE(MAX(p.`guid`), 0) FROM (SELECT DISTINCT `guid` FROM `character_world_item` "
+            "WHERE `guid` >= {} AND `kind` = 0 AND `world` = {} ORDER BY `guid` LIMIT {}) p", fromGuid, uint32(ROWOW_MAP_WORLD), pageCharacters);
+        if (page == nullptr)
+        {
+            handler->SendSysMessage("Worn migration dry run: the counts could not be read.");
+            return true;
+        }
+        uint64 const pageCount = page->Fetch()[0].Get<uint64>();
+        uint32 const firstGuid = page->Fetch()[1].Get<uint32>();
+        uint32 const lastGuid = page->Fetch()[2].Get<uint32>();
+        if (pageCount == 0)
+        {
+            handler->PSendSysMessage("Worn migration dry run, all{}: 0 old worn rows (world 1, kind 0) of characters from guid {} on", e1Text, fromGuid);
+            return true;
+        }
+        std::string const range = Acore::StringFormat("w.`guid` BETWEEN {} AND {}", firstGuid, lastGuid);
         QueryResult totals = CharacterDatabase.Query("SELECT COUNT(*), COUNT(DISTINCT `guid`), COUNT(DISTINCT `guid`, `set_key`), CAST(COALESCE(SUM(`slot` BETWEEN 10 AND 13), 0) AS UNSIGNED), "
-            "CAST(COALESCE(SUM(`slot` = 15), 0) AS UNSIGNED) FROM `character_world_item` WHERE `kind` = 0 AND `world` = {}", uint32(ROWOW_MAP_WORLD));
+            "CAST(COALESCE(SUM(`slot` = 15), 0) AS UNSIGNED) FROM `character_world_item` w WHERE {} AND `kind` = 0 AND `world` = {}", range, uint32(ROWOW_MAP_WORLD));
         QueryResult linked = CharacterDatabase.Query("SELECT CAST(COALESCE(SUM(ci.`identity` IS NOT NULL), 0) AS UNSIGNED), CAST(COALESCE(SUM(ci.`identity` IS NULL), 0) AS UNSIGNED) FROM `character_world_item` w "
-            "LEFT JOIN `mod_rowow_class_identity` ci ON ci.`guid` = w.`guid` AND ci.`identity` = w.`set_key` WHERE w.`kind` = 0 AND w.`world` = {}", uint32(ROWOW_MAP_WORLD));
-        QueryResult orphans = CharacterDatabase.Query("SELECT COUNT(*) FROM `character_world_item` w WHERE w.`kind` = 0 AND w.`world` = {0} AND w.`set_key` <> w.`guid` AND NOT "
+            "LEFT JOIN `mod_rowow_class_identity` ci ON ci.`guid` = w.`guid` AND ci.`identity` = w.`set_key` WHERE {} AND w.`kind` = 0 AND w.`world` = {}", range, uint32(ROWOW_MAP_WORLD));
+        QueryResult orphans = CharacterDatabase.Query("SELECT COUNT(*) FROM `character_world_item` w WHERE {1} AND w.`kind` = 0 AND w.`world` = {0} AND w.`set_key` <> w.`guid` AND NOT "
             "EXISTS (SELECT 1 FROM `mod_rowow_identity_slot` s WHERE s.`guid` = w.`guid` AND s.`identity` = w.`set_key`) AND NOT EXISTS (SELECT 1 FROM `mod_rowow_class_identity` "
             "c WHERE c.`guid` = w.`guid` AND c.`identity` = w.`set_key`) AND NOT EXISTS (SELECT 1 FROM `mod_rowow_identity_placement` p WHERE p.`guid` = w.`guid` AND "
-            "p.`identity` = w.`set_key`)", uint32(ROWOW_MAP_WORLD));
-        QueryResult twoPlaces = CharacterDatabase.Query("SELECT COUNT(*) FROM `character_world_item` w WHERE w.`kind` = 0 AND w.`world` = {} AND (EXISTS (SELECT 1 FROM "
+            "p.`identity` = w.`set_key`)", uint32(ROWOW_MAP_WORLD), range);
+        QueryResult twoPlaces = CharacterDatabase.Query("SELECT COUNT(*) FROM `character_world_item` w WHERE {} AND w.`kind` = 0 AND w.`world` = {} AND (EXISTS (SELECT 1 FROM "
             "`character_inventory` x WHERE x.`item` = w.`item`) OR EXISTS (SELECT 1 FROM `mw_character_inventory` x WHERE x.`item` = w.`item`) OR EXISTS (SELECT 1 FROM "
             "`mw_character_combo_inventory` x WHERE x.`item` = w.`item`) OR EXISTS (SELECT 1 FROM `account_bank_item` x WHERE x.`item` = w.`item`) OR EXISTS (SELECT 1 FROM "
             "`mail_items` x WHERE x.`item_guid` = w.`item`) OR EXISTS (SELECT 1 FROM `auctionhouse` x WHERE x.`itemguid` = w.`item`) OR EXISTS (SELECT 1 FROM `guild_bank_item` x "
-            "WHERE x.`item_guid` = w.`item`))", uint32(ROWOW_MAP_WORLD));
-        QueryResult audit = CharacterDatabase.Query("SELECT `outcome`, COUNT(*) FROM `mod_rowow_identity_worn_migration` GROUP BY `outcome` ORDER BY `outcome`");
+            "WHERE x.`item_guid` = w.`item`) OR NOT EXISTS (SELECT 1 FROM `item_instance` x WHERE x.`guid` = w.`item` AND x.`owner_guid` = w.`guid`))", range,
+            uint32(ROWOW_MAP_WORLD));
+        QueryResult audit = CharacterDatabase.Query("SELECT `outcome`, COUNT(*) FROM `mod_rowow_identity_worn_migration` w WHERE {} GROUP BY `outcome` ORDER BY `outcome`", range);
         if (totals == nullptr || linked == nullptr || orphans == nullptr || twoPlaces == nullptr)
         {
             handler->SendSysMessage("Worn migration dry run: the counts could not be read.");
@@ -781,14 +908,19 @@ bool ROWOWMod::HandleWornMigrateCommand(ChatHandler* handler, std::string const&
         Field* t = totals->Fetch();
         handler->PSendSysMessage("Worn migration dry run, all{}: {} old worn rows (world 1, kind 0) of {} characters in {} sets; {} costume (slots 10-13, to the bags), {} "
             "ammunition (slot 15)", e1Text, t[0].Get<uint64>(), t[1].Get<uint64>(), t[2].Get<uint64>(), t[3].Get<uint64>(), t[4].Get<uint64>());
-        handler->PSendSysMessage("  linked {} (migrate at login), unlinked {} (wait for the link), orphan sets' rows {}, rows whose item has another place {} (the core resolves "
-            "bags, mail and bank at login)", linked->Fetch()[0].Get<uint64>(), linked->Fetch()[1].Get<uint64>(), orphans->Fetch()[0].Get<uint64>(), twoPlaces->Fetch()[0].Get<uint64>());
+        handler->PSendSysMessage("  linked {} (migrate at login while a Ragnarok class is seated), unlinked {} (wait for the link), orphan sets' rows {}, rows whose item has "
+            "another place or owner {} (the core resolves bags, mail and bank at login)", linked->Fetch()[0].Get<uint64>(), linked->Fetch()[1].Get<uint64>(),
+            orphans->Fetch()[0].Get<uint64>(), twoPlaces->Fetch()[0].Get<uint64>());
         std::string auditText;
         if (audit)
             do
                 auditText += Acore::StringFormat(" {} {}", GetWornMigrationOutcomeName(ROWOWWornMigrationOutcome(audit->Fetch()[0].Get<uint8>())), audit->Fetch()[1].Get<uint64>());
             while (audit->NextRow());
         handler->PSendSysMessage("  audit so far:{}", auditText.empty() == true ? " none" : auditText);
+        if (pageCount < pageCharacters)
+            handler->PSendSysMessage("  page: characters {} to {} (the last page)", firstGuid, lastGuid);
+        else
+            handler->PSendSysMessage("  page: characters {} to {}; next page: .ro wornmigrate all dry {}", firstGuid, lastGuid, lastGuid + 1);
         return true;
     }
 
@@ -867,6 +999,7 @@ bool ROWOWMod::HandleWornMigrateCommand(ChatHandler* handler, std::string const&
         sets.push_back(std::move(set));
     }
     ApplyWornMigrationOccupancy(guid, sets, isOnline);
+    bool const isNoSeat = isOnline == true && IsAnyMidgardClassSeated(player) == false; // Fix 1: the pass waits
 
     uint32 counts[6] = {};
     for (ROWOWWornMigrationSet const& set : sets)
@@ -886,6 +1019,11 @@ bool ROWOWMod::HandleWornMigrateCommand(ChatHandler* handler, std::string const&
             {
                 outcome = ROWOW_WORN_MIGRATION_WAIT;
                 why = "unlinked (it migrates at its link)";
+            }
+            else if (isOnline == true && isNoSeat == true && outcome != ROWOW_WORN_MIGRATION_LEFT)
+            {
+                outcome = ROWOW_WORN_MIGRATION_WAIT;
+                why = "no Ragnarok class seated (it migrates once one is)";
             }
             else if (set.IsClosed == true && outcome != ROWOW_WORN_MIGRATION_LEFT)
             {

@@ -4206,10 +4206,10 @@ public:
         return ROWOW->HandlePendingMailCommand(handler, characterName);
     }
 
-    // MW-DEV4 chunk R8b-5 (D763): .ro wornmigrate <name|all> [dry]
-    static bool HandleROWornMigrateCommand(ChatHandler* handler, std::string target, Optional<std::string> mode)
+    // MW-DEV4 chunk R8b-5 (D763): .ro wornmigrate <name|all> [dry] [from guid] (fix 1, review S-2: `all dry` is paged from a guid)
+    static bool HandleROWornMigrateCommand(ChatHandler* handler, std::string target, Optional<std::string> mode, Optional<uint32> fromGuid)
     {
-        return ROWOW->HandleWornMigrateCommand(handler, target, mode.has_value() == true ? *mode : std::string());
+        return ROWOW->HandleWornMigrateCommand(handler, target, mode.has_value() == true ? *mode : std::string(), fromGuid.has_value() == true ? *fromGuid : 0);
     }
 
     static bool HandleROHairCommand(ChatHandler* handler, uint32 style, uint32 color)
