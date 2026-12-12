@@ -19,6 +19,7 @@
 #include "GridTerrainData.h"
 #include "Map.h"
 #include "MotionMaster.h"
+#include "PathGenerator.h"
 #include "MoveSpline.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -528,8 +529,40 @@ bool ROWOWMod::UnitCanMove(Creature* md, ROWOWMobData const* mob, uint64 tick) c
     return IsMobMovementBlocked(md) == false;
 }
 
+namespace
+{
+    bool AstralMidgard(Creature const* md)
+    {
+        return md->GetMap()->IsAstral() && md->GetMap()->GetWorldId() == ROWOW_MAP_WORLD;
+    }
+
+    // Follow the same collision and navigation data as a WoW creature. A
+    // shortcut without a mesh must still have an unobstructed line of sight.
+    bool AstralPath(Creature* md, Unit const* target, Movement::PointsArray& nodes)
+    {
+        if (!md->IsInMap(target))
+            return false;
+        PathGenerator path(md);
+        if (!path.CalculatePath(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ()) ||
+            (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE | PATHFIND_SHORT)))
+            return false;
+        if ((path.GetPathType() & (PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH)) && !md->IsWithinLOSInMap(target))
+            return false;
+        nodes = path.GetPath();
+        return nodes.size() >= 2;
+    }
+}
+
 bool ROWOWMod::UnitCanReachBL(Creature* md, Unit const* tbl, int32 range, int32& xOut, int32& yOut) const
 {
+    if (AstralMidgard(md))
+    {
+        Movement::PointsArray nodes;
+        if ((range > 0 && DistanceBL(md, tbl) > range) || !AstralPath(md, tbl, nodes))
+            return false;
+        GetUnitCell(tbl, xOut, yOut);
+        return true;
+    }
     // unit_can_reach_bl: a cell beside the target that it can walk to (the one on its side if it can stand there), within range when that's set
     ROWOWMapGrid const* mapGrid = GetMapGrid(md->GetMapId());
     if (mapGrid == nullptr || md->GetMap() != tbl->GetMap())
@@ -721,6 +754,39 @@ bool ROWOWMod::UnitWalkToBL(Creature* md, ROWOWMobData* mob, Unit* tbl, int32 ra
     // target comes in range
     ROWOWStatus const* status = GetROStatus(md);
     ROWOWMapGrid const* mapGrid = GetMapGrid(md->GetMapId());
+    if (AstralMidgard(md))
+    {
+        if (!status || !(status->Mode & ROWOW_MODE_CANMOVE) || !md->IsInMap(tbl))
+            return false;
+        uint64 now = GetTick();
+        if (mob->CanMoveTime > now)
+            return true;
+        Movement::PointsArray nodes;
+        if (!UnitCanMove(md, mob, now) || !AstralPath(md, tbl, nodes))
+            return false;
+
+        float length = 0;
+        for (size_t i = 1; i < nodes.size(); ++i)
+            length += (nodes[i] - nodes[i - 1]).length();
+        if (length < 0.1f)
+            return true;
+
+        // Keep the RO attack timer, chase refresh and stop logic. No cell
+        // directions are stored, so an interruption stops the spline directly.
+        mob->TargetToID = tbl->GetGUID();
+        mob->ChaseRange = range;
+        mob->IsAttackContinue = isAttackContinue;
+        mob->AttackTargetID.Clear();
+        mob->WalkPath.clear();
+        mob->WalkPathLength = uint32(std::ceil(length / CellSize));
+        mob->WalkStartTime = now;
+        mob->WalkPathTime = uint32(std::ceil(1000.0f * length / std::max(0.1f, md->GetSpeed(MOVE_RUN))));
+        mob->IsWalking = true;
+        md->GetMotionMaster()->MoveSplinePath(&nodes, FORCED_MOVEMENT_RUN);
+        if (isAttackContinue)
+            MobSetState(md, mob, ROWOW_MSS_RUSH);
+        return true;
+    }
     if (status == nullptr || mapGrid == nullptr || (status->Mode & ROWOW_MODE_CANMOVE) == 0)
         return false;
     int32 toX = 0, toY = 0;

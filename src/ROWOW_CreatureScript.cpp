@@ -89,7 +89,8 @@ public:
         // the creature, so a creature under a low bridge or table isn't put on top of it
         void SnapToGround()
         {
-            if (me->IsInWorld() == false || me->isDead() == true)
+            if (me->IsInWorld() == false || me->isDead() == true ||
+                (IsROMonster && me->GetMap()->IsAstral() && me->GetMap()->GetWorldId() == ROWOW_MAP_WORLD))
                 return;
             if (me->movespline->Finalized() == false || ROWOW->IsMobMovementBlocked(me, true) == true)
                 return;
