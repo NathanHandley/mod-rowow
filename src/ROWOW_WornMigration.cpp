@@ -655,8 +655,10 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
         CharacterDatabase.AsyncCommitTransaction(waitTrans).m_future.wait();
     if (bagCount > 0)
         player->SaveToDB(false, false);
-    if (isInUseChanged == true)
-        RebuildWornEquipment(player, identity);
+    // No index rebuild here: with the class's equipment the worn index is the class's groups' (the world-1 set is not in it), and the R8b-3 backstop
+    // (CheckWornIndexFromClass, the next player update) sees the placed items by its signature and refreshes the status; a rebuild here would reset
+    // that signature and hide the change from it
+    (void)isInUseChanged;
     if (isBagWait == true && links.IsWornMigrationBagLineSent == false)
     {
         links.IsWornMigrationBagLineSent = true;
