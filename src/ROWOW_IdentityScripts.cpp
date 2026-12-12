@@ -4591,7 +4591,9 @@ public:
         // A job change, as rAthena's @job makes it (job level 1, the skills and skill points kept).  MW-DEV stage 10 chunk 10.3: a GM's change is not held
         // to a linked identity's job line (logged by PCJobChange)
         ROWOW->PCJobChange(player, jobID, true);
-        handler->PSendSysMessage("{} is now a {}.", player->GetName(), ROWOW->GetJobDisplayName(jobID));
+        std::string const jobName = ROWOW->GetJobDisplayName(jobID);
+        bool const vowel = !jobName.empty() && std::string("AEIOUaeiou").find(jobName[0]) != std::string::npos;
+        handler->PSendSysMessage("{} is now {} {}.", player->GetName(), vowel ? "an" : "a", jobName);
         return true;
     }
 
