@@ -2656,10 +2656,7 @@ ROWOWMod::ROWOWAdoptionResult ROWOWMod::RunAdoption(Player* player, ROWOWIdentit
         if (identity.IsInForm == true)
             RefreshROForm(player);
         else
-        {
-            SendEquipmentToClient(player, identity, true);
             SendROStatusToClient(player); // MW-DEV chunk R7a (design check S4): the migrated worn rows count in the out-of-form status
-        }
     }
     // S8: a class closed by the roles or the alignment and in no slot (adopted by its rows): its inventory leaves now, as a closed class's does
     if (mode == MW_ADOPT_MODE_ROWS && IsROClassInSlot(player, classID) == false && player->HasClassMatrixAttributes() == true)

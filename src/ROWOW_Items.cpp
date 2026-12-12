@@ -957,20 +957,10 @@ bool ROWOWMod::IsROEquipStripped(Player* player, ROWOWItem const& roItem) const
         ((roItem.Locations & ROWOW_EQUIP_POSITION_HEAD_TOP) != 0 && sc->HasSCE(ROWOW_SC_STRIPHELM) == true);
 }
 
-bool ROWOWMod::IsROTakeOffRefused(Player* player)
-{
-    // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1; T804 Q-RO1, T809): the take-off fix.  .ro takeoff and the drag off had the NPC run's check only; now also
-    // pc_cant_act2 in the form (a shop open, a room, a trade going), as clif_parse_UnequipItem, the equip (PCEquipItem) and the move between slots
-    // (MoveWornSlotFromClient) have it.  This is our own command paths' (.ro takeoff, the drag off): the line is sent here, always
-    if (IsROTakeOffBlocked(player) == false)
-        return false;
-    SendItemMessage(player, "You can't take this item off.");
-    return true;
-}
-
 bool ROWOWMod::IsROTakeOffBlocked(Player* player)
 {
-    // MW-DEV4 R8b rebase (review S3): IsROTakeOffRefused's test alone, for the core's unequip hook (which sends its line once per tick)
+    // MW-DEV4 R8b rebase (review S3): the take-off test alone, for the core's unequip hook (which sends its line once per tick).  MW-DEV4 chunk
+    // R8b-6: IsROTakeOffRefused (the same test with its own line, .ro takeoff's and the world-1 drag's) is gone with them
     return IsItemUseBlockedByNpc(player) == true || (GetIdentity(player)->IsInForm == true && PCCantAct(player) == true);
 }
 
@@ -1187,8 +1177,6 @@ void ROWOWMod::UpdateWornIndexFromClass(Player* player, ROWOWIdentity& identity)
     RefreshROForm(player);
     if (identity.IsInForm == true)
         PCCheckAllowSkill(player);
-    else
-        SendEquipmentToClient(player, identity, false);
 }
 
 void ROWOWMod::CheckWornIndexFromClass(Player* player)
@@ -1353,7 +1341,6 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
                 return refuse(InventoryResult(ROWOW_EQUIP_ERR_SILENT)); // MW-DEV chunk T430 (W4 Q2)
             }
             identity->IsEquipmentChanged = true;
-            SendEquipmentToClient(player, *identity, false);
             return true;
         }
     }
@@ -1401,7 +1388,6 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
 
     if (identity->IsInForm == false)
     {
-        SendEquipmentToClient(player, *identity, false); // The Ragnarok page's slots
         SendROStatusToClient(player); // MW-DEV chunk R7a (R7a-PLAN A3): the out-of-form status with it on (once: the take-offs above send nothing, flag 2)
         return true;
     }
@@ -1515,7 +1501,6 @@ bool ROWOWMod::PCUnequipItem(Player* player, uint32 equipPosition, int32 flag, u
     {
         if ((flag & 2) == 0)
         {
-            SendEquipmentToClient(player, *identity, false); // The Ragnarok page's slots (an equip taking it off sends them itself)
             // MW-DEV chunk R7a (R7a-PLAN A3; design check S3): the out-of-form status without it, only here (flag 2: an equip or a script's take-off
             // loop sends once itself, PCEquipItem's or RefreshROForm's)
             SendROStatusToClient(player);
@@ -2312,34 +2297,6 @@ void ROWOWMod::UpdateIdentityEquipment(Player* player, ROWOWIdentity& identity)
         identity.IsEquipmentChanged = true;
     if (PCCheckItem(player, identity) == true)
         RefreshROForm(player);
-    else
-        SendEquipmentToClient(player, identity, false);
     SendItemCardsToClient(player, identity, false);
 }
 
-void ROWOWMod::SendEquipmentToClient(Player* player, ROWOWIdentity& identity, bool isForced)
-{
-    // ROWOWEQUIP: "<equipment positions>:<bag>:<slot>,..." for each worn item
-    std::string message = "ROWOWEQUIP\t";
-    bool isFirst = true;
-    for (auto const& itemGUIDByEquipPosition : identity.ItemGUIDsByEquipPosition)
-    {
-        Item* item = GetWornItem(player, itemGUIDByEquipPosition.second);
-        uint32 bag = 0;
-        uint32 slot = 0;
-        if (item == nullptr || GetClientItemPosition(item, bag, slot) == false)
-            continue;
-        // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.4, 3.12): the RO Equipment window (retired by R5w) knows only its own container (ROWOW_CLIENT_BAG_WORN),
-        // so a stock slot or class container address is not sent to it: with the class's equipment its list stays empty, as in R8b-3
-        if (bag == ROWOW_CLIENT_BAG_STOCK_EQUIPMENT || (bag >= MW_CLASS_EQUIPMENT_LUA_CONTAINER && bag < MW_CLASS_EQUIPMENT_LUA_CONTAINER + MAX_MW_CLASS_SLOTS))
-            continue;
-        message += fmt::format("{}{}:{}:{}", isFirst == true ? "" : ",", itemGUIDByEquipPosition.first, bag, slot);
-        isFirst = false;
-    }
-    if (isForced == false && message == identity.SentEquipmentMessage)
-        return;
-    identity.SentEquipmentMessage = message;
-    WorldPacket data;
-    ChatHandler::BuildChatPacket(data, CHAT_MSG_SYSTEM, LANG_ADDON, nullptr, nullptr, message);
-    player->SendDirectMessage(&data);
-}
