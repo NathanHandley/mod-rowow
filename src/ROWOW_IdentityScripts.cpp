@@ -386,8 +386,9 @@ namespace
             // Fix 1 (review M1): the RO class's own Main Hand place and the choices, read where they are, not by the worn index (which counts only
             // the groups whose choice is the RO class, and is rebuilt only at the next player update).  Left to the core only where its
             // PlaceUnnamedEquipItem wears it in the stock Main Hand for the RO class: the stock Main Hand empty, and either the RO class is group
-            // 15's choice (rule 1, W1), or it holds no container item at 15 and is not group 16's choice (rule 1 would take 16, where the hook
-            // refuses it; else rule 2 takes the free 15 and makes the RO class its choice: W1u, an unprimed group 15).  Otherwise here, in the
+            // 15's choice (rule 1, W1), or it holds no container item at 15 and rule 1 can't take 16 (group 16 not its choice, or Off Hand not
+            // offered for the item: FindEquipSlot; else rule 1 takes 16, where the hook refuses it), so rule 2 takes the free 15 and makes the RO
+            // class its choice (W1u, an unprimed group 15; fix 1c: a Swordman with a guard worn, 16 chosen, 15 not).  Otherwise here, in the
             // form and out of it: an occupied place is a swap, and a place of a class that is not the choice is its container place
             // (WearClassEquipmentItem).  This narrows the review's "otherwise always route", which would put a first knife into the container
             // place, unworn, where the core wears it
@@ -397,7 +398,8 @@ namespace
             if (player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND) == nullptr &&
                 (player->GetEquipmentChoice(EQUIPMENT_SLOT_MAINHAND) == classSlot + 1 ||
                     (player->GetClassContainerItem(classSlot, EQUIPMENT_SLOT_MAINHAND) == nullptr &&
-                        player->GetEquipmentChoice(EQUIPMENT_SLOT_OFFHAND) != classSlot + 1)))
+                        (player->GetEquipmentChoice(EQUIPMENT_SLOT_OFFHAND) != classSlot + 1 ||
+                            player->FindEquipSlot(item->GetTemplate(), EQUIPMENT_SLOT_OFFHAND, true) != EQUIPMENT_SLOT_OFFHAND))))
                 return false;
             requestedPosition = ROWOW_EQUIP_POSITION_HAND_R;
         }
