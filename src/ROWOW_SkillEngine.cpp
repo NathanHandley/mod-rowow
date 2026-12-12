@@ -33,6 +33,7 @@
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
@@ -3682,7 +3683,10 @@ int64 ROWOWMod::StatusHeal(Unit* bl, int64 hp, int64 sp, int32 flag, Unit* src, 
             HealInfo healInfo(src != nullptr ? src : bl, bl, uint32(std::min<int64>(hp, std::numeric_limits<uint32>::max())), spellInfo, SPELL_SCHOOL_MASK_NORMAL);
             (src != nullptr ? src : bl)->HealBySpell(healInfo);
         }
-        hp = std::min<int64>(hp, missingHP);
+        if (MWAstralVeils::ForMap(bl->GetMapId()) == MWAstralVeils::Grow)
+            hp = int64(missingHP) - (bl->GetMaxHealth() - bl->GetHealth());
+        else
+            hp = std::min<int64>(hp, missingHP);
     }
     else
         hp = 0;

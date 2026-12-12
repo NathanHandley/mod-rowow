@@ -23,6 +23,7 @@
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "ScriptMgr.h"
 #include "SpellMgr.h"
 #include "Unit.h"
@@ -3224,7 +3225,7 @@ void ROWOWMod::BattleDrain(Player* sd, Unit* /*tbl*/, int64 rdamage, int64 ldama
         return;
     // status_heal with flag 1 (shown only with show_hp_sp_drain): a negative part is taken (status_damage), as Zipper Bear's SP per hit
     if (thp > 0 && sd->IsAlive() == true)
-        sd->ModifyHealth(int32(std::min<int64>(thp, int64(sd->GetMaxHealth() - sd->GetHealth()))));
+        sd->ModifyHealth(int32(std::min<int64>(MWAstralVeils::Healing(sd, uint32(thp)), int64(sd->GetMaxHealth() - sd->GetHealth()))));
     if (tsp > 0)
         StatusHeal(sd, 0, tsp, 1, sd, 0);
     if (thp < 0 || tsp < 0)
