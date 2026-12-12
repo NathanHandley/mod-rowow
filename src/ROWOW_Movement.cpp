@@ -959,9 +959,10 @@ void ROWOWMod::UnitStopWalkingSoon(Creature* md, uint64 tick)
         // MergedWorlds astral twin (Lane RO review S3): its chase (UnitWalkToBL) is the navmesh path's spline, with no cells to cut, and stopping it
         // at once brings back what ro-attack-range fixed (each hit cost a chasing monster ground).  So the spline is cut about one cell ahead along
         // its own points instead, the way the cells' path is cut to its next cell
-        // (Movement disabled, MoveSplinePath would do nothing and leave the whole chase running)
+        // (Movement disabled, MoveSplinePath would do nothing and leave the whole chase running.  Under movement the core controls, a fear or a
+        // knockback, the running spline is that movement's and not the chase's)
         if (md->movespline->Finalized() == true || md->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_ACTIVE) != ESCORT_MOTION_TYPE ||
-            md->HasUnitFlag(UNIT_FLAG_DISABLE_MOVE) == true)
+            md->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) != NULL_MOTION_TYPE || md->HasUnitFlag(UNIT_FLAG_DISABLE_MOVE) == true)
         {
             UnitStopWalking(md);
             return;
