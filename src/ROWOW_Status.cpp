@@ -1357,7 +1357,10 @@ void ROWOWMod::PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* sr
     if (baseExp != 0 || jobExp != 0)
         MarkROProgression(player); // MW-DEV chunk 35-R1b (M1): job exp, and the level-ups' job level and skill point (base exp is marked by the core too)
 
-    // MW-DEV4 chunk 37-E6: then the report (the body's lines come first, the Secondary's after).  primaryTakes false: the body was paid here.  The
+    // MW-DEV4 chunk 37-E6: then the report (the body's lines come first, the Secondary's after).  primaryTakes TRUE (ruling T961: "the Primary is
+    // paid this award as experience in its own system"): every source reported here (a kill, a party share, an MVP, getexp) paid the body, the
+    // Ragnarok Primary, as RO experience above, so an EverQuest Bonus earns AA as under a WoW Primary at its top.  The core pays the Primary nothing
+    // more (its return value, the Primary's take, is ignored here).  FALSE would be only for an award paid as money; mod-rowow reports none.  The
     // real victim (Lane Core's RO answer 3: the stock loot-recipient guard skips module sources).  The core's own gate, guards and veto decide
     if (source != ROWOW_EXP_SOURCE_NONE && reportedBaseExp != 0)
     {
@@ -1367,7 +1370,7 @@ void ROWOWMod::PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* sr
         award.amount = reportedBaseExp;
         award.source = uint8(source == ROWOW_EXP_SOURCE_SCRIPT ? XPSOURCE_MODULE_QUEST : XPSOURCE_MODULE_KILL);
         award.victim = reportVictim != nullptr ? reportVictim : src;
-        award.primaryTakes = false;
+        award.primaryTakes = true;
         player->AwardBodyExperience(award);
     }
 }

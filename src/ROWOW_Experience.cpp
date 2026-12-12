@@ -59,8 +59,9 @@ namespace
 void ROWOWMod::BuildMidgardBaseline(char const* why)
 {
     // 37E6-PLAN 2.2 (D1935 "ordinary", as read in the world DB): Class NULL (no Boss, Guardian or Battlefield), no Mvp mode, not a gatherable plant (no
-    // Ignore* mode, Ai not 06), BaseExp > 0, and spawned: a mod_rowow_db_mob_spawn line with Amount > 0 and IsBoss 0 (no summon-only or event copy).
-    // Exp at the battle config's base_exp_rate and job_exp_rate, as MobDead pays it
+    // Ignore* mode set true, Ai not 06; a missing Ai is 06, as LoadBattleData and rAthena read it), BaseExp > 0, and spawned: a mod_rowow_db_mob_spawn
+    // line with Amount > 0 and IsBoss 0 (no summon-only or event copy).  Exp at the battle config's base_exp_rate and job_exp_rate, as MobDead pays it.
+    // 37E6-REVIEW S1 (FIX1): with Ai defaulting to 06 the eight spawned NULL-Ai monsters (eggs, Pupa, Marine Sphere, Whisper) drop out: 397, not 405
     auto baseline = std::make_shared<ROWOWMidgardBaseline>();
     ROWOWDataTable const* mobTable = GetDataTable(ROWOW_DATA_TABLE_MOB);
     ROWOWDataTable const* spawnTable = GetDataTable("mod_rowow_db_mob_spawn");
@@ -74,7 +75,7 @@ void ROWOWMod::BuildMidgardBaseline(char const* why)
             if (spawnTable->GetInt(rowIndex, spawnAmountColumn, 0) > 0 && spawnTable->GetInt(rowIndex, spawnBossColumn, 0) == 0)
                 spawnedMobIDs.insert(uint32(std::max<int64>(0, spawnTable->GetInt(rowIndex, spawnMobColumn, 0))));
 
-        int32 const idColumn = mobTable->GetColumnIndex("ID");
+        int32 const idColumn = mobTable->GetColumnIndex("Id"); // FIX1: the converter's column is Id (an exact-match lookup: "ID" read every mob as 0, so none was spawned)
         int32 const levelColumn = mobTable->GetColumnIndex("Level");
         int32 const baseColumn = mobTable->GetColumnIndex("BaseExp");
         int32 const jobColumn = mobTable->GetColumnIndex("JobExp");
@@ -89,10 +90,14 @@ void ROWOWMod::BuildMidgardBaseline(char const* why)
             std::string const mobClass = classColumn >= 0 ? mobTable->GetCell(rowIndex, classColumn) : std::string();
             if (mobClass.empty() == false && mobClass != "NULL" && mobClass != "Normal")
                 continue;
-            std::string const modes = modesColumn >= 0 ? mobTable->GetCell(rowIndex, modesColumn) : std::string();
-            if (modes.find("Mvp=true") != std::string::npos || modes.find("Ignore") != std::string::npos)
+            // 37E6-REVIEW S2: the Modes list parsed as LoadBattleData parses it; only a mode set true excludes (IgnoreMelee=false does not)
+            bool isExcludedMode = false;
+            for (auto const& modeField : ROWOWDataTable::ParseMap(modesColumn >= 0 ? mobTable->GetCell(rowIndex, modesColumn) : std::string()))
+                if (modeField.second == "true" && (modeField.first == "Mvp" || modeField.first.rfind("Ignore", 0) == 0))
+                    isExcludedMode = true;
+            if (isExcludedMode == true)
                 continue;
-            if (mobTable->GetInt(rowIndex, aiColumn, 0) == 6)
+            if (mobTable->GetInt(rowIndex, aiColumn, 6) == 6) // 37E6-REVIEW S1: none is 06 (Battle.cpp's MonsterTypeModes lookup)
                 continue;
             int64 const level = mobTable->GetInt(rowIndex, levelColumn, 0);
             int64 const baseExp = mobTable->GetInt(rowIndex, baseColumn, 0);
@@ -124,6 +129,18 @@ void ROWOWMod::BuildMidgardBaseline(char const* why)
             baseline->Job[level] = MedianOf(jobs);
         }
 
+        // Non-decreasing up to the top first (a running max; a level with no value stays 0: the core fills holes and applies override rows), so the
+        // tail below grows from the maxed top row (37E6-REVIEW NIT 1)
+        double baseMax = 0.0;
+        double jobMax = 0.0;
+        for (uint32 level = 1; level <= baseline->TopLevel; level++)
+        {
+            if (baseline->Base[level] > 0.0)
+                baseline->Base[level] = baseMax = std::max(baseMax, baseline->Base[level]);
+            if (baseline->Job[level] > 0.0)
+                baseline->Job[level] = jobMax = std::max(jobMax, baseline->Job[level]);
+        }
+
         // Above the top: a constant number of kills per level, B(L) = B(top) x bar(L) / bar(top) on the normal base table (bar(99) is the max
         // level's sentinel, so 99 takes 98's bar).  The job row keeps the top's job-to-base ratio
         uint32 const top = baseline->TopLevel;
@@ -140,10 +157,8 @@ void ROWOWMod::BuildMidgardBaseline(char const* why)
                 baseline->Job[level] = baseline->Job[top] * factor;
             }
 
-        // Then non-decreasing (a running max), each row its own.  A level with no value stays 0: the core fills holes and applies override rows
-        double baseMax = 0.0;
-        double jobMax = 0.0;
-        for (uint32 level = 1; level <= ROWOW_BASELINE_TOP_ROW; level++)
+        // Then the rest non-decreasing too (the tail grows with the bar, so this only guards a hole or a top of 0)
+        for (uint32 level = baseline->TopLevel + 1; level <= ROWOW_BASELINE_TOP_ROW; level++)
         {
             if (baseline->Base[level] > 0.0)
                 baseline->Base[level] = baseMax = std::max(baseMax, baseline->Base[level]);
@@ -156,6 +171,12 @@ void ROWOWMod::BuildMidgardBaseline(char const* why)
         std::lock_guard<std::mutex> guard(MidgardBaselineLock);
         MidgardBaseline = baseline;
     }
+    // 37E6-REVIEW S3: an empty baseline loses every Midgard share (each body's KE is 0), so it is an ERROR, not a quiet INFO
+    if (IsEnabled == true && (mobTable == nullptr || spawnTable == nullptr || baseline->OrdinaryCount == 0 || baseline->TopLevel == 0))
+        LOG_ERROR("module.ROWOW", "Midgard experience baseline ({}): EMPTY ({}{}{} ordinary monsters, top {}): every Ragnarok body's share of a kill is 0 "
+            "until it is rebuilt (check the converter's mod_rowow_db_mob and mod_rowow_db_mob_spawn tables and their columns)", why,
+            mobTable == nullptr ? "no mod_rowow_db_mob table, " : "", spawnTable == nullptr ? "no mod_rowow_db_mob_spawn table, " : "",
+            baseline->OrdinaryCount, baseline->TopLevel);
     // One line (the core logs its own rows, holes and overrides after this)
     LOG_INFO("module.ROWOW", "Midgard experience baseline ({}): {} ordinary monsters, window +-{}, top {} (window of {}+), rows 1-{}: 30 = {:.0f}/{:.0f}, "
         "45 = {:.0f}/{:.0f}, 60 = {:.0f}/{:.0f}, 99 = {:.0f}/{:.0f} (base/job)", why, baseline->OrdinaryCount, ROWOW_BASELINE_WINDOW, baseline->TopLevel,

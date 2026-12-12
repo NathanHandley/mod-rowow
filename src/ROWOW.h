@@ -3508,6 +3508,7 @@ public:
     // pc_gainexp: src is the exp's source (the monster), for the bonuses against it.  MW-DEV4 chunk 37-E6: source (ROWOWExpSource) other than NONE
     // reports the award's base exp before PCCalcExp's bonuses and the max level's cap to Player::AwardBodyExperience, after the body's own gain, with
     // reportVictim (else src) as the award's victim: the MVP's exp has no src (no bonuses against the monster) but reports its monster
+    // (primaryTakes true, T961: the body, the Ragnarok Primary, was paid that award as RO experience)
     void PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* src = nullptr, uint8 source = ROWOW_EXP_SOURCE_NONE, Unit* reportVictim = nullptr);
     void SendROExpGainToClient(Player* player, uint64 baseExp, uint64 jobExp, Unit* src); // The chat's experience lines (CHAT_MSG_COMBAT_XP_GAIN) of what PCGainExp gave
     void PCCalcExp(Player* player, uint64& baseExp, uint64& jobExp, Unit const* src) const; // pc_calcexp
