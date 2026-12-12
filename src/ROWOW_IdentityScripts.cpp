@@ -356,12 +356,13 @@ namespace
     // right-click, /equip and /equipslot of RO gear go to the core's own auto-equip (PlaceUnnamedEquipItem, then CanEquipItem with the RO hook), the
     // same judge as a drag.  Two cases keep RO's own hand choice (pc_equipitem: PCEquipItem, the class's group through WearClassEquipmentItem), in the
     // form and out of it (the seated Ragnarok class's identity, IsROGearWearable):
-    // - a two-hander (Locations ARMS) auto-equipped with no slot named (a right-click, a drop on Off Hand) or to Off Hand by slot: Main Hand, the
-    //   Off Hand item to the bags (R8b-3 fix 2 + fix 3, plan P3; that branch was in the form only, and is this one now: S6, one path);
-    // - a right-hand-only weapon (a dagger, 1h sword or 1h axe of a job without HAND_L, PCEquipPoint) auto-equipped with no slot named while Main
-    //   Hand holds one: the core takes a free Off Hand first (FindEquipSlot offers it under Dual Wield or a seated Assassin line), where the hook
-    //   refuses it, so it is worn in Main Hand here, the worn one to the bags (RO's swap, as .ro wear did: M1).  A job with HAND_L (an Assassin, or
-    //   Lefthand Mastery) is left to the core, which fills the free Off Hand.
+    // - a two-hander (Locations ARMS) auto-equipped with no slot named (a right-click, a drop on Off Hand) or to Off Hand or Main Hand by slot: Main
+    //   Hand, the Off Hand item to the bags (R8b-3 fix 2 + fix 3, plan P3; that branch was in the form only, and is this one now: S6, one path);
+    // - a right-hand-only weapon (a dagger, 1h sword or 1h axe of a job without HAND_L, PCEquipPoint) auto-equipped with no slot named, unless the
+    //   RO class is group 15's choice and the stock Main Hand is empty (the core wears it there): the core takes a free Off Hand first (FindEquipSlot
+    //   offers it under Dual Wield or a seated Assassin line), or the RO class's Off Hand place when the RO class is not group 15's choice, where the
+    //   hook refuses it, so it goes to the RO class's group 15 here (the stock slot or its container place), a worn one to the bags (RO's swap, as
+    //   .ro wear did: M1, fix 1).  A job with HAND_L (an Assassin, or Lefthand Mastery) is left to the core, which fills the free Off Hand.
     // From a bag place only.  The NPC run's test first (the forced scope skips it in the hook).  Refusals send their own lines, then the silent code
     // (the item unlocked on the client).  True when this answered the packet
     bool RouteAutoEquippedHandWeapon(Player* player, Item* item, ROWOWItem const& roItem, uint8 destinationSlot)
@@ -372,14 +373,25 @@ namespace
         int32 requestedPosition = 0;
         if ((roItem.Locations & ROWOW_EQUIP_POSITION_ARMS) == ROWOW_EQUIP_POSITION_ARMS)
         {
-            if (destinationSlot != EQUIPMENT_SLOT_OFFHAND && destinationSlot != NULL_SLOT)
+            // Fix 1 (review N4): Main Hand named too (/equipslot 16), so the Off Hand item goes to the bags here as well, not by the stock swap
+            if (destinationSlot != EQUIPMENT_SLOT_OFFHAND && destinationSlot != EQUIPMENT_SLOT_MAINHAND && destinationSlot != NULL_SLOT)
                 return false;
             requestedPosition = ROWOW_EQUIP_POSITION_ARMS;
         }
         else if (roItem.IsWeapon == true && roItem.Locations == ROWOW_EQUIP_POSITION_HAND_R && destinationSlot == NULL_SLOT)
         {
-            if (ROWOW->GetIdentityEquippedItem(player, ROWOW_EQUIP_POSITION_HAND_R) == nullptr ||
-                (ROWOW->PCEquipPoint(player, *ROWOW->GetIdentity(player), roItem) & ROWOW_EQUIP_POSITION_HAND_L) != 0)
+            ROWOWIdentity const& identity = *ROWOW->GetIdentity(player);
+            if ((ROWOW->PCEquipPoint(player, identity, roItem) & ROWOW_EQUIP_POSITION_HAND_L) != 0)
+                return false;
+            // Fix 1 (review M1): the RO class's own Main Hand place, read where it is, not by the worn index (which counts only the groups whose
+            // choice is the RO class, and is rebuilt only at the next player update).  Left to the core only when the core takes Main Hand by
+            // itself: the RO class is group 15's choice and the stock Main Hand is empty (W1).  Otherwise always here, in the form and out of it:
+            // an occupied place is a swap, and a place of a class that is not the choice is its container place (WearClassEquipmentItem)
+            uint8 const classSlot = ROWOWMod::GetWornClassSlot(player, identity);
+            if (classSlot >= MAX_MW_CLASS_SLOTS)
+                return false;
+            if (player->GetEquipmentChoice(EQUIPMENT_SLOT_MAINHAND) == classSlot + 1 &&
+                player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND) == nullptr)
                 return false;
             requestedPosition = ROWOW_EQUIP_POSITION_HAND_R;
         }
@@ -393,8 +405,13 @@ namespace
         }
         InventoryResult result = EQUIP_ERR_OK;
         if (ROWOW->PCEquipItem(player, item, requestedPosition, &result) == true)
+        {
+            // Fix 1 (review S2): the proof that the router ran (casesr8b6.sh W9, W9d, W9e read it)
+            LOG_INFO("module.ROWOW", "{} ({}): hand router: item {} (entry {}) worn by RO's hand choice, position {}", player->GetName(),
+                player->GetGUID().GetCounter(), item->GetGUID().GetCounter(), item->GetEntry(), requestedPosition);
             return true;
-        LOG_DEBUG("module.ROWOW", "{} ({}): a hand weapon (entry {}, position {}) auto-equipped by the client was not worn (InventoryResult {})", player->GetName(),
+        }
+        LOG_INFO("module.ROWOW", "{} ({}): hand router: a hand weapon (entry {}, position {}) auto-equipped by the client was not worn (InventoryResult {})", player->GetName(),
             player->GetGUID().GetCounter(), item->GetEntry(), requestedPosition, uint32(result));
         if (result != InventoryResult(ROWOW_EQUIP_ERR_SILENT))
             ChatHandler(player->GetSession()).SendSysMessage("You can't put this item on.");
@@ -1209,7 +1226,8 @@ public:
 
     bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
     {
-        // Runs in the session's update, so the player's own thread
+        // Runs where the stock handler of the packet runs (fix 1, review N7): a PROCESS_INPLACE opcode (CMSG_AUTOEQUIP_ITEM, CMSG_SWAP_ITEM) in the
+        // session update that takes it, the map's or World::UpdateSessions' while the maps are idle; the same context as the core's own handler
         if (ROWOW->IsEnabled == false || session == nullptr)
             return true;
         Player* player = session->GetPlayer();

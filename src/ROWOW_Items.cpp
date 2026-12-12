@@ -1405,7 +1405,8 @@ bool ROWOWMod::PCUnequipItem(Player* player, uint32 equipPosition, int32 flag, u
     // ROWOW_UNEQUIP_ASKED and ROWOW_UNEQUIP_IN_PLACE (ROWOW.h).  The item comes off to the RO bags (bag, bagSlot, or anywhere), or when it's
     // forced and there's no room, by mail (MoveWornItemOff)
     // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1, 3.5): a take-off the module forces (no ROWOW_UNEQUIP_ASKED: strips, breaks, rebirth, what an equip
-    // displaces) is never refused by the module's own gate (OnPlayerCanUnequipItem); the player's ask is gated where it comes in (IsROTakeOffRefused)
+    // displaces) is never refused by the module's own gate (OnPlayerCanUnequipItem).  Since R8b-6 nothing sends ROWOW_UNEQUIP_ASKED (no .ro takeoff;
+    // a drag is the core's take-off), so its branches here are dead until the N3 cleanup row (fix 1, review N2)
     std::optional<ROWOWForcedEquipScope> forcedScope;
     if ((flag & ROWOW_UNEQUIP_ASKED) == 0)
         forcedScope.emplace(player);
@@ -1444,7 +1445,7 @@ bool ROWOWMod::PCUnequipItem(Player* player, uint32 equipPosition, int32 flag, u
         }
     }
 
-    // Asked for (.ro takeoff, a drag): refused with no room (D4), before anything changes, and moved first.  Forced: moved after its scripts, to the
+    // Asked for (ROWOW_UNEQUIP_ASKED; no sender since R8b-6, review N2/N3): refused with no room (D4), before anything changes, and moved first.  Forced: moved after its scripts, to the
     // bags or the mail, which can't fail
     bool isToMove = (flag & ROWOW_UNEQUIP_IN_PLACE) == 0 && GetWornItem(player, itemGUID) != nullptr;
     if (isToMove == true && (flag & ROWOW_UNEQUIP_ASKED) != 0)
