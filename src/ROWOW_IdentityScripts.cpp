@@ -359,7 +359,7 @@ namespace
     // - a two-hander (Locations ARMS) auto-equipped with no slot named (a right-click, a drop on Off Hand) or to Off Hand or Main Hand by slot: Main
     //   Hand, the Off Hand item to the bags (R8b-3 fix 2 + fix 3, plan P3; that branch was in the form only, and is this one now: S6, one path);
     // - a right-hand-only weapon (a dagger, 1h sword or 1h axe of a job without HAND_L, PCEquipPoint) auto-equipped with no slot named, unless the
-    //   RO class is group 15's choice and the stock Main Hand is empty (the core wears it there): the core takes a free Off Hand first (FindEquipSlot
+    //   core wears it in the stock Main Hand (below): the core takes a free Off Hand first (FindEquipSlot
     //   offers it under Dual Wield or a seated Assassin line), or the RO class's Off Hand place when the RO class is not group 15's choice, where the
     //   hook refuses it, so it goes to the RO class's group 15 here (the stock slot or its container place), a worn one to the bags (RO's swap, as
     //   .ro wear did: M1, fix 1).  A job with HAND_L (an Assassin, or Lefthand Mastery) is left to the core, which fills the free Off Hand.
@@ -383,15 +383,21 @@ namespace
             ROWOWIdentity const& identity = *ROWOW->GetIdentity(player);
             if ((ROWOW->PCEquipPoint(player, identity, roItem) & ROWOW_EQUIP_POSITION_HAND_L) != 0)
                 return false;
-            // Fix 1 (review M1): the RO class's own Main Hand place, read where it is, not by the worn index (which counts only the groups whose
-            // choice is the RO class, and is rebuilt only at the next player update).  Left to the core only when the core takes Main Hand by
-            // itself: the RO class is group 15's choice and the stock Main Hand is empty (W1).  Otherwise always here, in the form and out of it:
-            // an occupied place is a swap, and a place of a class that is not the choice is its container place (WearClassEquipmentItem)
+            // Fix 1 (review M1): the RO class's own Main Hand place and the choices, read where they are, not by the worn index (which counts only
+            // the groups whose choice is the RO class, and is rebuilt only at the next player update).  Left to the core only where its
+            // PlaceUnnamedEquipItem wears it in the stock Main Hand for the RO class: the stock Main Hand empty, and either the RO class is group
+            // 15's choice (rule 1, W1), or it holds no container item at 15 and is not group 16's choice (rule 1 would take 16, where the hook
+            // refuses it; else rule 2 takes the free 15 and makes the RO class its choice: W1u, an unprimed group 15).  Otherwise here, in the
+            // form and out of it: an occupied place is a swap, and a place of a class that is not the choice is its container place
+            // (WearClassEquipmentItem).  This narrows the review's "otherwise always route", which would put a first knife into the container
+            // place, unworn, where the core wears it
             uint8 const classSlot = ROWOWMod::GetWornClassSlot(player, identity);
             if (classSlot >= MAX_MW_CLASS_SLOTS)
                 return false;
-            if (player->GetEquipmentChoice(EQUIPMENT_SLOT_MAINHAND) == classSlot + 1 &&
-                player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND) == nullptr)
+            if (player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND) == nullptr &&
+                (player->GetEquipmentChoice(EQUIPMENT_SLOT_MAINHAND) == classSlot + 1 ||
+                    (player->GetClassContainerItem(classSlot, EQUIPMENT_SLOT_MAINHAND) == nullptr &&
+                        player->GetEquipmentChoice(EQUIPMENT_SLOT_OFFHAND) != classSlot + 1)))
                 return false;
             requestedPosition = ROWOW_EQUIP_POSITION_HAND_R;
         }
