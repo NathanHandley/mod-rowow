@@ -98,6 +98,26 @@ namespace
         return false;
     }
 
+    // Fix 2 (Integrator T933): the same test for an offline character, from its rows: the Primary and Secondary records (mw_character, each slot's
+    // mw_character_class row by its key) and the Bonus from the rules, as Player::_RecomputeClassSet makes it.  No mw_character row: nothing seated
+    bool IsAnyMidgardClassSeatedInRows(ObjectGuid::LowType guid)
+    {
+        QueryResult result = CharacterDatabase.Query("SELECT mc.`primary_world`, CAST(COALESCE(p.`class_id`, 0) AS UNSIGNED), mc.`secondary_world`, CAST(COALESCE(s.`class_id`, 0) AS UNSIGNED) "
+            "FROM `mw_character` mc LEFT JOIN `mw_character_class` p ON p.`guid` = mc.`guid` AND p.`world` = mc.`primary_world` AND p.`class_key` = mc.`primary_key` LEFT JOIN `mw_character_class` s ON "
+            "s.`guid` = mc.`guid` AND s.`world` = mc.`secondary_world` AND s.`class_key` = mc.`secondary_key` WHERE mc.`guid` = {}", guid);
+        if (result == nullptr)
+            return false;
+        Field* fields = result->Fetch();
+        uint8 const primaryWorld = fields[0].Get<uint8>();
+        uint8 const secondaryWorld = fields[2].Get<uint8>();
+        if (primaryWorld == MW_WORLD_MIDGARD || secondaryWorld == MW_WORLD_MIDGARD)
+            return true;
+        MWClassId const primary = fields[1].Get<uint64>() != 0 ? MWClassId(primaryWorld, static_cast<uint16>(fields[1].Get<uint64>())) : MWClassId();
+        MWClassId const secondary = fields[3].Get<uint64>() != 0 ? MWClassId(secondaryWorld, static_cast<uint16>(fields[3].Get<uint64>())) : MWClassId();
+        MWClassId const bonus = sMWClassMgr->GetBonusClass(primary, secondary);
+        return bonus.IsSet() && bonus.world == MW_WORLD_MIDGARD;
+    }
+
     // The core's test in _MailClosedClassEquipment, as the login's re-mark loop (UpdateClassIdentity) asks it: closed by the roles or the alignment
     bool IsMidgardClassClosed(Player* player, uint16 classID)
     {
@@ -900,7 +920,12 @@ bool ROWOWMod::HandleWornMigrateCommand(ChatHandler* handler, std::string const&
             "WHERE x.`item_guid` = w.`item`) OR NOT EXISTS (SELECT 1 FROM `item_instance` x WHERE x.`guid` = w.`item` AND x.`owner_guid` = w.`guid`))", range,
             uint32(ROWOW_MAP_WORLD));
         QueryResult audit = CharacterDatabase.Query("SELECT `outcome`, COUNT(*) FROM `mod_rowow_identity_worn_migration` w WHERE {} GROUP BY `outcome` ORDER BY `outcome`", range);
-        if (totals == nullptr || linked == nullptr || orphans == nullptr || twoPlaces == nullptr)
+        // Fix 2 (Integrator T933): the characters whose sets wait because no Ragnarok class sits in their Primary or Secondary slot (a Ragnarok Bonus of
+        // two other worlds' classes is not counted here: the one-character dry run and the login read it from the rules)
+        QueryResult noSeat = CharacterDatabase.Query("SELECT COUNT(DISTINCT w.`guid`), COUNT(*) FROM `character_world_item` w LEFT JOIN `mw_character` mc ON mc.`guid` = w.`guid` "
+            "WHERE {1} AND w.`kind` = 0 AND w.`world` = {0} AND (mc.`guid` IS NULL OR (mc.`primary_world` <> {0} AND mc.`secondary_world` <> {0}))", uint32(MW_WORLD_MIDGARD),
+            range);
+        if (totals == nullptr || linked == nullptr || orphans == nullptr || twoPlaces == nullptr || noSeat == nullptr)
         {
             handler->SendSysMessage("Worn migration dry run: the counts could not be read.");
             return true;
@@ -911,6 +936,8 @@ bool ROWOWMod::HandleWornMigrateCommand(ChatHandler* handler, std::string const&
         handler->PSendSysMessage("  linked {} (migrate at login while a Ragnarok class is seated), unlinked {} (wait for the link), orphan sets' rows {}, rows whose item has "
             "another place or owner {} (the core resolves bags, mail and bank at login)", linked->Fetch()[0].Get<uint64>(), linked->Fetch()[1].Get<uint64>(),
             orphans->Fetch()[0].Get<uint64>(), twoPlaces->Fetch()[0].Get<uint64>());
+        handler->PSendSysMessage("  waiting: no Ragnarok class seated: {} characters ({} rows; each migrates at a login or class switch once one is)",
+            noSeat->Fetch()[0].Get<uint64>(), noSeat->Fetch()[1].Get<uint64>());
         std::string auditText;
         if (audit)
             do
@@ -999,7 +1026,10 @@ bool ROWOWMod::HandleWornMigrateCommand(ChatHandler* handler, std::string const&
         sets.push_back(std::move(set));
     }
     ApplyWornMigrationOccupancy(guid, sets, isOnline);
-    bool const isNoSeat = isOnline == true && IsAnyMidgardClassSeated(player) == false; // Fix 1: the pass waits
+    // Fix 1: the pass waits while no Ragnarok class is seated.  Fix 2 (Integrator T933): offline too, from the class slots' rows (the Bonus from the rules)
+    bool const isNoSeat = isOnline == true ? IsAnyMidgardClassSeated(player) == false : IsAnyMidgardClassSeatedInRows(guid) == false;
+    if (isNoSeat == true)
+        handler->PSendSysMessage("{}({}) waiting: no Ragnarok class seated (the migration runs at a login or class switch once one is)", name, guid);
 
     uint32 counts[6] = {};
     for (ROWOWWornMigrationSet const& set : sets)
@@ -1020,7 +1050,7 @@ bool ROWOWMod::HandleWornMigrateCommand(ChatHandler* handler, std::string const&
                 outcome = ROWOW_WORN_MIGRATION_WAIT;
                 why = "unlinked (it migrates at its link)";
             }
-            else if (isOnline == true && isNoSeat == true && outcome != ROWOW_WORN_MIGRATION_LEFT)
+            else if (isNoSeat == true && outcome != ROWOW_WORN_MIGRATION_LEFT)
             {
                 outcome = ROWOW_WORN_MIGRATION_WAIT;
                 why = "no Ragnarok class seated (it migrates once one is)";
