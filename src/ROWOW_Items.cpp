@@ -606,7 +606,8 @@ void ROWOWMod::LoadItemScriptData()
     ROWOWSCRIPT->RegisterCommand("getexp", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
         if (context.AttachedPlayer != nullptr)
-            PCGainExp(context.AttachedPlayer, uint64(std::max(0, GetArgumentNumber(arguments, 0, 0))), uint64(std::max(0, GetArgumentNumber(arguments, 1, 0))));
+            PCGainExp(context.AttachedPlayer, uint64(std::max(0, GetArgumentNumber(arguments, 0, 0))), uint64(std::max(0, GetArgumentNumber(arguments, 1, 0))), nullptr,
+                ROWOW_EXP_SOURCE_SCRIPT); // MW-DEV4 37-E6: an NPC's getexp shares, as a quest (XPSOURCE_MODULE_QUEST)
         return ROWOWScriptValue::FromNumber(0);
     });
     ROWOWSCRIPT->RegisterCommand("countitem", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)

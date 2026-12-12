@@ -186,7 +186,7 @@ void ROWOWMod::PartyExpShare(Group* group, Creature* src, uint64 baseExp, uint64
             jobExp = uint64(std::clamp(double(jobExp) * bonus / 100, 0.0, double(std::numeric_limits<uint32>::max())));
     }
     for (Player* member : members)
-        PCGainExp(member, baseExp, jobExp, src);
+        PCGainExp(member, baseExp, jobExp, src, ROWOW_EXP_SOURCE_PARTY); // MW-DEV4 37-E6: each member's Secondary on its own split
 }
 
 bool ROWOWMod::PartyShareLoot(Player* sd, Group* group, ROWOWDropItem const& item, ObjectGuid const& firstCharID)

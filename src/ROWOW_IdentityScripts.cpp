@@ -23,6 +23,7 @@
 #include "Item.h"
 #include "Log.h"
 #include "MWClasses.h"
+#include "MWExperience.h"
 #include "MWModuleGuardians.h"
 #include "MWWorlds.h"
 #include "Mail.h"
@@ -1079,6 +1080,15 @@ public:
         // The form earns RO experience, never the character's
         if (ROWOW->IsInROForm(player) == true)
             amount = 0;
+    }
+
+    bool OnPlayerCanEarnClassShare(Player* player, uint8 /*slot*/, MWXPAward const& award) override
+    {
+        // MW-DEV4 chunk 37-E6 (Lane Core PLAN Rev 1 A5/M2, T920 Q3, spec X4; 37E6-PLAN 2.7): in the form the body earns only through PCGainExp, whose
+        // report is a module source.  Every stock source the core still reports in the form (RewardQuest's money branch, exploration at the max or
+        // the park, mod-everquest's zeroing site) gives no share, for the Secondary and the Bonus alike, so nothing is paid twice.  Out of the form
+        // an owned Primary's stock awards share as the core rules
+        return ROWOW->IsInROForm(player) == false || IsModuleXPSource(award.source) == true;
     }
 
     void OnPlayerAfterUpdateMaxHealth(Player* player, float& value) override
@@ -4396,7 +4406,7 @@ public:
     }
 
     // MW-DEV chunk 31-B23 (B23-PLAN 9, 11; C10): GM .ro lent exp <base> <job>, exp credited to the selected player's (or your own) lent part, as 37-E6
-    // will (GainLentExp), in or out of the form.  For proofs
+    // does (GainLentExp, uncapped: no half-level cap), in or out of the form.  For proofs
     static bool HandleROLentExpCommand(ChatHandler* handler, uint32 baseExp, uint32 jobExp)
     {
         if (IsModuleOffRefused(handler) == true)
