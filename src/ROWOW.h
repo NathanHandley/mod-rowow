@@ -71,6 +71,7 @@ struct MWClassStage; // MWClasses.h (MW-DEV chunk R1: ROWOWMod::GetBabyLineEndSt
 struct MWProgressionSummary; // MWProgression.h (MW-DEV chunk 35-R1b: ROWOWMod::FillROProgressionSummary)
 struct MWCreateBlock; // MWCreateBlock.h (MW-DEV chunk 18.6: the core create block, 18.4a; ROWOWMod::CheckCreateSections)
 struct SummonPropertiesEntry; // DBCStructure.h (MW-DEV4 RO-QUEUE 21a: ROWOWMod::HomunculusProperties)
+struct PlayerDumpIdMaps; // PlayerDump.h (MW-DEV4 chunk R8b-5: ROWOWMod::AppendWornMigrationDumpRemap)
 
 class Aura;
 class Corpse;
@@ -510,7 +511,7 @@ enum ROWOWLentExpResult : uint8
 // MW_EQUIP_GROUP_*): Head 0, Neck 1, Shoulder 2, Chest 4, Feet 7, Trinket 1 and 2 (12, 13), Back 14, Main Hand 15, Off Hand 16 and Ammunition 21 (R8a's
 // group, no stock slot: its item is in effect in the class's container, Player::GetClassContainerItemInEffect).  The same for every job (E4 is the job's
 // rule).  ROWOWMod::GetROClassEquipmentGroupMask is what the world handler answers: 0 until R8a, and while it is 0 the worn index is built from world
-// equipment as before
+// equipment as before.  MW-DEV4 chunk R8b-3 (E1): this mask from R8b-3 on (core lane/r8a 78e893809: groups, covered groups, group 21)
 #define ROWOW_EQUIP_GROUP_MASK                      0x0021F097u
 #define ROWOW_EQUIP_GROUP_AMMO                      21
 #define ROWOW_EQUIP_GROUP_NONE                      0xFF
@@ -2669,6 +2670,15 @@ struct ROWOWClassLinks : public DataMap::Base
     // lending (ShedLentPart, both drops), whose record the session update brings to its facts (ReportShedLentParts).  Memory only; the world thread
     bool IsLentCheckPending = false;
     std::map<uint16, ROWOWLentReport> LentReportsByClassID;
+    // MW-DEV4 chunk R8b-5 (D763; R8b-5-PLAN section 3, design check S1): the worn-gear migration (RunWornMigrationPass) is to look at this character's
+    // linked identities' old world-1 sets.  Set at the login, after a link, after a class switch (fix 1: the pass waits while no Ragnarok class is
+    // seated), after a legacy move into a set and by .ro wornmigrate; cleared when nothing is
+    // left, or after one pass of this session that left items waiting (full bags) or LEFT (a fault): the next login tries again.  A wait that costs
+    // nothing (busy, a save asked for) keeps it.  WornMigrationSaveRequests: the saves asked for (at most two); IsWornMigrationBagLineSent: the
+    // "make room" line was sent this session (once per login, Q1)
+    bool IsWornMigrationPending = false;
+    uint8 WornMigrationSaveRequests = 0;
+    bool IsWornMigrationBagLineSent = false;
     // A trigger: the class is looked at again at once (its back-off cleared)
     void RequestAdoption(uint16 classID)
     {
@@ -2676,6 +2686,40 @@ struct ROWOWClassLinks : public DataMap::Base
         AdoptionRetryAtMS.erase(classID);
         AdoptionBackOffMS.erase(classID);
     }
+};
+// MW-DEV4 chunk R8b-5 (D763; ROWOW_WornMigration.cpp): an old world-1 worn item's way into the class equipment.  The values are the audit table's
+// outcome (mod_rowow_identity_worn_migration); WAIT is written only for an item whose take-off to the bags found no room (Q1, O-312 (a))
+enum ROWOWWornMigrationOutcome : uint8
+{
+    ROWOW_WORN_MIGRATION_INBOX  = 1, // Into the core's inbox, pair (1, class_id, 255, 0): the core places it (stock, container or kind 1 row)
+    ROWOW_WORN_MIGRATION_BAGS   = 2, // Taken off to the bags (costume, collision, covered, place taken, the class may not wear it)
+    ROWOW_WORN_MIGRATION_MAILED = 3, // A closed class's: the worn half of MailClosedClassIdentity (D4)
+    ROWOW_WORN_MIGRATION_LEFT   = 4, // A fault (not converted, no group, not one of its positions, two places, an orphan set): its row stays, an ERROR
+    ROWOW_WORN_MIGRATION_WAIT   = 5, // Nothing now (unlinked, bags full, an inbox row in its place): tried again at the next login
+};
+struct ROWOWWornMigrationItem
+{
+    uint8 Slot = 0;
+    ObjectGuid::LowType ItemGUID = 0;
+    uint32 Entry = 0;
+    uint32 Locations = 0;   // The RO item's positions (0: not an RO item)
+    uint32 Position = 0;    // GetWornEquipPosition(Slot)
+    uint8 Group = 0xFF;
+    uint32 ItemLevel = 0;
+    ROWOWWornMigrationOutcome Outcome = ROWOW_WORN_MIGRATION_LEFT;
+    bool IsStockTarget = false; // INBOX into a stock slot of a seated, chosen class (design check S3)
+    bool IsElsewhere = false;   // Another row holds the item (read before the plan, review NIT): LEFT
+    std::string Reason;
+    Item* ItemObject = nullptr; // Online: the item in its world-1 set; null for a dry run read from the database
+};
+struct ROWOWWornMigrationSet
+{
+    ObjectGuid::LowType IdentityID = 0;
+    uint16 ClassID = 0;                 // 0: the identity is not linked (it waits for its link, Q31)
+    uint8 ClassSlot = 3;                // The seat of ClassID (MW_CLASS_SLOT_*), 3 (MAX_MW_CLASS_SLOTS) for none
+    bool IsClosed = false;              // Linked, closed by the roles or the alignment, not seated: mailed (D4)
+    bool IsOrphan = false;              // The set_key is no identity of the character (S7)
+    std::vector<ROWOWWornMigrationItem> Items;
 };
 // MW-DEV chunk W3b phase B (PHASEB-PLAN 5.3 step 2; ROWOW_CarriedSetCut.cpp ReadAdoptableSet): an identity's marker and its pending rows, each with why
 // it cannot be adopted (empty: valid)
@@ -3695,6 +3739,29 @@ public:
     // the core's dormant mail (Player::PrepareClassModuleMail), from the session update once the player is settled (MailClosedClassIdentity: true when
     // it is done with the class, mailed or not; false to try again at a later update).  The identity itself, its link and its record stay
     bool MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links, uint16 classID);
+    // MW-DEV4 chunk R8b-5 (D763; R8b-5-PLAN, R8b-5-DESIGN-CHECK; ROWOW_WornMigration.cpp): the worn-gear migration of the old world-1 sets (kind 0, set_key =
+    // identity) into the class equipment.  Only with the class's equipment (IsWornIndexFromClass, MUST-1): with E1 off nothing moves.  From the session
+    // update (UpdateClassIdentity: the world thread, the maps idle) while IsWornMigrationPending.  The planner is shared with .ro wornmigrate's dry run
+    bool AreWornMigrationTablesReady() const; // The audit table exists (read once; every statement naming it asks this first)
+    bool HasWornMigrationSet(Player* player, ObjectGuid::LowType identityID) const; // Any item in the identity's world-1 set in memory
+    void RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links);
+    // The item rules with no player (template, positions, costume, group, collision, covers): every caller's first step
+    void PlanWornMigrationItems(ROWOWWornMigrationSet& set) const;
+    // The class's rules with the player (handler groups, ClassMayWearItem, the seated class's stock and container places, the stock probe)
+    void PlanWornMigrationPlaces(Player* player, ROWOWWornMigrationSet& set) const;
+    // Kind 1 rows (unseated classes) and inbox rows (every target pair) from the database (design check S2): a taken place goes to the bags, an inbox row
+    // in the place waits.  A query that fails reads as no rows (the pass's plain INSERTs then fail its transaction, and nothing moves)
+    void ApplyWornMigrationOccupancy(ObjectGuid::LowType guid, std::vector<ROWOWWornMigrationSet>& sets, bool isSeatKnown) const;
+    // The one writer of the core inbox for the migration (Q-LC1: pair (1, class_id, 255, 0) is exactly that class), from the item's own kind 0 row and only
+    // while item_instance names the character as the owner
+    void AppendWornMigrationInboxRow(CharacterDatabaseTransaction trans, ObjectGuid::LowType guid, uint16 classID, uint8 group, ObjectGuid::LowType identityID,
+        ObjectGuid::LowType itemGUID) const;
+    void AppendWornMigrationAudit(CharacterDatabaseTransaction trans, ObjectGuid::LowType guid, ObjectGuid::LowType identityID, uint16 classID,
+        ROWOWWornMigrationItem const& item, ROWOWWornMigrationOutcome outcome) const;
+    // GM .ro wornmigrate <name|all> [dry] [from guid] (all dry: one page of characters from that guid on, review S-2)
+    bool HandleWornMigrateCommand(ChatHandler* handler, std::string const& target, std::string const& mode, uint32 fromGuid);
+    // A .pdump load (O-295, Lane Core's R8b-5 answer): the loaded kind 0 world-1 sets take their identities' new ids, through an offset so no unique key clashes
+    void AppendWornMigrationDumpRemap(uint32 newCharGuid, PlayerDumpIdMaps const& maps, CharacterDatabaseTransaction trans) const;
     // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588; PHASEB-PLAN 5.2 and 5.3; core W2a/W2b PrepareAdoptClassInventoryItems): from the session
     // update only (the world thread, the maps idle, the player settled).  RunAdoptionPass: the classes in AdoptionClassIDs, free memory tests first, at
     // most one attempt per world tick (AdoptionTick).  RunAdoption: one attempt (one class of one character)
@@ -3706,6 +3773,11 @@ public:
     // The world tick counter (ROWOW_WorldScript::OnUpdate, after the sessions' updates) and the tick of the last adoption attempt.  World thread only
     uint32 WorldTick = 0;
     uint32 AdoptionTick = 0xFFFFFFFF; // (No attempt yet: never equal to the first tick)
+    // MW-DEV4 chunk R8b-5 fix 1 (review S-2): the worn-gear passes that reached the database in WornMigrationTick; at most WornMigrationPassesPerTick per
+    // world tick for the server, so a relog wave or a non-dry `all` spreads over ticks.  World thread only
+    static constexpr uint32 WornMigrationPassesPerTick = 20;
+    uint32 WornMigrationTick = 0xFFFFFFFF;
+    uint32 WornMigrationPassesInTick = 0;
     static uint8 GetWornSlot(uint32 equipPosition); // The lowest position bit's number (ROWOW_WORN_SLOT_COUNT for none)
     static uint32 GetWornEquipPosition(uint8 slot, ROWOWItem const* roItem); // The positions an item in a slot is worn in
     uint32 GetWornEquipPositionOfSlot(ROWOWIdentity const& identity, uint8 slot) const; // The index entry whose item is in a slot, 0 for none
@@ -3721,9 +3793,9 @@ public:
     std::vector<Item*> GetCarriedItems(Player const* player) const;
     void RebuildWornEquipment(Player* player, ROWOWIdentity& identity) const; // The index, from the container (from the class's groups: R8b-1)
     // MW-DEV4 chunk R8b-1 (R8b-PLAN 2 and 3.2; R15e E1, E6; T810).  The Ragnarok classes' equipment group mask (the world handler's
-    // GetEquipmentGroupMask, one source): 0 until R8a, then ROWOW_EQUIP_GROUP_MASK.  While it is 0 nothing below is used: the index comes from world
-    // equipment (RebuildWornEquipment) and GetWornItem looks there only
-    static uint32 GetROClassEquipmentGroupMask() { return 0; }
+    // GetEquipmentGroupMask, one source): 0 until R8a, then ROWOW_EQUIP_GROUP_MASK (R8b-3).  While it is 0 nothing below is used: the index comes from
+    // world equipment (RebuildWornEquipment) and GetWornItem looks there only
+    static uint32 GetROClassEquipmentGroupMask() { return ROWOW_EQUIP_GROUP_MASK; } // MW-DEV4 chunk R8b-3 (E1): on
     static bool IsWornIndexFromClass() { return GetROClassEquipmentGroupMask() != 0; }
     // The slot table: the group an RO item is worn in by its positions (a headgear by its highest head position, TOP > MID > LOW, a costume piece in its
     // headgear's or garment's group), ROWOW_EQUIP_GROUP_NONE for none; the groups a headgear covers (its other head positions', so a full face in Head

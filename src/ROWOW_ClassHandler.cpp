@@ -449,6 +449,8 @@ namespace
                 if (slot->IsSet() && slot->cls.world == MW_WORLD_MIDGARD && links->LinksByClassID.count(slot->cls.id) != 0)
                     links->RequestAdoption(slot->cls.id);
             links->IsRefillPending = true;
+            // MW-DEV4 chunk R8b-5 fix 1: the worn-gear migration waits while no Ragnarok class is seated, so a switch looks again (free when nothing is left)
+            links->IsWornMigrationPending = true;
         }
 
         // MW-DEV chunk 31-B23 (B23-PLAN 5.4, C2, C3; core 31-B22's final answers 3a-3d): the lent Secondary changed.  Flags only, memory accessors only, on
@@ -476,7 +478,7 @@ namespace
             return ROWOW->SetClassLevelFromCore(player, cls.id, level, refusal);
         }
 
-        // D368; MW-DEV4 chunk R8b-1: the one source the worn index's switch reads too (ROWOWMod::IsWornIndexFromClass), still 0 until R8a
+        // D368; MW-DEV4 chunk R8b-1: the one source the worn index's switch reads too (ROWOWMod::IsWornIndexFromClass); 0x0021F097 from R8b-3 (E1)
         uint32 GetEquipmentGroupMask(uint16 /*classId*/) const override { return ROWOWMod::GetROClassEquipmentGroupMask(); }
         // MW-DEV4 R8b (R8a-5, T824): Midgard's ammunition is equipment group 21's (a class container place, used up through the core's
         // ConsumeClassContainerItemInEffect), never PLAYER_AMMO_ID's.  Inert while GetROClassEquipmentGroupMask() is 0: the core strips 21 from the mask
@@ -951,6 +953,7 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     link.Source = source;
     MarkROProgression(player); // MW-DEV chunk 35-R1b (M8): the row's source (FillROProgressionSummary reads the link)
     links->RequestAdoption(classID); // MW-DEV chunk W3b phase B: an adoption trigger
+    links->IsWornMigrationPending = true; // MW-DEV4 chunk R8b-5: the linked identity's old world-1 set migrates in session (Q31)
     if (identity.IdentityID == identityID)
         identity.ClassID = classID;
     LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} {}: linked to {} identity {} (record level {} xp {}; its placement row: outcome 2)", player->GetName(), guid,
@@ -1783,7 +1786,8 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     if (links == nullptr || (links->IsCheckPending == false && links->IsReportPending == false && links->IsIdentitySelectPending == false &&
         links->ClosedClassIDsToMail.empty() == true && links->IsClosedCheckPending == false && links->AdoptionClassIDs.empty() == true &&
         links->IsRefillPending == false && links->IsStartStorePending == false && links->IsFormEntryPending == false &&
-        links->IsLentSelectPending == false && links->IsLentCheckPending == false && links->LentReportsByClassID.empty() == true) ||
+        links->IsLentSelectPending == false && links->IsLentCheckPending == false && links->LentReportsByClassID.empty() == true &&
+        links->IsWornMigrationPending == false) || // (MW-DEV4 chunk R8b-5: the worn-gear migration, design check S1)
         IsLoginRefused(player) == true) // (MW-DEV chunk 31-B23: the lent part, B23-PLAN 5.3; 31-B23-F: its record's check and shed reports)
         return;
     if (player->IsInWorld() == false || player->IsBeingTeleported() == true || player->IsClassSwitchPending() == true || player->IsProfileSwapReloading() == true ||
@@ -1825,6 +1829,10 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     RunAdoptionPass(player, *identity, *links);
     RunStartStore(player, *identity, *links);
     RunBagRefill(player, *identity, *links);
+    // MW-DEV4 chunk R8b-5 (D763): the old world-1 worn sets into the class equipment (its own waits: E1, busy, saves), before the closed-class mail, which
+    // takes a closed class's old set (D4)
+    if (links->IsWornMigrationPending == true)
+        RunWornMigrationPass(player, *identity, *links);
     // Chunk 10.5: after a login, every linked class the roles or the alignment close (the core's test in _MailClosedClassEquipment) and that is in no slot is
     // marked again, so a mark a logout dropped is not lost; one line per class
     // (Only for a character whose roles and alignment are set: with them unset no class is closed, the core's own walk returns there too, and
@@ -1836,8 +1844,12 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
         links->IsClosedCheckPending = false;
         for (auto const& linkPair : links->LinksByClassID)
         {
-            if (player->HasClassMatrixAttributes() == false || IsWornIndexFromClass() == true)
+            if (player->HasClassMatrixAttributes() == false)
                 break;
+            // MW-DEV4 chunk R8b-5 (D4): with the class's equipment only a class whose identity still has an old world-1 set in memory (the worn half
+            // mails it); the rest of its equipment is the core's
+            if (IsWornIndexFromClass() == true && HasWornMigrationSet(player, linkPair.second.IdentityID) == false)
+                continue;
             MWClassId const cls(MW_WORLD_MIDGARD, linkPair.first);
             uint32 const closedReasons = player->GetClassClosedReasons(cls);
             if (closedReasons == 0 || (closedReasons & MW_CLASS_CLOSED_UNKNOWN) != 0 || (closedReasons & (MW_CLASS_CLOSED_ALIGNMENT | MW_CLASS_CLOSED_ROLE)) == 0)
@@ -2124,11 +2136,17 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     // equipment, which the core's dormant mail takes when the class closes (its groups' character_world_item kind 1 rows; the core calls OnClassClosed
     // only for a class with no equipment group).  So the module mails no worn set then.  An identity's legacy world-1 set (kind 0 rows, not worn since
     // E1) is the worn-gear migration's (R8b-5, D763), not mailed here.  Its other things stay the identity's, as before
+    // MW-DEV4 chunk R8b-5 (D4, R8b-5-PLAN 3 "Closed class"): an identity that still has an old world-1 set (kind 0, the migration's) gets that set
+    // mailed by the worn half below, with its audit rows; with none the module mails nothing, as before
     if (IsWornIndexFromClass() == true)
     {
-        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed: its equipment is the core's class equipment, mailed by the core; the module mails nothing",
-            player->GetName(), guid, classID, className);
-        return true;
+        auto wornLinkIter = links.LinksByClassID.find(classID);
+        if (wornLinkIter == links.LinksByClassID.end() || HasWornMigrationSet(player, wornLinkIter->second.IdentityID) == false)
+        {
+            LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed: its equipment is the core's class equipment, mailed by the core; the module mails nothing",
+                player->GetName(), guid, classID, className);
+            return true;
+        }
     }
 
     // 1. (Roles or alignment unset: no class is closed; GetClassClosedReasons would answer ALIGNMENT and ROLE for every class then)
@@ -2295,6 +2313,16 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
             "AND `set_key` = {} AND `item` = {}", mailID, guid, guid, uint32(ROWOW_MAP_WORLD), identityID, itemGUID);
         trans->Append("DELETE FROM `character_world_item` WHERE `guid` = {} AND `kind` = 0 AND `world` = {} AND `set_key` = {} AND `item` = {}", guid, uint32(ROWOW_MAP_WORLD),
             identityID, itemGUID);
+        // MW-DEV4 chunk R8b-5 (design check S5): with the class's equipment this is the migration's MAIL outcome, recorded in the same transaction
+        if (IsWornIndexFromClass() == true)
+        {
+            ROWOWWornMigrationItem auditItem;
+            auditItem.Slot = mailItems[index].slot;
+            auditItem.ItemGUID = itemGUID;
+            auditItem.Entry = mailItems[index].item->GetEntry();
+            auditItem.Reason = "closed class: mailed";
+            AppendWornMigrationAudit(trans, guid, identityID, classID, auditItem, ROWOW_WORN_MIGRATION_MAILED);
+        }
     }
     if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
     {
@@ -2613,6 +2641,7 @@ ROWOWMod::ROWOWAdoptionResult ROWOWMod::RunAdoption(Player* player, ROWOWIdentit
     if (identity.IdentityID == identityID && identity.Exists == true && identity.IsWorldEquipmentActivationPending == false &&
         identity.LegacyEquipmentRows.empty() == false && MigrateLegacyEquipmentRows(player, identity) == true)
     {
+        links.IsWornMigrationPending = true; // MW-DEV4 chunk R8b-5 (design check S15): a legacy row moved into the world-1 set migrates next
         RebuildWornEquipment(player, identity);
         identity.IsEquipmentChanged = true;
         if (identity.IsInForm == true)
@@ -3060,6 +3089,7 @@ bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType ide
     link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
     MarkROProgression(player); // MW-DEV chunk 35-R1b (M8)
     links->RequestAdoption(classID); // MW-DEV chunk W3b phase B: an adoption trigger
+    links->IsWornMigrationPending = true; // MW-DEV4 chunk R8b-5: the linked identity's old world-1 set migrates in session
     LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement link: identity {} ({} {}, base {} exp {}) is Ragnarok class {} {}'s (record level {}; outcome 8)",
         player->GetName(), guid, accountID, identityID, facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.BaseExp, classID, GetROClassName(classID),
         std::clamp<uint32>(facts.BaseLevel, 1, 255));

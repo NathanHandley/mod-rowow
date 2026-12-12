@@ -2196,6 +2196,8 @@ void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDa
     trans->Append("DELETE FROM `mod_rowow_identity_slot` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid);
     trans->Append("DELETE FROM `mod_rowow_identity_job_history` WHERE `guid` = {}", guid);
+    if (AreWornMigrationTablesReady() == true) // MW-DEV4 chunk R8b-5 (design check S5): the migration's audit rows
+        trans->Append("DELETE FROM `mod_rowow_identity_worn_migration` WHERE `guid` = {}", guid);
     DeleteWorldIdentityRows(guid, trans);
 }
 

@@ -414,7 +414,10 @@ void ROWOWMod::ActivateIdentityEquipment(Player* player, ROWOWIdentity& identity
     InventoryResult result = player->ActivateWorldEquipmentSet(ROWOW_MAP_WORLD, identity.IdentityID);
     if (result != EQUIP_ERR_OK)
         LOG_ERROR("module.ROWOW", "ActivateIdentityEquipment: {}'s identity {} equipment couldn't be put in use ({})", player->GetName(), identity.IdentityID, uint32(result));
-    MigrateLegacyEquipmentRows(player, identity);
+    // MW-DEV4 chunk R8b-5 (design check S15): a legacy row moved into the world-1 set is the worn-gear migration's next (until R8b-6 closes the handler)
+    if (MigrateLegacyEquipmentRows(player, identity) == true)
+        if (ROWOWClassLinks* links = player->CustomData.Get<ROWOWClassLinks>("ROWOWClassLinks"))
+            links->IsWornMigrationPending = true;
     RebuildWornEquipment(player, identity);
 }
 

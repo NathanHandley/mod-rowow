@@ -762,6 +762,9 @@ public:
         for (auto const& linkPair : links->LinksByClassID)
             links->RequestAdoption(linkPair.first);
         links->IsRefillPending = true;
+        // MW-DEV4 chunk R8b-5 (D763): the worn-gear migration looks at the linked identities' old world-1 sets once the player is settled
+        links->IsWornMigrationPending = true;
+        links->IsWornMigrationBagLineSent = false;
 
         // The pet loads after the character is placed on the map, so it's put away again here
         if (ROWOW->IsInROForm(player) == true)
@@ -873,6 +876,8 @@ public:
         if (itemGuids.empty() == false)
             appendEggUpdate("item_instance", itemTokenNumber, itemGuids);
         appendEggUpdate("mod_rowow_identity_cart", uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) + 1, identityIDs); // A base table (ROWOW_Cart.cpp reads it unguarded)
+        // MW-DEV4 chunk R8b-5 (Lane Core's answer, O-295): the old worn sets' set_keys (identity ids) take the new ids
+        ROWOW->AppendWornMigrationDumpRemap(newCharGuid, maps, trans);
         LOG_INFO("module.ROWOW", "ROWOW .pdump load of character {} (was {}): the eggs of {} pets take their new pet IDs, in {} items and the carts of "
             "identities {}; an egg whose pet is not in the dump is emptied", newCharGuid, maps.OldCharGuid, petCount, maps.Items.size(), identityIDs);
     }
@@ -1723,6 +1728,7 @@ public:
             { "enter",    HandleROEnterCommand,  SEC_PLAYER,     Console::No },
             { "content",  HandleROContentCommand, SEC_GAMEMASTER, Console::Yes },
             { "pendingmail", HandleROPendingMailCommand, SEC_ADMINISTRATOR, Console::Yes }, // MW-DEV4 O-295 (2): offline only, writes mail
+            { "wornmigrate", HandleROWornMigrateCommand, SEC_ADMINISTRATOR, Console::Yes }, // MW-DEV4 chunk R8b-5: dry run, or mark online characters
             { "statup",   HandleROStatUpCommand, SEC_PLAYER,     Console::No },
             { "pet",      HandleROPetCommand,    SEC_PLAYER,     Console::No },
             { "hom",      HandleROHomCommand,    SEC_PLAYER,     Console::No },
@@ -4198,6 +4204,12 @@ public:
     static bool HandleROPendingMailCommand(ChatHandler* handler, std::string characterName)
     {
         return ROWOW->HandlePendingMailCommand(handler, characterName);
+    }
+
+    // MW-DEV4 chunk R8b-5 (D763): .ro wornmigrate <name|all> [dry] [from guid] (fix 1, review S-2: `all dry` is paged from a guid)
+    static bool HandleROWornMigrateCommand(ChatHandler* handler, std::string target, Optional<std::string> mode, Optional<uint32> fromGuid)
+    {
+        return ROWOW->HandleWornMigrateCommand(handler, target, mode.has_value() == true ? *mode : std::string(), fromGuid.has_value() == true ? *fromGuid : 0);
     }
 
     static bool HandleROHairCommand(ChatHandler* handler, uint32 style, uint32 color)
