@@ -472,6 +472,15 @@ namespace
         }
 
         bool OwnsClassProgress(uint16 /*classId*/) const override { return true; }
+        // MW-DEV4 chunk 37-E6 (research 37; Lane Core PLAN 3.3/3.9 A3, A4): Midgard's ordinary-kill row (0 before mod-rowow's OnStartup builds it; the
+        // core rebuilds world 1 then, and reads level 100 as 99), and a Ragnarok Secondary's share (ROWOW_Experience.cpp).  Any thread; memory only
+        double BuildExperienceBaseline(uint8 level, bool job) const override { return ROWOW->GetMidgardBaseline(level, job); }
+        uint64 CreditClassExperience(Player* player, uint8 slot, MWClassId cls, uint64 base, uint64 job, uint8 source) override
+        {
+            if (cls.world != MW_WORLD_MIDGARD)
+                return 0;
+            return ROWOW->CreditClassExperience(player, slot, cls.id, base, job, source);
+        }
 
         bool SetClassLevelByCore(Player* player, MWClassId cls, uint8 level, std::string* refusal) override
         {

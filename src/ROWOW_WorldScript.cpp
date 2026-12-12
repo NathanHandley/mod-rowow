@@ -73,6 +73,7 @@ public:
         ROWOW->LoadStatusData();
         ROWOW->LoadBattleData();
         ROWOW->LoadMobSpawnData();
+        ROWOW->BuildMidgardBaseline("startup"); // MW-DEV4 chunk 37-E6: after the mob and spawn tables and the battle config's rates; the core rebuilds world 1
         ROWOW->LoadItemScriptData();
         ROWOW->LoadBonusData();
         ROWOW->LoadProduceData(); // After the items, which its recipes make and use

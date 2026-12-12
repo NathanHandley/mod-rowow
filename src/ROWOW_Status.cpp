@@ -21,6 +21,7 @@
 #include "Creature.h"
 #include "Item.h"
 #include "Log.h"
+#include "MWExperience.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "SpellMgr.h"
@@ -1294,12 +1295,18 @@ void ROWOWMod::PCCalcExp(Player* player, uint64& baseExp, uint64& jobExp, Unit c
         jobExp = std::clamp<uint64>(uint64(double(jobExp) + double(jobExp) * (bonus / 100.)), 1, std::numeric_limits<uint32>::max());
 }
 
-void ROWOWMod::PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* src)
+void ROWOWMod::PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* src, uint8 source, Unit* reportVictim)
 {
     // pc_gainexp
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->IsInForm == false || player->IsAlive() == false)
         return;
+
+    // MW-DEV4 chunk 37-E6 (spec 4.2, D1941-D1943; 37E6-PLAN 2.1): the award as the world's rules valued it, before PCCalcExp's personal bonuses
+    // (cards, EXPBOOST, JEXPBOOST: D1942), the max level's cap (a base-99 body's Secondary still earns, XQ7) and max_exp_gain_rate; at the body's
+    // level before it.  KE comes from base exp only (D1943)
+    uint64 const reportedBaseExp = baseExp;
+    uint32 const reportedBodyLevel = identity->BaseLevel;
 
     bool isMaxBaseLevel = PCIsMaxBaseLevel(*identity);
     bool isMaxJobLevel = PCIsMaxJobLevel(*identity);
@@ -1349,6 +1356,20 @@ void ROWOWMod::PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* sr
         ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's base exp is its Ragnarok class record's
     if (baseExp != 0 || jobExp != 0)
         MarkROProgression(player); // MW-DEV chunk 35-R1b (M1): job exp, and the level-ups' job level and skill point (base exp is marked by the core too)
+
+    // MW-DEV4 chunk 37-E6: then the report (the body's lines come first, the Secondary's after).  primaryTakes false: the body was paid here.  The
+    // real victim (Lane Core's RO answer 3: the stock loot-recipient guard skips module sources).  The core's own gate, guards and veto decide
+    if (source != ROWOW_EXP_SOURCE_NONE && reportedBaseExp != 0)
+    {
+        MWXPAward award;
+        award.world = MW_WORLD_MIDGARD;
+        award.bodyLevel = reportedBodyLevel;
+        award.amount = reportedBaseExp;
+        award.source = uint8(source == ROWOW_EXP_SOURCE_SCRIPT ? XPSOURCE_MODULE_QUEST : XPSOURCE_MODULE_KILL);
+        award.victim = reportVictim != nullptr ? reportVictim : src;
+        award.primaryTakes = false;
+        player->AwardBodyExperience(award);
+    }
 }
 
 ROWOWLentExpResult ROWOWMod::GainLentExp(Player* player, ObjectGuid::LowType identityID, uint64 baseExp, uint64 jobExp)
@@ -1458,12 +1479,17 @@ bool ROWOWMod::PCCheckBaseLevelUp(Player* player, ROWOWIdentity& target)
         }
     } while ((next = PCNextBaseExp(*identity)) > 0 && identity->BaseExp >= next);
 
-    if (identity->IsLent == true)
+    if (identity->IsLent == true || identity->IsInForm == false)
     {
         // MW-DEV chunk 31-B23: its row's base level, base exp and status points (the narrow UPDATE), its Ragnarok class record (the Secondary's), its summary
-        // (Worldwalker reads the summaries) and the Progression row
-        identity->IsLentBaseChanged = true;
-        UpdateLentSummary(player, *identity);
+        // (Worldwalker reads the summaries) and the Progression row.  MW-DEV4 chunk 37-E6 (37E6-PLAN 2.4): the identity in use out of the form takes this
+        // quiet tail too (no RefreshROForm heal of the character's health and mana, no angel, effect or pet); the lent-only flags only for the lent part
+        // (the identity in use is saved with the character, and its summary is never read)
+        if (identity->IsLent == true)
+        {
+            identity->IsLentBaseChanged = true;
+            UpdateLentSummary(player, *identity);
+        }
         ReportClassProgress(player, *identity);
         GrantMidgardAchievements(player);
         MarkROProgression(player);
@@ -1516,21 +1542,27 @@ bool ROWOWMod::PCCheckJobLevelUp(Player* player, ROWOWIdentity& target)
         }
     } while ((next = PCNextJobExp(*identity)) > 0 && identity->JobExp >= next);
 
-    if (identity->IsLent == true)
+    if (identity->IsLent == true || identity->IsInForm == false)
     {
         // MW-DEV chunk 31-B23 (B23-PLAN 9, Q13): its job level, exp and skill points (the narrow UPDATE); the lent tree may open skills (the merged levels,
-        // the status with them, the lent tree to the client); its summary; the effect in the form, and QI5's line
-        identity->IsLentJobChanged = true;
-        ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-        if (body != nullptr && body->Lent.get() == identity)
+        // the status with them, the lent tree to the client); its summary; the effect in the form, and QI5's line.  MW-DEV4 chunk 37-E6 (37E6-PLAN 2.4):
+        // the identity in use out of the form takes the quiet part only (its job level, skill points and line; no form refresh or effect)
+        if (identity->IsLent == true)
         {
-            RefreshLentSkills(*body);
-            RefreshROForm(player);
-            SendLentTreesToClient(player, *body, false);
-            if (body->IsInForm == true && player->IsInWorld() == true)
-                CastLevelUpEffect(player, ROWOW_SPELL_JOB_LEVEL_UP);
+            identity->IsLentJobChanged = true;
+            ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+            if (body != nullptr && body->Lent.get() == identity)
+            {
+                RefreshLentSkills(*body);
+                RefreshROForm(player);
+                SendLentTreesToClient(player, *body, false);
+                if (body->IsInForm == true && player->IsInWorld() == true)
+                    CastLevelUpEffect(player, ROWOW_SPELL_JOB_LEVEL_UP);
+            }
+            UpdateLentSummary(player, *identity);
         }
-        UpdateLentSummary(player, *identity);
+        else
+            MarkROProgression(player);
         GrantMidgardAchievements(player);
         ROWOWJob const* job = GetJob(identity->JobID);
         ChatHandler(player->GetSession()).PSendSysMessage("Your {} job level is now {}.", job != nullptr ? GetJobDisplayName(identity->JobID) : "?", identity->JobLevel);
@@ -1749,7 +1781,7 @@ void ROWOWMod::MobDeadExp(Creature* creature, Unit* killer)
             if (ROWOWHomunData* hd = GetHomunculus(players[i]))
                 HomGainExp(players[i], *hd, baseExp);
         if (isOwnExp == true)
-            PCGainExp(players[i], baseExp, jobExp, creature);
+            PCGainExp(players[i], baseExp, jobExp, creature, ROWOW_EXP_SOURCE_KILL);
     }
     for (PartyShare const& share : partyShares)
         PartyExpShare(share.PartyGroup, creature, share.BaseExp, share.JobExp);
