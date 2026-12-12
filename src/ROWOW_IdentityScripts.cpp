@@ -354,22 +354,35 @@ namespace
     // MW-DEV4 chunk R8b-3 fix 2 (plan P3, proof round1 J5a): the bag place an auto-equip of a two-hander was answered for, and when.  RO_Identity
     // follows a right-click and /equip or /equipslot (EquipItemByName) with ".ro wear <bag> <slot>" of that place, which now holds the displaced Main
     // Hand item, or still the two-hander when it was refused: that one ".ro wear" is let go (ConsumeSlotEquipFollowUp; fix 3: a refusal's too, so its
-    // line is not sent twice).  The player's own thread
+    // line is not sent twice).  Fix 4 (review S1, N2): keyed on the GUID of the item at that place after the answer as well, closed by the next
+    // auto-equip (ClearSlotEquipFollowUp), and left open by a .ro wear of something else.  The player's own thread
     struct ROWOWSlotEquipFollowUp : public DataMap::Base
     {
         uint8 Bag = NULL_BAG;
         uint8 Slot = NULL_SLOT;
+        ObjectGuid ItemGUID;
         uint64 TimeMS = 0;
     };
 
     constexpr uint64 ROWOW_SLOT_EQUIP_FOLLOW_UP_IN_MS = 2000;
 
+    // Armed for the item now at that bag place (none there: nothing to let go, .ro wear stops at the empty place itself)
     void SetSlotEquipFollowUp(Player* player, uint8 bag, uint8 slot)
     {
+        Item const* itemThere = player->GetItemByPos(bag, slot);
+        if (itemThere == nullptr)
+            return;
         ROWOWSlotEquipFollowUp* followUp = player->CustomData.GetDefault<ROWOWSlotEquipFollowUp>("ROWOWSlotEquipFollowUp");
         followUp->Bag = bag;
         followUp->Slot = slot;
+        followUp->ItemGUID = itemThere->GetGUID();
         followUp->TimeMS = uint64(GameTime::GetGameTimeMS().count());
+    }
+
+    void ClearSlotEquipFollowUp(Player* player)
+    {
+        if (ROWOWSlotEquipFollowUp* followUp = player->CustomData.Get<ROWOWSlotEquipFollowUp>("ROWOWSlotEquipFollowUp"))
+            followUp->TimeMS = 0;
     }
 
     bool ConsumeSlotEquipFollowUp(Player* player, Item const* item)
@@ -377,10 +390,15 @@ namespace
         ROWOWSlotEquipFollowUp* followUp = player->CustomData.Get<ROWOWSlotEquipFollowUp>("ROWOWSlotEquipFollowUp");
         if (followUp == nullptr || followUp->TimeMS == 0 || item == nullptr)
             return false;
-        bool const isFollowUp = followUp->Bag == item->GetBagSlot() && followUp->Slot == item->GetSlot() &&
-            uint64(GameTime::GetGameTimeMS().count()) - followUp->TimeMS <= ROWOW_SLOT_EQUIP_FOLLOW_UP_IN_MS;
+        if (uint64(GameTime::GetGameTimeMS().count()) - followUp->TimeMS > ROWOW_SLOT_EQUIP_FOLLOW_UP_IN_MS)
+        {
+            followUp->TimeMS = 0;
+            return false;
+        }
+        if (followUp->Bag != item->GetBagSlot() || followUp->Slot != item->GetSlot() || followUp->ItemGUID != item->GetGUID())
+            return false;
         followUp->TimeMS = 0;
-        return isFollowUp;
+        return true;
     }
 
     // MW-DEV4 chunk R8b-3 fix 2 (plan P3): a two-hander the client auto-equips is worn in Main Hand by RO's own path (PCEquipItem: the class's group 15
@@ -397,17 +415,21 @@ namespace
             ROWOW->IsInROForm(player) == false || (roItem.Locations & ROWOW_EQUIP_POSITION_ARMS) != ROWOW_EQUIP_POSITION_ARMS ||
             Player::IsInventoryPos(bag, slot) == false)
             return false;
-        SetSlotEquipFollowUp(player, bag, slot);
+        // Fix 4 (review S1): the follow-up is armed after the answer, for what is then at the bag place (the displaced Main Hand item, or the refused
+        // two-hander)
         if (ROWOW->IsItemUseBlockedByNpc(player) == true)
         {
+            SetSlotEquipFollowUp(player, bag, slot);
             ChatHandler(player->GetSession()).SendSysMessage("You can't put this item on.");
             player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr);
             return true;
         }
         InventoryResult result = EQUIP_ERR_OK;
-        if (ROWOW->PCEquipItem(player, item, int32(ROWOW_EQUIP_POSITION_ARMS), &result) == true)
+        bool const isWorn = ROWOW->PCEquipItem(player, item, int32(ROWOW_EQUIP_POSITION_ARMS), &result);
+        SetSlotEquipFollowUp(player, bag, slot);
+        if (isWorn == true)
             return true;
-        LOG_INFO("module.ROWOW", "{} ({}): a two-hander (entry {}) auto-equipped by the client was not worn in Main Hand (InventoryResult {})", player->GetName(),
+        LOG_DEBUG("module.ROWOW", "{} ({}): a two-hander (entry {}) auto-equipped by the client was not worn in Main Hand (InventoryResult {})", player->GetName(),
             player->GetGUID().GetCounter(), item->GetEntry(), uint32(result));
         if (result != InventoryResult(ROWOW_EQUIP_ERR_SILENT))
             ChatHandler(player->GetSession()).SendSysMessage("You can't put this item on.");
@@ -450,6 +472,9 @@ namespace
         // wear it, so the packet is let go quietly (the item unlocked, no "This item cannot be equipped.").  W3b: whenever the item is RO gear (RB4)
         if (packet.GetOpcode() == CMSG_AUTOEQUIP_ITEM || packet.GetOpcode() == CMSG_AUTOEQUIP_ITEM_SLOT)
         {
+            // MW-DEV4 chunk R8b-3 fix 4 (review S1): a new auto-equip closes the last one's follow-up first (a drop on Off Hand is followed by no
+            // .ro wear, so its window was still open for the displaced item a right-click wears next)
+            ClearSlotEquipFollowUp(player);
             Item* item = player->GetItemByPos(move.SourceBag, move.SourceSlot);
             ROWOWItem const* roItem = ROWOW->GetROItem(item);
             if (roItem != nullptr && roItem->Locations != 0)
@@ -3866,6 +3891,7 @@ public:
         // MW-DEV4 chunk R8b-3 fix 2 (plan P3): RO_Identity's .ro wear right after an auto-equip of a two-hander from this bag place, which the server
         // answered (WearAutoEquippedTwoHander), names the displaced item now there, or the refused two-hander: let go.  Fix 3: before the tests below,
         // so a refusal's line is not sent twice
+        // Fix 4: only the item the window was armed for (its GUID at that place)
         if (ConsumeSlotEquipFollowUp(player, item) == true)
             return true;
         if (ROWOWMod::IsItemIdentified(item) == false)
@@ -3878,7 +3904,15 @@ public:
             handler->SendSysMessage("You can't put this item on.");
             return true;
         }
-        ROWOW->PCEquipItem(player, item, int32(equipPosition.value_or(uint32(ROWOW->PCEquipPoint(player, *ROWOW->GetIdentity(player), *roItem)))));
+        // MW-DEV4 chunk R8b-3 fix 4 (review S3): one line for a refusal that sent none.  With the class equipment on (E1's mask) every refusal that
+        // sent a line says so with the silent code; on the old path only the position test's (the left hand asked for a one-hander the job can't hold
+        // there, ITEM_DOESNT_GO_TO_SLOT) is known to have sent none: its later refusals send a line with other codes
+        uint32 const pointPosition = uint32(ROWOW->PCEquipPoint(player, *ROWOW->GetIdentity(player), *roItem));
+        uint32 const requestedPosition = equipPosition.value_or(pointPosition);
+        InventoryResult result = EQUIP_ERR_OK;
+        if (ROWOW->PCEquipItem(player, item, int32(requestedPosition), &result) == false && result != InventoryResult(ROWOW_EQUIP_ERR_SILENT) &&
+            (ROWOWMod::IsWornIndexFromClass() == true || (pointPosition & requestedPosition) == 0))
+            handler->SendSysMessage("You can't put this item on.");
         return true;
     }
 

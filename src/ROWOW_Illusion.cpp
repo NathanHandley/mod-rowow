@@ -422,8 +422,8 @@ void ROWOWMod::RefreshIllusionHeadgear(Player* player, ROWOWIllusion const* illu
         return;
 
     // The headgear auras wanted: one for each headgear worn, while in an RO illusion.  The RO form shows its RO headgear (upper, middle
-    // and lower, a costume over the one in its spot, and one covering several spots shown once, as its own spot), and otherwise the head,
-    // neck and shoulder items (the head unless the helm is hidden)
+    // and lower, a costume over the one in its spot, and one covering several spots shown once, as its own spot), and otherwise the RO headgear
+    // worn in the head, neck and shoulder slots (the head unless the helm is hidden), each in its own visual's spot
     uint32 wantedSpellIDs[3] = { 0, 0, 0 };
     if (illusion != nullptr && IsInROForm(player) == true)
     {
@@ -514,20 +514,35 @@ void ROWOWMod::RefreshIllusionHeadgear(Player* player, ROWOWIllusion const* illu
     }
     else if (illusion != nullptr)
     {
-        uint8 headgearSlots[3] = { EQUIPMENT_SLOT_HEAD, EQUIPMENT_SLOT_NECK, EQUIPMENT_SLOT_SHOULDERS };
+        // Any other RO illusion: the RO headgear worn in the stock slots.  MW-DEV4 chunk R8b-4 (R8b-PLAN 3.5; research 20 D700 / 15e D653: Head = upper,
+        // Neck = middle, Shoulder = lower): since R8b a Ragnarok class's headgear is worn there (a headgear in its highest head position's group, a
+        // costume piece in its headgear's), so each item is shown in the spot of its own visual (upper, middle or lower; the form's rule), not the
+        // slot's, and only a headgear visual counts (the old test had no upper bound).  The head is skipped while the helm is hidden
+        // Fix 1 (review N4): the visual's spot only with the class's equipment (E1); the dark build keeps the slot's spot and the old test
+        bool const isByVisualSpot = IsWornIndexFromClass();
+        uint8 const headgearSlots[3] = { EQUIPMENT_SLOT_HEAD, EQUIPMENT_SLOT_NECK, EQUIPMENT_SLOT_SHOULDERS };
         for (uint8 i = 0; i < 3; ++i)
         {
-            if (headgearSlots[i] == EQUIPMENT_SLOT_HEAD && player->HasPlayerFlag(PLAYER_FLAGS_HIDE_HELM) == true)
+            uint8 const headgearSlot = headgearSlots[i];
+            if (headgearSlot == EQUIPMENT_SLOT_HEAD && player->HasPlayerFlag(PLAYER_FLAGS_HIDE_HELM) == true)
                 continue;
-            Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, headgearSlots[i]);
+            Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, headgearSlot);
             if (item == nullptr)
                 continue;
             auto itemVisualIter = ItemVisualsByItemID.find(item->GetEntry());
-            if (itemVisualIter == ItemVisualsByItemID.end() || itemVisualIter->second.VisualType < ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_TOP)
+            if (itemVisualIter == ItemVisualsByItemID.end() || itemVisualIter->second.VisualType < ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_TOP
+                || (isByVisualSpot == true && itemVisualIter->second.VisualType > ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_LOW))
                 continue;
             auto spellIter = HeadgearSpellIDsByKey.find(GetHeadgearKey(itemVisualIter->second.ViewID, itemVisualIter->second.VisualType, illusion->IsMale));
-            if (spellIter != HeadgearSpellIDsByKey.end())
-                wantedSpellIDs[i] = spellIter->second;
+            if (isByVisualSpot == false)
+            {
+                if (spellIter != HeadgearSpellIDsByKey.end())
+                    wantedSpellIDs[i] = spellIter->second;
+                continue;
+            }
+            uint8 const spotIndex = itemVisualIter->second.VisualType - ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_TOP;
+            if (spellIter != HeadgearSpellIDsByKey.end() && wantedSpellIDs[spotIndex] == 0)
+                wantedSpellIDs[spotIndex] = spellIter->second;
         }
     }
 

@@ -503,6 +503,9 @@ enum ROWOWLentExpResult : uint8
 #define ROWOW_WORN_SLOT_COUNT                       16
 // The client's container id for it (FrameXML WORLD_EQUIPMENT_CONTAINER_FIRST + world - 1), as the ROWOW* addon messages name a bag
 #define ROWOW_CLIENT_BAG_WORN                       61
+// MW-DEV4 chunk R8b-4 (R8b-PLAN 3.4): the client's name for the stock equipment slots in the card and refine lists (INVENTORY_SLOT_BAG_0; slot = inventory
+// slot id, from 1); a class container's place is MW_CLASS_EQUIPMENT_LUA_CONTAINER + class slot, slot = group + 1
+#define ROWOW_CLIENT_BAG_STOCK_EQUIPMENT            255
 // MW-DEV4 chunk R8b-1 (R8b-PLAN section 2; R15e E1, D760, T810): a Ragnarok class's equipment groups (the core's stage 8 groups, Player.h
 // MW_EQUIP_GROUP_*): Head 0, Neck 1, Shoulder 2, Chest 4, Feet 7, Trinket 1 and 2 (12, 13), Back 14, Main Hand 15, Off Hand 16 and Ammunition 21 (R8a's
 // group, no stock slot: its item is in effect in the class's container, Player::GetClassContainerItemInEffect).  The same for every job (E4 is the job's
@@ -2509,10 +2512,12 @@ struct ROWOWIdentity : public DataMap::Base
     bool IsResetCleanupPending = false;
     // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): the start store of a new identity (its Adventurer's Bags and the start items not worn), done by the
     // session update once its class's set is adopted and its inventory loaded (RunStartStore); else mailed (no class, 30 s, a logout, the identity in use
-    // changing first).  StartStoreItems: (entry, amount) still owed; StartStoreWaitStartMS: when the 30 s wait for the inventory began (0: not yet)
+    // changing first).  StartStoreItems: (entry, amount) still owed; StartStoreWaitStartMS: when the 30 s wait for the inventory began (0: not yet).
+    // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.5): with the class's equipment (IsWornIndexFromClass) the start items to be worn are owed here too, with their
+    // equip position: RunStartStore stores each in the class inventory, then wears it (PCEquipItem); a refused wear leaves it in the bags
     bool IsStartStorePending = false;
     uint32 StartStoreWaitStartMS = 0;
-    std::vector<std::pair<uint32, uint32>> StartStoreItems;
+    std::vector<ROWOWStartItem> StartStoreItems;
     // MW-DEV stage 10 chunk 10.11's fix batch (N4): the pet and the followers were put away for a far teleport (OnPlayerBeforeTeleport) on this map and
     // instance.  A teleport refused after that hook (its delayed re-entry refused by the core or another hook, a map's refusal) brings them back at the
     // next update on the same map (ROWOW_IdentityPlayerScript::OnPlayerUpdate); an arrival on a map forgets it (CompleteROFormChange)
@@ -3394,6 +3399,7 @@ public:
     // a bag), one start item by mail, the Adventurer's Bags into a loaded class inventory's empty bag places (the bags given), and the refill
     void RunStartStore(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links);
     void MailStartStoreItems(Player* player, ROWOWIdentity& identity, char const* why);
+    void WearStartItem(Player* player, ROWOWIdentity& identity, Item* item, uint32 equipPosition, uint8 inventory); // MW-DEV4 chunk R8b-4: a stored start item worn (class equipment)
     void MailStartItem(Player* player, uint32 itemTemplateID, uint32 amount, char const* why);
     uint32 FillEmptyBagPlaces(Player* player, uint8 inventory, char const* why);
     void RunBagRefill(Player* player, ROWOWIdentity& identity, ROWOWClassLinks& links);
@@ -3927,6 +3933,7 @@ public:
     void SendEquipmentToClient(Player* player, ROWOWIdentity& identity, bool isForced);
     static bool GetClientItemPosition(Item const* item, uint32& bagOut, uint32& slotOut); // The client's bag (0-4, ROWOW_CLIENT_BAG_WORN) and slot (from 1)
     static Item* GetItemByClientPosition(Player* player, uint32 bag, uint32 slot, bool isWornAllowed = false); // Worn items only when allowed
+    static std::vector<uint32> GetClientCardBags(); // MW-DEV4 chunk R8b-4: the client containers the card lists walk
 
     // RO skills (ROWOW_Skills.cpp): the port of rAthena's skill tree and skill learning (pc.cpp).  The identity's learned skills are
     // known as their WoW spells while in the form, granted for the form only (never saved with the character's own spells)

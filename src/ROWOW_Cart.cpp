@@ -125,24 +125,48 @@ uint32 ROWOWMod::MailRebirthBelongings(Player* player)
     }
     while (identity->ItemGUIDsByEquipPosition.empty() == false)
     {
+        // MW-DEV4 R8b-4 fix 1 (review S1): 4 keeps the ammunition on when a bow comes off (no ammo_unequip take-off to the bags), so the ammunition
+        // gets its own in-place take-off here and reaches the mail below with the rest, in this transaction
         uint32 equipPosition = identity->ItemGUIDsByEquipPosition.begin()->first;
-        if (equipPosition == 0 || PCUnequipItem(player, equipPosition, 1 | ROWOW_UNEQUIP_IN_PLACE) == false)
+        if (equipPosition == 0 || PCUnequipItem(player, equipPosition, 1 | 4 | ROWOW_UNEQUIP_IN_PLACE) == false)
         {
             identity->ItemGUIDsByEquipPosition.erase(identity->ItemGUIDsByEquipPosition.begin());
             identity->IsEquipmentChanged = true;
         }
     }
-    for (ObjectGuid::LowType itemGUID : wornGUIDs)
+    // Fix 1: group 21's ammunition first, while the bow is still in its stock slot (the core may take the ammunition out of effect once it leaves)
+    std::vector<ObjectGuid::LowType> mailOrder;
+    for (bool isContainerPass : { true, false })
+        for (ObjectGuid::LowType itemGUID : wornGUIDs)
+            if (Item* wornItem = IsWornIndexFromClass() == true ? GetWornItem(player, itemGUID) : nullptr; wornItem != nullptr && wornItem->IsEquipped() != isContainerPass)
+                mailOrder.push_back(itemGUID);
+    for (ObjectGuid::LowType itemGUID : mailOrder)
     {
         Item* item = IsWornIndexFromClass() == true ? GetWornItem(player, itemGUID) : nullptr;
         if (item == nullptr)
             continue;
         if (item->IsEquipped() == false)
         {
-            // Group 21 (in effect in its class container): the core has no take-out into a transaction, so its take-off to the bags.  Refused (logged
-            // by TakeWornItemOffFromClass), it is still in effect: the index is rebuilt (its EquipScript runs again after the UnEquipScript above)
+            // Group 21 (in effect in its class container).  MW-DEV4 chunk R8b-4 (R8b-PLAN 3.10): taken out by the core's take-out into a transaction
+            // (Player::RemoveClassContainerItem: the place emptied, its effects off, its character_world_item kind 1 row and any inventory row deleted in
+            // this transaction, as mod-everquest's Adventurer restore does) and into the mail with the rest.  Not the item in effect there (the index
+            // was stale), or no class slot: the take-off to the bags as before; refused (logged by TakeWornItemOffFromClass), it is still in effect:
+            // the index is rebuilt (its EquipScript runs again after the UnEquipScript above)
             ROWOWForcedEquipScope forcedScope(player);
-            if (TakeWornItemOffFromClass(player, item, false) != EQUIP_ERR_OK)
+            uint8 const classSlot = GetWornClassSlot(player, *identity);
+            if (classSlot < MAX_MW_CLASS_SLOTS && player->GetClassContainerItemInEffect(ROWOW_EQUIP_GROUP_AMMO) == item &&
+                player->GetClassContainerItem(classSlot, ROWOW_EQUIP_GROUP_AMMO) == item)
+            {
+                if (Item* taken = player->RemoveClassContainerItem(classSlot, ROWOW_EQUIP_GROUP_AMMO, trans))
+                {
+                    if (taken->GetState() == ITEM_UNCHANGED)
+                        taken->FSetState(ITEM_CHANGED);
+                    taken->SaveToDB(trans);
+                    mailItems.push_back(taken);
+                    continue;
+                }
+            }
+            if (player->GetClassContainerItemInEffect(ROWOW_EQUIP_GROUP_AMMO) != item || TakeWornItemOffFromClass(player, item, false) != EQUIP_ERR_OK)
                 identity->IsWornIndexDirty = true;
             continue;
         }

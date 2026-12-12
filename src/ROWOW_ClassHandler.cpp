@@ -1829,12 +1829,14 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     // marked again, so a mark a logout dropped is not lost; one line per class
     // (Only for a character whose roles and alignment are set: with them unset no class is closed, the core's own walk returns there too, and
     // GetClassClosedReasons would answer ALIGNMENT and ROLE for every class, mailing a character's things it never asked to close)
+    // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.8; R15e Y.7-4): with the class's equipment the core mails a closed Ragnarok class's equipment itself (its groups),
+    // so nothing is marked for the module's worn-set mail
     if (links->IsClosedCheckPending == true && player->GetClassSet().loaded == true)
     {
         links->IsClosedCheckPending = false;
         for (auto const& linkPair : links->LinksByClassID)
         {
-            if (player->HasClassMatrixAttributes() == false)
+            if (player->HasClassMatrixAttributes() == false || IsWornIndexFromClass() == true)
                 break;
             MWClassId const cls(MW_WORLD_MIDGARD, linkPair.first);
             uint32 const closedReasons = player->GetClassClosedReasons(cls);
@@ -2117,6 +2119,17 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
     MWClassId const cls(MW_WORLD_MIDGARD, classID);
     std::string const className = GetROClassName(classID);
+
+    // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.8; R15e Y.7-4): with the class's equipment (IsWornIndexFromClass) a Ragnarok class's worn gear is its core class
+    // equipment, which the core's dormant mail takes when the class closes (its groups' character_world_item kind 1 rows; the core calls OnClassClosed
+    // only for a class with no equipment group).  So the module mails no worn set then.  An identity's legacy world-1 set (kind 0 rows, not worn since
+    // E1) is the worn-gear migration's (R8b-5, D763), not mailed here.  Its other things stay the identity's, as before
+    if (IsWornIndexFromClass() == true)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} is closed: its equipment is the core's class equipment, mailed by the core; the module mails nothing",
+            player->GetName(), guid, classID, className);
+        return true;
+    }
 
     // 1. (Roles or alignment unset: no class is closed; GetClassClosedReasons would answer ALIGNMENT and ROLE for every class then)
     bool const hasValues = player->HasClassMatrixAttributes();

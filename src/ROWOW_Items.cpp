@@ -780,7 +780,15 @@ void ROWOWMod::SetItemState(Player* player, Item* item, uint32 refine, bool isBr
     uint32 enchantmentID = state != 0 ? ROWOW_ITEM_STATE_ENCHANTMENT_START + state : 0;
     if (item->GetEnchantmentId(PERM_ENCHANTMENT_SLOT) == enchantmentID)
         return;
+    // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.4): an item worn in a stock slot (the class's equipment) has its permanent enchantment applied by the core (its
+    // visible enchantment too): the old state off, the new one on, as the core's own enchanting does
+    bool const isApplied = IsWornIndexFromClass() == true && player != nullptr && item->GetBagSlot() == INVENTORY_SLOT_BAG_0 && item->GetSlot() < EQUIPMENT_SLOT_END &&
+        item->GetOwnerGUID() == player->GetGUID();
+    if (isApplied == true)
+        player->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, false);
     item->SetEnchantment(PERM_ENCHANTMENT_SLOT, enchantmentID, 0, 0);
+    if (isApplied == true)
+        player->ApplyEnchantment(item, PERM_ENCHANTMENT_SLOT, true);
     item->SetState(ITEM_CHANGED, player);
 }
 
@@ -1307,19 +1315,25 @@ bool ROWOWMod::PCEquipItem(Player* player, Item* item, int32 reqPos, InventoryRe
             return refuse(EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT);
         InventoryResult moveResult = EQUIP_ERR_OK;
         std::string moveReason;
+        bool isErrorSent = false;
         {
             ROWOWForcedEquipScope forcedScope(player);
-            moveResult = player->WearClassEquipmentItem(classSlot, group, item, &moveReason);
+            moveResult = player->WearClassEquipmentItem(classSlot, group, item, &moveReason, &isErrorSent);
         }
         if (moveResult != EQUIP_ERR_OK)
         {
             LOG_DEBUG("module.ROWOW", "PCEquipItem: {} couldn't wear item {} in class slot {} group {} ({}: {})", player->GetName(), item->GetGUID().GetCounter(),
                 classSlot, group, uint32(moveResult), moveReason);
-            // Review S3: a refusal of the core's stock swap has sent its own EquipError already (its CANT_DO_RIGHT_NOW's reason says so; other paths
-            // return that code with nothing sent), so no second line then.  A distinct code from Lane Core would be sturdier than the reason's text
-            bool const isErrorSent = moveReason.find("its own error was sent") != std::string::npos;
+            // Review S3: a refusal of the core's stock swap has sent its own EquipError already, so no second line then.  MW-DEV4 chunk R8b-4: the
+            // core says so in WearClassEquipmentItem's stockErrorSent (T883), no longer read from the reason's text
+            // MW-DEV4 chunk R8b-3 fix 4 (review N3): a two-hander refused because the Off Hand item has no room in the bags says so (the stock swap's
+            // CanEquipItem answers ITEMS_CANT_BE_SWAPPED for it, and for other refusals too, so the room is tested here)
+            ItemPosCountVec offHandDest;
+            Item* offHandItem = player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
+            bool const isNoRoomForOffHand = moveResult == EQUIP_ERR_ITEMS_CANT_BE_SWAPPED && pos == ROWOW_EQUIP_POSITION_ARMS &&
+                offHandItem != nullptr && offHandItem != item && player->CanStoreItem(NULL_BAG, NULL_SLOT, offHandDest, offHandItem, false) != EQUIP_ERR_OK;
             if (moveResult != InventoryResult(ROWOW_EQUIP_ERR_SILENT) && isErrorSent == false)
-                SendItemMessage(player, "You can't put this item on.");
+                SendItemMessage(player, isNoRoomForOffHand == true ? "There's no room in your bags for what you're wearing there." : "You can't put this item on.");
             return refuse(InventoryResult(ROWOW_EQUIP_ERR_SILENT));
         }
         UpdateWornIndexFromClass(player, *identity);
@@ -2210,9 +2224,24 @@ bool ROWOWMod::GetClientItemPosition(Item const* item, uint32& bagOut, uint32& s
     uint8 world = 0;
     if (Player::GetWorldContainerOfAddress(bag, block, world) == true)
     {
+        // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.4, D764): with the class's equipment a class container's item is named as the client's Lua container does
+        // (MW_CLASS_EQUIPMENT_LUA_CONTAINER + class slot, slot = group + 1, PaperDollFrame.lua)
+        if (IsWornIndexFromClass() == true && block == WORLD_CONTAINER_CLASS_EQUIPMENT && world >= 1 && world <= MAX_MW_CLASS_SLOTS)
+        {
+            bagOut = uint32(MW_CLASS_EQUIPMENT_LUA_CONTAINER) + world - 1;
+            slotOut = uint32(slot) + 1;
+            return true;
+        }
         if (block != WORLD_CONTAINER_EQUIPMENT || world != ROWOW_MAP_WORLD)
             return false;
         bagOut = ROWOW_CLIENT_BAG_WORN;
+        slotOut = uint32(slot) + 1;
+        return true;
+    }
+    // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.4): a stock equipment slot's item (the class's worn gear) as the client's inventory slot id (bag 255, slot + 1)
+    if (IsWornIndexFromClass() == true && bag == INVENTORY_SLOT_BAG_0 && slot < EQUIPMENT_SLOT_END)
+    {
+        bagOut = ROWOW_CLIENT_BAG_STOCK_EQUIPMENT;
         slotOut = uint32(slot) + 1;
         return true;
     }
@@ -2239,10 +2268,30 @@ Item* ROWOWMod::GetItemByClientPosition(Player* player, uint32 bag, uint32 slot,
     {
         if (isWornAllowed == false || slot > ROWOW_WORN_SLOT_COUNT)
             return nullptr;
-        // MW-DEV4 chunk R8b-3: the class's equipment by the index (R8b-4 re-points the card windows' addresses, R8b-PLAN 3.4)
+        // MW-DEV4 chunk R8b-3: the class's equipment by the index (the old window's address, still taken; R8b-4 names worn items by the two below)
         if (IsWornIndexFromClass() == true)
-            return ROWOW->GetWornItemOfSlot(player, *ROWOW->GetIdentity(player), uint8(slot - 1)); // (a static function)
+        {
+            ROWOWIdentity const* identity = ROWOW->GetIdentity(player); // (fix 1, review N5)
+            return identity != nullptr ? ROWOW->GetWornItemOfSlot(player, *identity, uint8(slot - 1)) : nullptr; // (a static function)
+        }
         return player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, uint8(slot - 1));
+    }
+    // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.4, D764): with the class's equipment, a stock equipment slot (bag 255, slot = inventory slot id) and a class
+    // container place (125-127, slot = group + 1), for what may act on a worn item only.  A container place only for the item worn there (in the
+    // index: group 21's ammunition in effect), so nothing acts on a seated class's unchosen gear
+    if (bag == ROWOW_CLIENT_BAG_STOCK_EQUIPMENT || (bag >= MW_CLASS_EQUIPMENT_LUA_CONTAINER && bag < MW_CLASS_EQUIPMENT_LUA_CONTAINER + MAX_MW_CLASS_SLOTS))
+    {
+        // MW-DEV4 R8b-4 fix 1 (review N3, N5): a stock slot's item too only when the in-use identity wears it (in its index: not a Secondary
+        // class's item chosen in a stock group), and no identity answers nothing
+        ROWOWIdentity const* identity = isWornAllowed == true && IsWornIndexFromClass() == true ? ROWOW->GetIdentity(player) : nullptr;
+        if (identity == nullptr)
+            return nullptr;
+        Item* item = nullptr;
+        if (bag == ROWOW_CLIENT_BAG_STOCK_EQUIPMENT)
+            item = slot <= EQUIPMENT_SLOT_END ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, uint8(slot - 1)) : nullptr;
+        else
+            item = slot <= MW_EQUIP_GROUP_COUNT ? player->GetClassContainerItem(uint8(bag - MW_CLASS_EQUIPMENT_LUA_CONTAINER), uint8(slot - 1)) : nullptr;
+        return item != nullptr && ROWOW->GetIdentityEquipPosition(*identity, item->GetGUID().GetCounter()) != 0 ? item : nullptr;
     }
     if (bag == 0)
     {
@@ -2278,6 +2327,10 @@ void ROWOWMod::SendEquipmentToClient(Player* player, ROWOWIdentity& identity, bo
         uint32 bag = 0;
         uint32 slot = 0;
         if (item == nullptr || GetClientItemPosition(item, bag, slot) == false)
+            continue;
+        // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.4, 3.12): the RO Equipment window (retired by R5w) knows only its own container (ROWOW_CLIENT_BAG_WORN),
+        // so a stock slot or class container address is not sent to it: with the class's equipment its list stays empty, as in R8b-3
+        if (bag == ROWOW_CLIENT_BAG_STOCK_EQUIPMENT || (bag >= MW_CLASS_EQUIPMENT_LUA_CONTAINER && bag < MW_CLASS_EQUIPMENT_LUA_CONTAINER + MAX_MW_CLASS_SLOTS))
             continue;
         message += fmt::format("{}{}:{}:{}", isFirst == true ? "" : ",", itemGUIDByEquipPosition.first, bag, slot);
         isFirst = false;
