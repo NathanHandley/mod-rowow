@@ -49,7 +49,8 @@ bool ROWOWMod::IsUnitFlagHeldByEverQuest(Unit const* unit, uint32 flag) const
 bool ROWOWMod::IsNorrathMap(uint32 mapID) const
 {
 #if ROWOW_HAS_MOD_EVERQUEST
-    return EverQuest->IsEnabled == true && EverQuest->IsMapIDAnEverQuestMap(mapID) == true;
+    // (mod-everquest's range test is by the physical id: an astral twin of a Norrath map is one too, DataMapId, as MapWorlds::GetWorldOfMap answers)
+    return EverQuest->IsEnabled == true && EverQuest->IsMapIDAnEverQuestMap(DataMapId(mapID)) == true;
 #else
     (void)mapID;
     return false;

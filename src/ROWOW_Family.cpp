@@ -759,8 +759,10 @@ void ROWOWMod::UpdateFamily(Player* player)
         SendText(player, "Your marriage is over: your wedding ring is gone.");
         SendFamilyToClient(player);
     }
+    // The caller's own map is its true id (an astral twin's or the physical map's): TELE_TO_EXACT_MAP, so a member on the other plane comes to the caller's
+    // (SHARED.md section 12's stored place)
     if (call.Destination.IsSet == true && player->IsAlive() == true && HasMapFlag(player, "nowarp") == false &&
-        player->TeleportTo(call.Destination.MapID, call.Destination.X, call.Destination.Y, call.Destination.Z, call.Destination.O) == true)
+        player->TeleportTo(call.Destination.MapID, call.Destination.X, call.Destination.Y, call.Destination.Z, call.Destination.O, TELE_TO_EXACT_MAP) == true)
         PlayTeleportLooks(player); // UNT_CALLFAMILY's pc_setpos(..., CLR_TELEPORT)
 }
 

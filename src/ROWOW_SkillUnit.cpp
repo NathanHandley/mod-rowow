@@ -1416,7 +1416,7 @@ int32 ROWOWMod::SkillUnitOnPlace(Map* map, ROWOWSkillUnitGroup& group, int32 ind
                 GetUnitCell(sd, sdX, sdY);
                 if (--count <= 0)
                     SkillDelUnitGroup(map, SkillID2Group(map, group.GroupID));
-                if (m == sd->GetMapId() && x == sdX && y == sdY)
+                if (m == DataMapId(sd->GetMapId()) && x == sdX && y == sdY) // (The portal's map is data, a memo or save point's: an astral twin is it too)
                     working = 1; /* we break it because officials break it, lovely stuff. */
                 group.Val1 = (count << 16) | working;
                 ROWOWPosition destination;

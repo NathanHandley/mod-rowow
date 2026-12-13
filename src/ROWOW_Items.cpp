@@ -2078,7 +2078,7 @@ void ROWOWMod::TeleportToRandomSpot(Player* player)
     uint32 mapKey = GetUnitMapKey(player);
     if (MapSearchRandomSpot(player->GetMap(), mapKey, position) == false)
         return;
-    if (mapKey != player->GetMapId())
+    if (mapKey != DataMapId(player->GetMapId())) // (Map keys are data: an astral twin's are its physical map's)
         GetIdentity(player)->IsArrivalFloorCheckPending = true; // A part's spot is a cell's ground (GetCellPosition), as a warp's
     PlayTeleportLooks(player); // pc_randomwarp(sd, CLR_TELEPORT)
     player->NearTeleportTo(position.GetPositionX(), position.GetPositionY(), position.GetPositionZ(), player->GetOrientation());
@@ -2158,11 +2158,13 @@ bool ROWOWMod::MapSearchRandomSpot(Map* map, uint32 mapKey, Position& positionOu
 
     // A part of a stitched map (a map key other than the map's) is a map of its own, its monsters' homes a few among the whole map's: as
     // map_search_freecell(-1, -1), a free cell of the part (xs * ys tries, 500 at most), on the server's cells' ground
-    if (mapKey != map->GetId())
+    // (Map keys and parts are data: an astral twin's are its physical map's, DataMapId; the twin's own Map is the one searched)
+    uint32 const dataMapID = DataMapId(map->GetId());
+    if (mapKey != dataMapID)
     {
         auto partIter = MapPartsByMapKey.find(mapKey);
         ROWOWMapGrid const* mapGrid = GetMapGrid(map->GetId());
-        if (partIter != MapPartsByMapKey.end() && partIter->second->MapID == map->GetId() && partIter->second->HasArea() == true && mapGrid != nullptr &&
+        if (partIter != MapPartsByMapKey.end() && partIter->second->MapID == dataMapID && partIter->second->HasArea() == true && mapGrid != nullptr &&
             mapGrid->HasCells() == true)
         {
             ROWOWMapPart const* part = partIter->second;
@@ -2177,7 +2179,7 @@ bool ROWOWMod::MapSearchRandomSpot(Map* map, uint32 mapKey, Position& positionOu
     }
 
     // Off every part of a stitched map (past its outer edge): no map of its own to land on, and a home anywhere on the stitched map is another part
-    if (mapKey == map->GetId() && MapPartsByMapID.find(map->GetId()) != MapPartsByMapID.end())
+    if (mapKey == dataMapID && MapPartsByMapID.find(dataMapID) != MapPartsByMapID.end())
         return false;
     Map::CreatureBySpawnIdContainer const& creaturesBySpawnID = map->GetCreatureBySpawnIdStore();
     if (creaturesBySpawnID.empty() == true)

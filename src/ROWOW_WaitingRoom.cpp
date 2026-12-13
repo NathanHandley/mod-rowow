@@ -254,7 +254,9 @@ int32 ROWOWMod::ChatJoinChatSub(Player* player, uint32 roomID, std::string const
         uint32 mapID = room.IsPlayerRoom == true ? room.MapID : (npc != nullptr ? npc->MapID : 0);
         int32 roomX = room.IsPlayerRoom == true ? room.X : (npc != nullptr ? npc->X : 0);
         int32 roomY = room.IsPlayerRoom == true ? room.Y : (npc != nullptr ? npc->Y : 0);
-        if (mapID != player->GetMapId() || std::abs(x - roomX) > range || std::abs(y - roomY) > range || GetMapKey(mapID, x, y) != GetMapKey(mapID, roomX, roomY) ||
+        // (A player's room is on its owner's true map; an NPC's map is data, so an astral twin's player meets it on the twin: DataMapId)
+        if (mapID != (room.IsPlayerRoom == true ? player->GetMapId() : DataMapId(player->GetMapId())) || std::abs(x - roomX) > range || std::abs(y - roomY) > range ||
+            GetMapKey(mapID, x, y) != GetMapKey(mapID, roomX, roomY) ||
             (room.IsPlayerRoom == false && (npc == nullptr || npc->IsEnabled == false)))
             return ROWOW_ENTERROOM_FULL;
         if ((room.IsPlayerRoom == true ? int32(room.Users.size()) : int32(room.Users.size()) + 1) >= room.Limit)
@@ -420,7 +422,7 @@ bool ROWOWMod::NpcIsNear(Player* player)
     // npc_isnear: a shown NPC within min_npc_vendchat_distance cells
     if (BattleConfig.MinNpcVendChatDistance <= 0)
         return false;
-    auto npcIDsIter = NpcIDsByMapID.find(player->GetMapId());
+    auto npcIDsIter = NpcIDsByMapID.find(DataMapId(player->GetMapId())); // (An astral twin's NPCs are its physical map's)
     if (npcIDsIter == NpcIDsByMapID.end())
         return false;
     int32 x = 0, y = 0;
@@ -592,7 +594,8 @@ void ROWOWMod::UpdatePlayerWaitingRooms(Player* player, uint32 diff)
                     GetMapKey(mapID, room.X, room.Y) != viewerMapKey)
                     continue;
             }
-            else if (npc == nullptr || npc->MapID != mapID || npc->IsEnabled == false || std::abs(npc->X - x) > BattleConfig.AreaSize ||
+            // (An NPC's map is data, a player room's the true map: an astral twin's player sees the NPC's room there too)
+            else if (npc == nullptr || npc->MapID != DataMapId(mapID) || npc->IsEnabled == false || std::abs(npc->X - x) > BattleConfig.AreaSize ||
                 std::abs(npc->Y - y) > BattleConfig.AreaSize || GetMapKey(mapID, npc->X, npc->Y) != viewerMapKey)
                 continue;
             ShownRoom shownRoom;

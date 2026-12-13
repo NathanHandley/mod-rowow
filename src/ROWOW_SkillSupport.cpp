@@ -1672,7 +1672,8 @@ bool ROWOWMod::UnitWarpRandom(Unit* bl, Position& destOut)
     uint32 mapKey = GetUnitMapKey(bl);
     if (IsUnitWarpForbidden(bl) == true || MapSearchRandomSpot(bl->GetMap(), mapKey, destOut) == false)
         return false;
-    if (mapKey != bl->GetMapId() && bl->IsPlayer() == true && IsInROForm(bl->ToPlayer()) == true)
+    // (Map keys are data: an astral twin's are its physical map's)
+    if (mapKey != DataMapId(bl->GetMapId()) && bl->IsPlayer() == true && IsInROForm(bl->ToPlayer()) == true)
         GetIdentity(bl->ToPlayer())->IsArrivalFloorCheckPending = true; // A part's spot is a cell's ground (GetCellPosition), as a warp's
     UnitRemoveMap(bl);
     PlayUnitTeleportLooks(bl); // CLR_TELEPORT: the vanish where it was

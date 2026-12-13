@@ -147,7 +147,8 @@ namespace
 
     bool IsMapDisabledForPlayer(Player* player, uint32 mapID)
     {
-        return sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, mapID, player) == true;
+        // The disables table is data, by the physical map: an astral twin of a disabled map is disabled too (DataMapId; SHARED.md section 12)
+        return sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, ROWOWMod::DataMapId(mapID), player) == true;
     }
 
     // Whether the player can be put at this spot: a real map and spot, its client can go there, and it isn't disabled too

@@ -1235,7 +1235,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
             mapID = ResolveMapCell(mapName, x, y);
         Map* map = nullptr;
         if (context.AttachedPlayer != nullptr)
-            map = context.AttachedPlayer->GetMapId() == mapID ? context.AttachedPlayer->GetMap() : nullptr;
+            map = DataMapId(context.AttachedPlayer->GetMapId()) == mapID ? context.AttachedPlayer->GetMap() : nullptr; // (A name is data: an astral twin is its map)
         else
             map = sMapMgr->FindBaseNonInstanceMap(mapID);
         auto itemTemplateIDIter = ItemTemplateIDsByItemID.find(itemID);
@@ -1428,7 +1428,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
         int32 x2 = int32(GetArgument(arguments, 3, 0)), y2 = int32(GetArgument(arguments, 4, 0));
         uint32 mapID = ResolveMapArea(GetTextArgument(arguments, 0), x1, y1, x2, y2);
         Map* map = context.AttachedPlayer != nullptr ? context.AttachedPlayer->GetMap() : nullptr;
-        if (map == nullptr || map->GetId() != mapID)
+        if (map == nullptr || DataMapId(map->GetId()) != mapID) // (A name is data: an astral twin is its map)
             return ROWOWScriptValue::FromNumber(0);
         int64 count = 0;
         map->DoForAllPlayers([this, x1, y1, x2, y2, &count](Player* player)
@@ -1962,7 +1962,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
             return Fail(context, "npcskill: stat point or level over the maximum");
         // The NPC is its creature on the player's map (rAthena's npc_id)
         Creature* npcCreature = nullptr;
-        if (context.Npc != nullptr && context.Npc->MapID == player->GetMapId())
+        if (context.Npc != nullptr && context.Npc->MapID == DataMapId(player->GetMapId())) // (An NPC's map is data; an astral twin shares its spawn IDs)
         {
             for (ObjectGuid::LowType spawnID : context.Npc->CreatureSpawnIDs)
             {
@@ -2387,7 +2387,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
         Map* map = nullptr;
         if (IsInNpcWorldUpdate == true)
             map = sMapMgr->FindBaseNonInstanceMap(mapID);
-        else if (context.AttachedPlayer != nullptr && context.AttachedPlayer->GetMapId() == mapID)
+        else if (context.AttachedPlayer != nullptr && DataMapId(context.AttachedPlayer->GetMapId()) == mapID) // (A name is data: an astral twin is its map)
             map = context.AttachedPlayer->GetMap();
         if (map == nullptr)
             return;
@@ -2444,7 +2444,8 @@ void ROWOWMod::RegisterNpcScriptCommands()
     auto getRunMap = [](ROWOWScriptContext& context, uint32 mapID) -> Map*
     {
         if (context.AttachedPlayer != nullptr)
-            return context.AttachedPlayer->IsInWorld() == true && context.AttachedPlayer->GetMapId() == mapID ? context.AttachedPlayer->GetMap() : nullptr;
+            return context.AttachedPlayer->IsInWorld() == true && DataMapId(context.AttachedPlayer->GetMapId()) == DataMapId(mapID) ? context.AttachedPlayer->GetMap() :
+                nullptr; // (An NPC's map is data: on an astral twin, the twin's own creature of it)
         return mapID != 0 ? sMapMgr->FindBaseNonInstanceMap(mapID) : nullptr;
     };
     auto getNpcUnit = [getRunMap](ROWOWScriptContext& context, ROWOWNpc const* npc) -> Unit*
@@ -2553,7 +2554,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
             // it), else the part the player is in
             int32 cellX = int32(GetArgument(arguments, 1, 0));
             int32 cellY = int32(GetArgument(arguments, 2, 0));
-            ROWOWMapPart const* part = context.Npc != nullptr && context.Npc->MapID == player->GetMapId() ? GetMapPart(context.Npc->MapName) : nullptr;
+            ROWOWMapPart const* part = context.Npc != nullptr && context.Npc->MapID == DataMapId(player->GetMapId()) ? GetMapPart(context.Npc->MapName) : nullptr;
             if (part == nullptr)
             {
                 int32 playerX = 0, playerY = 0;
