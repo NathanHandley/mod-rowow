@@ -284,8 +284,6 @@ void ROWOWMod::RemoveWeddingRings(Player* player)
         if (count > 0)
             player->DestroyItemCount(itemTemplateIDIter->second, count, true);
     }
-    if (wornPositions.empty() == false)
-        SendEquipmentToClient(player, *identity, false);
 }
 
 bool ROWOWMod::PCMarriage(Player* sd, Player* dstsd)

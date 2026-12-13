@@ -537,7 +537,8 @@ struct ROWOWMidgardBaseline
 #define ROWOW_EQUIP_GROUP_AMMO                      21
 #define ROWOW_EQUIP_GROUP_NONE                      0xFF
 // PCUnequipItem's flags past rAthena's (1 recalculates the status, 2 sends nothing, 4 keeps the ammo): 8 the player asked (refused when the bags
-// have no room, never mailed), 16 the item stays in its slot for the caller (who destroys, mails or changes it)
+// have no room, never mailed; MW-DEV4 chunk R8b-6: no sender left since .ro takeoff and the world-1 drag went, design check N2: its branches in
+// PCUnequipItem are kept for a later cleanup), 16 the item stays in its slot for the caller (who destroys, mails or changes it)
 #define ROWOW_UNEQUIP_ASKED                         8
 #define ROWOW_UNEQUIP_IN_PLACE                      16
 
@@ -2384,8 +2385,7 @@ struct ROWOWIdentity : public DataMap::Base
     std::map<uint32, ObjectGuid::LowType> LegacyEquipmentRows; // mod_rowow_identity_equipment's, from before world equipment: moved in once (ActivateIdentityEquipment)
     bool IsLegacyEquipmentDeletePending = false; // Those rows go with the next save of the inventory, in which the moved items' rows are written
     bool IsWorldEquipmentActivationPending = false; // Loaded before the core's world equipment: put in use by the player's own update (ROWOW_ItemScripts.cpp)
-    std::string SentEquipmentMessage; // What the client's RO interface was last told of the equipment
-    std::string SentCardsMessage; // ... and of the cards in the bags' items
+    std::string SentCardsMessage; // What the client's RO interface was last told of the cards in the bags' items
     uint32 EquipmentCheckTimer = 0;
     uint32 CanUseItemTime = 0; // canuseitem_tick: when the next item can be used (game time, milliseconds)
     uint64 CanEquipTick = 0; // canequip_tick: no equipment goes on before it (Desperado), in the skill engine's ticks
@@ -3861,10 +3861,8 @@ public:
     // without the stock equipment slots (GetCarriedItems; in-trade ones left out when isTradeSkipped), else the core's GetItemCount, as before
     uint32 GetCarriedROItemCount(Player* player, uint32 itemTemplateID, bool isTradeSkipped) const;
     void DestroyWornItemCount(Player* player, uint32 itemTemplateID, uint32 count);
-    // The client's drags (ROWOWWorldEquipmentHandler)
-    InventoryResult WearWornSlotFromClient(Player* player, Item* item, uint8 slot);
-    InventoryResult TakeOffWornSlotFromClient(Player* player, uint8 slot, uint8 bag, uint8 bagSlot);
-    InventoryResult MoveWornSlotFromClient(Player* player, uint8 fromSlot, uint8 toSlot);
+    // MW-DEV4 chunk R8b-6 (E5): the client's drags on world 1's equipment container are refused (ROWOWWorldEquipmentHandler); its wear, take-off
+    // and move functions are gone
 
     // RO items (ROWOW_Items.cpp): the port of rAthena's equipment and item use (pc.cpp), and the item's own state.  Worn items are in world
     // equipment's container (ROWOW_WorldEquipment.cpp), and the identity remembers where each is worn
@@ -3879,7 +3877,7 @@ public:
     // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): pc_isequip split by what each caller sees.  GetROWearRuleResult: the item's rules against a job, a base level
     // and the character's gender (gender: ROWOW_GENDER_*), in pc_isequip's order: equipment types only, the Super Novice spirit (only when
     // isSpiritApplied: ROWOW_EQUIP_ACK_SPIRIT_PASS), the level, the gender, the job and Upper/Baby masks.  identity null (a class whose identity is not
-    // loaded) judges the type and the gender only (PASS on the job and the level).  PCIsEquip (.ro wear, drags, PCCheckItem) adds broken and ammo;
+    // loaded) judges the type and the gender only (PASS on the job and the level).  PCIsEquip (PCEquipItem, PCCheckItem) adds broken and ammo;
     // ClassMayWearROItem is the class handler's ClassMayWearItem (the core's class equipment); SendROWearRefusal the refusal's line
     // (GetROWearRefusalText its text).  MW-DEV4 R8b rebase (R8a-1 W1): isLevelJudged false skips the level (the core's atLoad: already worn, or a
     // probe), so ClassMayWearROItem judges the type, the gender and the job then
@@ -3892,9 +3890,8 @@ public:
     void SendROWearRefusal(Player* player, ROWOWIdentity const& identity, ROWOWItem const& roItem, uint8 result);
     bool IsROEquipStripped(Player* player, ROWOWItem const& roItem) const; // pc_isequip's strip statuses: that place can't be dressed until they end
     // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1; T804 Q-RO1): the player may not take RO gear off now (an NPC run's disable_items, or pc_cant_act2 in the form,
-    // as clif_parse_UnequipItem); true after sending "You can't take this item off."  .ro takeoff and the drag off (our own command paths).
-    // IsROTakeOffBlocked is the test alone: OnPlayerCanUnequipItem sends its line through the hook's once-per-tick sender (R8b rebase, review S3)
-    bool IsROTakeOffRefused(Player* player);
+    // as clif_parse_UnequipItem).  OnPlayerCanUnequipItem sends its line through the hook's once-per-tick sender (R8b rebase, review S3).  MW-DEV4
+    // chunk R8b-6: IsROTakeOffRefused (.ro takeoff's and the world-1 drag's) went with them
     bool IsROTakeOffBlocked(Player* player);
     // MW-DEV4 chunk R8b-2: the core's equip/unequip hooks for RO items in a Ragnarok class's groups (stock slots 0-18, the class containers).  Each
     // passes a WoW or EQ item, a group outside GetROClassEquipmentGroupMask() (all of them while it is 0) and a forced scope (ROWOWForcedEquipScope).
@@ -4024,10 +4021,9 @@ public:
         int32 flag) const; // battle_calc_cardfix
     void RunItemScript(Player* player, ROWOWScript const* script, Item const* item); // An EquipScript or UnEquipScript
 
-    // Keeps the worn items true to the bags (one sold, mailed or destroyed is no longer worn; no bank tab takes one) and tells the client's RO interface
-    // where each worn item is, under the ROWOWEQUIP prefix, when that changes
+    // Keeps the worn items true to the bags (one sold, mailed or destroyed is no longer worn; no bank tab takes one).  MW-DEV4 chunk R8b-6: the
+    // ROWOWEQUIP message (SendEquipmentToClient) is gone: C12's cells show the worn gear
     void UpdateIdentityEquipment(Player* player, ROWOWIdentity& identity);
-    void SendEquipmentToClient(Player* player, ROWOWIdentity& identity, bool isForced);
     static bool GetClientItemPosition(Item const* item, uint32& bagOut, uint32& slotOut); // The client's bag (0-4, ROWOW_CLIENT_BAG_WORN) and slot (from 1)
     static Item* GetItemByClientPosition(Player* player, uint32 bag, uint32 slot, bool isWornAllowed = false); // Worn items only when allowed
     static std::vector<uint32> GetClientCardBags(); // MW-DEV4 chunk R8b-4: the client containers the card lists walk

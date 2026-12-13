@@ -38,28 +38,25 @@
 
 namespace
 {
+    // MW-DEV4 chunk R8b-6 (R8b-PLAN 3.12, E5): world 1's equipment container takes no client wear, take-off or move any more.  RO gear is worn in its
+    // Ragnarok class's equipment groups (C12's cells, the stock slots and the class containers) through the core's own paths; the container is still
+    // registered because the migration reads its kind 0 rows (D763).  Every drag on it is refused, with no change
     class ROWOWWorldEquipmentHandler : public WorldEquipmentHandler
     {
     public:
-        InventoryResult OnClientWear(Player* player, uint8 /*world*/, uint8 block, uint8 slot, Item* item) override
+        InventoryResult OnClientWear(Player* /*player*/, uint8 /*world*/, uint8 /*block*/, uint8 /*slot*/, Item* /*item*/) override
         {
-            if (block != WORLD_CONTAINER_EQUIPMENT)
-                return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
-            return ROWOW->WearWornSlotFromClient(player, item, slot);
+            return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
         }
 
-        InventoryResult OnClientTakeOff(Player* player, uint8 /*world*/, uint8 block, uint8 slot, uint8 bag, uint8 bagSlot) override
+        InventoryResult OnClientTakeOff(Player* /*player*/, uint8 /*world*/, uint8 /*block*/, uint8 /*slot*/, uint8 /*bag*/, uint8 /*bagSlot*/) override
         {
-            if (block != WORLD_CONTAINER_EQUIPMENT)
-                return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
-            return ROWOW->TakeOffWornSlotFromClient(player, slot, bag, bagSlot);
+            return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
         }
 
-        InventoryResult OnClientMove(Player* player, uint8 /*world*/, uint8 fromBlock, uint8 fromSlot, uint8 toBlock, uint8 toSlot) override
+        InventoryResult OnClientMove(Player* /*player*/, uint8 /*world*/, uint8 /*fromBlock*/, uint8 /*fromSlot*/, uint8 /*toBlock*/, uint8 /*toSlot*/) override
         {
-            if (fromBlock != WORLD_CONTAINER_EQUIPMENT || toBlock != WORLD_CONTAINER_EQUIPMENT)
-                return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
-            return ROWOW->MoveWornSlotFromClient(player, fromSlot, toSlot);
+            return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
         }
     };
 
@@ -105,12 +102,6 @@ namespace
             if (entry.Group == group)
                 return &entry;
         return nullptr;
-    }
-
-    // The positions an item may choose between when it's worn: an accessory's two, and a weapon either hand holds (PCEquipPoint's ARMS)
-    bool IsPositionChoice(uint32 equipPoint, uint32 locations)
-    {
-        return equipPoint == ROWOW_EQUIP_POSITION_ACC || (equipPoint == ROWOW_EQUIP_POSITION_ARMS && locations == ROWOW_EQUIP_POSITION_HAND_R);
     }
 }
 
@@ -636,114 +627,4 @@ bool ROWOWMod::TopUpWornAmmo(Player* player, Item* ammo)
         topUpFrom(item);
     }
     return isTopped;
-}
-
-InventoryResult ROWOWMod::WearWornSlotFromClient(Player* player, Item* item, uint8 slot)
-{
-    // A bag item dropped on an equipment slot: .ro wear's checks, then PCEquipItem in the slot's position.  The item may go to another slot than the
-    // one it was dropped on (a two-handed weapon dropped on the shield's)
-    if (IsROGearWearable(player) == false)
-        return EQUIP_ERR_CANT_DO_RIGHT_NOW;
-    ROWOWItem const* roItem = GetROItem(item);
-    if (roItem == nullptr || roItem->Locations == 0 || slot >= ROWOW_WORN_SLOT_COUNT)
-        return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
-    if (IsItemIdentified(item) == false)
-    {
-        ChatHandler(player->GetSession()).SendSysMessage("Appraise it before wearing it.");
-        return InventoryResult(ROWOW_EQUIP_ERR_SILENT); // MW-DEV chunk T430 (W4 Q2): the core sends any result but OK; 59 showed "cannot be disenchanted"
-    }
-    if (IsItemUseBlockedByNpc(player) == true)
-    {
-        ChatHandler(player->GetSession()).SendSysMessage("You can't put this item on.");
-        return InventoryResult(ROWOW_EQUIP_ERR_SILENT); // MW-DEV chunk T430 (W4 Q2)
-    }
-    uint32 slotPosition = uint32(1) << slot;
-    if ((uint32(PCEquipPoint(player, *GetIdentity(player), *roItem)) & slotPosition) == 0)
-        return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
-    InventoryResult result = EQUIP_ERR_NONE;
-    if (PCEquipItem(player, item, int32(slotPosition), &result) == true)
-        return EQUIP_ERR_OK;
-    return result == EQUIP_ERR_OK ? EQUIP_ERR_NONE : result;
-}
-
-InventoryResult ROWOWMod::TakeOffWornSlotFromClient(Player* player, uint8 slot, uint8 bag, uint8 bagSlot)
-{
-    // A worn item dropped in the bags: there, or anywhere in a bag dropped on its button.  Dropped on an item, that item is worn in the slot instead
-    // (WoW's exchange), or the two can't be swapped
-    if (IsROGearWearable(player) == false)
-        return EQUIP_ERR_CANT_DO_RIGHT_NOW;
-    if (IsROTakeOffRefused(player) == true) // MW-DEV4 chunk R8b-2 (the take-off fix): the NPC run's check, and now PCCantAct in the form
-        return InventoryResult(ROWOW_EQUIP_ERR_SILENT); // MW-DEV chunk T430 (W4 Q2)
-    if (bagSlot != NULL_SLOT)
-    {
-        if (Item* bagItem = player->GetItemByPos(bag, bagSlot))
-        {
-            ROWOWItem const* roBagItem = GetROItem(bagItem);
-            if (roBagItem == nullptr || roBagItem->Locations == 0 || (uint32(PCEquipPoint(player, *GetIdentity(player), *roBagItem)) & (uint32(1) << slot)) == 0)
-                return EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
-            return WearWornSlotFromClient(player, bagItem, slot);
-        }
-    }
-    uint32 equipPosition = GetWornEquipPositionOfSlot(*GetIdentity(player), slot);
-    if (equipPosition == 0)
-        return EQUIP_ERR_ITEM_NOT_FOUND;
-    InventoryResult result = EQUIP_ERR_NONE;
-    if (PCUnequipItem(player, equipPosition, 1 | ROWOW_UNEQUIP_ASKED, bag, bagSlot, &result) == true)
-        return EQUIP_ERR_OK;
-    return result == EQUIP_ERR_OK ? EQUIP_ERR_NONE : result;
-}
-
-InventoryResult ROWOWMod::MoveWornSlotFromClient(Player* player, uint8 fromSlot, uint8 toSlot)
-{
-    // A worn item dropped on another slot: only where RO lets it choose (the accessories' two places; either hand, for a weapon its job holds in
-    // either).  An item in the other place changes places with it, under the same rule
-    ROWOWIdentity* identity = GetIdentity(player);
-    if (IsROGearWearable(player) == false)
-        return EQUIP_ERR_CANT_DO_RIGHT_NOW;
-    if (IsItemUseBlockedByNpc(player) == true || (identity->IsInForm == true && PCCantAct(player) == true))
-        return EQUIP_ERR_CANT_DO_RIGHT_NOW;
-    Item* item = player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, fromSlot);
-    ROWOWItem const* roItem = GetROItem(item);
-    if (roItem == nullptr || toSlot >= ROWOW_WORN_SLOT_COUNT)
-        return EQUIP_ERR_ITEM_NOT_FOUND;
-    uint32 fromPosition = uint32(1) << fromSlot;
-    uint32 toPosition = uint32(1) << toSlot;
-    uint32 equipPoint = uint32(PCEquipPoint(player, *identity, *roItem));
-    if (IsPositionChoice(equipPoint, roItem->Locations) == false || (equipPoint & toPosition) == 0)
-        return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
-    if (GetWornEquipPositionOfSlot(*identity, fromSlot) != fromPosition)
-        return EQUIP_ERR_ITEM_DOESNT_GO_TO_SLOT;
-    // The place it goes to is either empty and covered by nothing, or holds an item that may take the other place
-    uint32 coveringPosition = 0;
-    for (auto const& itemGUIDByEquipPosition : identity->ItemGUIDsByEquipPosition)
-        if ((itemGUIDByEquipPosition.first & toPosition) != 0)
-            coveringPosition = itemGUIDByEquipPosition.first;
-    Item* other = player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, toSlot);
-    if (coveringPosition != 0 && (other == nullptr || coveringPosition != toPosition))
-        return EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
-    if (other != nullptr)
-    {
-        ROWOWItem const* roOther = GetROItem(other);
-        uint32 otherEquipPoint = roOther != nullptr ? uint32(PCEquipPoint(player, *identity, *roOther)) : 0;
-        if (roOther == nullptr || IsPositionChoice(otherEquipPoint, roOther->Locations) == false || (otherEquipPoint & fromPosition) == 0)
-            return EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
-    }
-    InventoryResult result = player->MoveWorldEquipmentItem(ROWOW_MAP_WORLD, fromSlot, toSlot);
-    if (result != EQUIP_ERR_OK)
-        return result;
-    // The same items stay worn, in other positions: the index changes, the scripts don't run again (rAthena's own change of hand doesn't either)
-    identity->ItemGUIDsByEquipPosition.erase(fromPosition);
-    identity->ItemGUIDsByEquipPosition.erase(toPosition);
-    identity->ItemGUIDsByEquipPosition[toPosition] = item->GetGUID().GetCounter();
-    if (other != nullptr)
-        identity->ItemGUIDsByEquipPosition[fromPosition] = other->GetGUID().GetCounter();
-    identity->IsEquipmentChanged = true;
-    if (identity->IsInForm == true)
-        RefreshROForm(player);
-    else
-    {
-        SendEquipmentToClient(player, *identity, false);
-        SendROStatusToClient(player); // MW-DEV chunk R7a (design check S4): a change of hand changes the out-of-form status (the left weapon's ATK)
-    }
-    return EQUIP_ERR_OK;
 }
