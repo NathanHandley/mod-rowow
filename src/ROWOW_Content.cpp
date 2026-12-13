@@ -250,7 +250,7 @@ void ROWOWMod::SendRagnarokContentMissingMessage(Player* player) const
         ChatHandler(player->GetSession()).SendSysMessage("You don't have the Ragnarok Online content installed, so you can't go to Midgard. Turn it on in the launcher to play there.");
 }
 
-bool ROWOWMod::GetContentWayOut(Player* player, uint32& mapIDOut, float& xOut, float& yOut, float& zOut, float& oOut)
+bool ROWOWMod::GetContentWayOut(Player* player, uint32& mapIDOut, float& xOut, float& yOut, float& zOut, float& oOut, bool& isExactOut)
 {
     // Where a character without the content is put when it's in the RO world: its identity's return point (where it came in from), else its home,
     // else where its race and class start.  Before the identity's rows are loaded (a login, OnPlayerLoadFromDB) the return point is read from its rows.
@@ -259,6 +259,7 @@ bool ROWOWMod::GetContentWayOut(Player* player, uint32& mapIDOut, float& xOut, f
     // MW-DEV chunk R3 (R3-PLAN N9; R3-DESIGN-CHECK S10): with the empty identity in use (no Ragnarok class active, D531), its own return point when this
     // trip wrote one (OnPlayerBeforeTeleport), else the old pick's (the record's identity, as the old rule had it in use), from its summary: memory
     // only, as this runs on the map thread (OnPlayerUpdate).  The rows are read only before the identity's are loaded, as before
+    isExactOut = false;
     ROWOWPosition returnPosition;
     ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
     if (identity != nullptr && identity->AreRowsLoaded == true)
@@ -315,6 +316,7 @@ bool ROWOWMod::GetContentWayOut(Player* player, uint32& mapIDOut, float& xOut, f
         yOut = returnPosition.Y;
         zOut = returnPosition.Z;
         oOut = returnPosition.O;
+        isExactOut = true; // A stored place (a true id); home and the start point are data
         return true;
     }
     if (IsWayOutUsable(player->m_homebindMapId, player->m_homebindX, player->m_homebindY, player->m_homebindZ) == true)
@@ -360,12 +362,17 @@ void ROWOWMod::ApplyContentAtLogin(Player* player)
     float y = 0.0f;
     float z = 0.0f;
     float o = 0.0f;
-    if (GetContentWayOut(player, mapID, x, y, z, o) == false)
+    bool isExact = false;
+    if (GetContentWayOut(player, mapID, x, y, z, o, isExact) == false)
     {
         LOG_ERROR("module.ROWOW", "ROWOWMod::ApplyContentAtLogin found no way out of the RO world for {} (GUID {}), whose client has no Ragnarok Online content: left on map {}",
             player->GetName(), player->GetGUID().GetCounter(), player->GetMapId());
         return;
     }
+    // No teleport here, so no resolver (Player::ResolveTravelMap): a stored astral spot this character may not stand on (its plane closed, no
+    // access, a guarded client) is its physical map's.  A physical id stays (the way out is placed as stored, as before)
+    if (MapWorlds::IsAstralMap(mapID) == true && player->CanEnterAstralMap(mapID) == false)
+        mapID = DataMapId(mapID);
     Map* map = sMapMgr->CreateMap(mapID, player);
     if (map == nullptr)
         return;
@@ -441,10 +448,11 @@ void ROWOWMod::ApplyContentChange(Player* player)
         float y = 0.0f;
         float z = 0.0f;
         float o = 0.0f;
-        if (GetContentWayOut(player, mapID, x, y, z, o) == true)
+        bool isExact = false;
+        if (GetContentWayOut(player, mapID, x, y, z, o, isExact) == true)
         {
             ChatHandler(player->GetSession()).SendSysMessage("Your client is treated as having no Ragnarok Online content, so you are taken out of Midgard.");
-            player->TeleportTo(mapID, x, y, z, o);
+            player->TeleportTo(mapID, x, y, z, o, isExact == true ? TELE_TO_EXACT_MAP : 0); // A stored true id is its own plane (A1b)
         }
     }
 }
@@ -589,10 +597,11 @@ public:
         float y = 0.0f;
         float z = 0.0f;
         float o = 0.0f;
-        if (ROWOW->IsROMap(player->GetMapId()) == true && ROWOW->GetContentWayOut(player, mapID, x, y, z, o) == true)
+        bool isExact = false;
+        if (ROWOW->IsROMap(player->GetMapId()) == true && ROWOW->GetContentWayOut(player, mapID, x, y, z, o, isExact) == true)
         {
             ChatHandler(player->GetSession()).SendSysMessage("You don't have the Ragnarok Online content installed, so you are taken out of Midgard. Turn it on in the launcher to play there.");
-            player->TeleportTo(mapID, x, y, z, o);
+            player->TeleportTo(mapID, x, y, z, o, isExact == true ? TELE_TO_EXACT_MAP : 0); // A stored true id is its own plane (A1b)
         }
     }
 

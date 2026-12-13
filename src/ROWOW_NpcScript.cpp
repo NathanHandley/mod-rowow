@@ -1299,8 +1299,9 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
         }
         for (ROWOWScriptMobKill const& kill : kills)
             for (auto const& scriptMobByGUID : ScriptMobsByGUID)
-                if (scriptMobByGUID.second.MapID == kill.MapID && (kill.IsAll == true || scriptMobByGUID.second.Event == kill.Event))
-                    killedMobs.emplace_back(kill.MapID, scriptMobByGUID.first);
+                if (scriptMobByGUID.second.MapID == kill.MapID && MapWorlds::GetPlaneOfMap(scriptMobByGUID.second.TrueMapID) == kill.Plane &&
+                    (kill.IsAll == true || scriptMobByGUID.second.Event == kill.Event))
+                    killedMobs.emplace_back(scriptMobByGUID.second.TrueMapID, scriptMobByGUID.first); // The Map it is on (an astral twin's own)
 
         // npc_timerevent: each label the time has passed; after the last the timer stops there
         for (auto timerIter = RunningNpcTimerIDs.begin(); timerIter != RunningNpcTimerIDs.end();)
@@ -1414,7 +1415,7 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
             std::lock_guard<std::mutex> lock(NpcStateMutex);
             ScriptMobsByGUID.erase(killedMob.second);
         }
-        Map* map = sMapMgr->FindBaseNonInstanceMap(GetMapIDOfMapKey(killedMob.first)); // Kills go by map key
+        Map* map = sMapMgr->FindBaseNonInstanceMap(killedMob.first); // The monster's own Map (a true id: an astral twin's monster goes from the twin)
         if (Creature* creature = map != nullptr ? map->GetCreature(killedMob.second) : nullptr)
             creature->DespawnOrUnsummon();
     }
@@ -1528,8 +1529,8 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
             {
                 int32 x = 0, y = 0;
                 GetUnitCell(player, x, y);
-                if (IsInROForm(player) == true && player->IsBeingTeleported() == false && npc->IsInArea(player->GetMapId(), x, y) == true)
-                    touchingPlayers.push_back(player);
+                if (IsInROForm(player) == true && player->IsBeingTeleported() == false && npc->IsInArea(DataMapId(player->GetMapId()), x, y) == true)
+                    touchingPlayers.push_back(player); // (An NPC's map is data)
             });
             for (Player* player : touchingPlayers)
                 TouchNpcArea(player, npc);

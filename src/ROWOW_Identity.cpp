@@ -4338,9 +4338,10 @@ void ROWOWMod::SyncIdentitySP(Player* player, ROWOWIdentity& identity) const
     identity.SP = player->GetPower(POWER_RO_SP);
 }
 
-bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinationOut)
+bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinationOut, bool& isExactOut)
 {
     ROWOWIdentity* identity = GetIdentity(player);
+    isExactOut = false;
 
     // Out of the RO world: back where the character came from (its bind point when that's unknown)
     if (IsROMap(player->GetMapId()) == true)
@@ -4348,6 +4349,7 @@ bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinat
         if (identity->ReturnPosition.IsSet == true)
         {
             destinationOut = identity->ReturnPosition;
+            isExactOut = true; // A stored place (a true id)
             return true;
         }
         // MW-DEV chunk R3's fix batch (R3-REVIEW S2): with the empty identity in use and no return point of its own (a character from before the
@@ -4361,6 +4363,7 @@ bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinat
                     summaryIter->second.ReturnPosition.IsSet == true)
                 {
                     destinationOut = summaryIter->second.ReturnPosition;
+                    isExactOut = true;
                     return true;
                 }
             }
@@ -4380,10 +4383,13 @@ bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinat
     // (its world and plane: MapWorlds), then the Primary's link; that identity's positions from memory when it is in use, else from its summary (kept at
     // each put away).  This is the spell's CheckCast on the map thread: no database read.  No Midgard Primary, no link, or one not made yet: the start
     // point.  MW-DEV chunk R3's fix batch (R3-REVIEW S5, R3-BUILD L4, kept): the plane is the training ground map's (StartMapID), not the caster's.
-    // Nothing rewrites the trip's map to the caster's plane: HandleTravel teleports to the destination's map as stored (a physical map), and
-    // Player::TeleportTo judges the border at that map's world and plane.  The caster's own plane would ask about a place the trip never goes to (an
-    // astral caster).  If an identity's last position could ever be an astral twin of a Ragnarok map, resolve again at that map's plane  (If the remembered set changes between the cast and the departure, the border may seat another class: the character then lands at this
-    // identity's spot and the arrival puts the seated one's identity in use; harmless)
+    // Player::TeleportTo judges the border at the resolved map's world and plane.  MW-DEV4 RO-GRID (review S3): the last position is a stored true id
+    // and HandleTravel sends it with TELE_TO_EXACT_MAP, so a physical one is reached on the physical plane whatever the caster's; the save point and
+    // the start point are data and take the traveller's plane (Player::ResolveTravelMap).  So the pick here can still be at another plane than the
+    // arrival's when the last position is an astral twin, or when an astral caster goes to the save or start point (gap G2: the pick decides which
+    // identity's spot, and the core's own border judgement at the arrival seats the class; harmless).  (If the remembered set changes between the
+    // cast and the departure, the border may seat another class: the character then lands at this identity's spot and the arrival puts the seated
+    // one's identity in use; harmless)
     ROWOWPosition lastPosition;
     ROWOWPosition savePoint;
     bool isMade = false;
@@ -4414,6 +4420,7 @@ bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinat
         if (HasMapFlag(GetPositionMapKey(lastPosition), "nosave") == false)
         {
             destinationOut = lastPosition;
+            isExactOut = true; // A stored place (a true id)
             return true;
         }
         if (savePoint.IsSet == true)

@@ -1616,7 +1616,8 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
             return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal: the chat line is the only message; no client GCD left)
         }
         ROWOWPosition destination;
-        if (ROWOW->GetWorldTravelDestination(player, destination) == false)
+        bool isExact = false;
+        if (ROWOW->GetWorldTravelDestination(player, destination, isExact) == false)
             return SPELL_FAILED_NOT_HERE;
         return SPELL_CAST_OK;
     }
@@ -1628,9 +1629,11 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
             return;
         ROWOW->GetIdentity(player)->WorldTravelRequestTick = 0;
         ROWOWPosition destination;
-        if (ROWOW->GetWorldTravelDestination(player, destination) == false)
+        bool isExact = false;
+        if (ROWOW->GetWorldTravelDestination(player, destination, isExact) == false)
             return;
-        player->TeleportTo(destination.MapID, destination.X, destination.Y, destination.Z, destination.O);
+        // A stored true id (the last or return position) is its own plane; home, the save point and the start point keep the traveller's (A1b)
+        player->TeleportTo(destination.MapID, destination.X, destination.Y, destination.Z, destination.O, isExact == true ? TELE_TO_EXACT_MAP : 0);
     }
 
     void Register() override
@@ -2868,7 +2871,7 @@ public:
             std::map<std::string, uint32> countsByEvent;
             std::lock_guard<std::mutex> lock(ROWOW->NpcStateMutex);
             for (auto const& scriptMobByGUID : ROWOW->ScriptMobsByGUID)
-                if (ROWOW->GetMapIDOfMapKey(scriptMobByGUID.second.MapID) == player->GetMapId()) // (a map key)
+                if (scriptMobByGUID.second.TrueMapID == player->GetMapId()) // (the Map it is on: an astral twin lists its own)
                     countsByEvent[scriptMobByGUID.second.Event]++;
             for (auto const& countByEvent : countsByEvent)
                 handler->PSendSysMessage("{}: {}", countByEvent.first, countByEvent.second);
@@ -2879,7 +2882,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(ROWOW->NpcStateMutex);
             for (auto const& scriptMobByGUID : ROWOW->ScriptMobsByGUID)
-                if (ROWOW->GetMapIDOfMapKey(scriptMobByGUID.second.MapID) == player->GetMapId() && (text.empty() == true || scriptMobByGUID.second.Event == text))
+                if (scriptMobByGUID.second.TrueMapID == player->GetMapId() && (text.empty() == true || scriptMobByGUID.second.Event == text))
                     mobGUIDs.push_back(scriptMobByGUID.first);
         }
         for (ObjectGuid const& mobGUID : mobGUIDs)
