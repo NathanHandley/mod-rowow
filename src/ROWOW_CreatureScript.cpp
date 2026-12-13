@@ -97,9 +97,9 @@ public:
                 return;
 
             // MergedWorlds astral twin of Midgard: a monster there chases on the core's navmesh path (UnitWalkToBL), whose height it keeps while it's
-            // after a target, not snapped between its moves.  Its spawn and its idle standing are still snapped (Lane RO review S1): the twin has no
-            // RO cells, so nothing else puts a spawn there on the ground (MobSpawn needs the cells).  Only the ground search after the cells' branch
-            // runs there
+            // after a target, not snapped between its moves.  Its spawn and its idle standing are still snapped (Lane RO review S1).  The twin reads
+            // its physical map's RO cells (GetMapGrid folds the twin's id through MapWorlds::GetDataMapId, RO-GRID), so the cells' branch below puts
+            // it at the RO cell height as on the physical map (Integrator T1193); the ground search after that branch runs only off the cells
             if (IsSpawnSnapPending == false && IsROMonster == true && me->GetMap()->IsAstral() == true && me->GetMap()->GetWorldId() == ROWOW_MAP_WORLD)
             {
                 ROWOWMobData const* mob = ROWOW->GetMobData(me);
