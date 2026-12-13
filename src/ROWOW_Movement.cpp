@@ -19,6 +19,7 @@
 #include "GridTerrainData.h"
 #include "Map.h"
 #include "MotionMaster.h"
+#include "PathGenerator.h"
 #include "MoveSpline.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -528,8 +529,73 @@ bool ROWOWMod::UnitCanMove(Creature* md, ROWOWMobData const* mob, uint64 tick) c
     return IsMobMovementBlocked(md) == false;
 }
 
+namespace
+{
+    bool AstralMidgard(Creature const* md)
+    {
+        return md->GetMap()->IsAstral() && md->GetMap()->GetWorldId() == ROWOW_MAP_WORLD;
+    }
+
+    // Follow the same collision and navigation data as a WoW creature. A
+    // shortcut without a mesh must still have an unobstructed line of sight.
+    bool AstralPath(Creature* md, Unit const* target, Movement::PointsArray& nodes)
+    {
+        if (!md->IsInMap(target))
+            return false;
+        PathGenerator path(md);
+        if (!path.CalculatePath(target->GetPositionX(), target->GetPositionY(), target->GetPositionZ()) ||
+            (path.GetPathType() & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE | PATHFIND_SHORT)))
+            return false;
+        if ((path.GetPathType() & (PATHFIND_SHORTCUT | PATHFIND_NOT_USING_PATH)) && !md->IsWithinLOSInMap(target))
+            return false;
+        nodes = path.GetPath();
+        return nodes.size() >= 2;
+    }
+
+    // MergedWorlds astral twin (Lane RO review S2): no RO cells there, so ACTIVEPATHSEARCH can't pass over a player the monster can't reach (on a
+    // rock, in water, on a ledge), and each 100 ms think took that player, path-searched the navmesh and dropped it again.  A failed path backs off
+    // that target for a second: no path search for it, and no taking it as a target (MobAISubHardActiveSearch)
+    constexpr uint64 ASTRAL_UNREACHABLE_BACKOFF = 1000; // ms
+    constexpr size_t ASTRAL_UNREACHABLE_MAX = 8; // Targets remembered at once, the oldest going first
+
+    bool AstralPathOrBackOff(Creature* md, Unit const* target, Movement::PointsArray& nodes)
+    {
+        if (md->IsInMap(target) == false)
+            return false;
+        ROWOWMobData* mob = md->CustomData.Get<ROWOWMobData>("ROWOWMobData");
+        uint64 tick = ROWOWMod::GetTick();
+        if (mob != nullptr && ROWOWMod::MobIsAstralUnreachable(mob, target->GetGUID(), tick) == true)
+            return false;
+        if (AstralPath(md, target, nodes) == true)
+            return true;
+        if (mob != nullptr)
+        {
+            if (mob->AstralUnreachable.size() >= ASTRAL_UNREACHABLE_MAX)
+                mob->AstralUnreachable.erase(mob->AstralUnreachable.begin());
+            mob->AstralUnreachable.emplace_back(target->GetGUID(), tick + ASTRAL_UNREACHABLE_BACKOFF);
+        }
+        return false;
+    }
+}
+
+bool ROWOWMod::MobIsAstralUnreachable(ROWOWMobData* mob, ObjectGuid const& guid, uint64 tick)
+{
+    std::vector<std::pair<ObjectGuid, uint64>>& entries = mob->AstralUnreachable;
+    entries.erase(std::remove_if(entries.begin(), entries.end(), [tick](std::pair<ObjectGuid, uint64> const& entry) { return entry.second <= tick; }),
+        entries.end());
+    return std::any_of(entries.begin(), entries.end(), [&guid](std::pair<ObjectGuid, uint64> const& entry) { return entry.first == guid; });
+}
+
 bool ROWOWMod::UnitCanReachBL(Creature* md, Unit const* tbl, int32 range, int32& xOut, int32& yOut) const
 {
+    if (AstralMidgard(md))
+    {
+        Movement::PointsArray nodes;
+        if ((range > 0 && DistanceBL(md, tbl) > range) || !AstralPathOrBackOff(md, tbl, nodes))
+            return false;
+        GetUnitCell(tbl, xOut, yOut);
+        return true;
+    }
     // unit_can_reach_bl: a cell beside the target that it can walk to (the one on its side if it can stand there), within range when that's set
     ROWOWMapGrid const* mapGrid = GetMapGrid(md->GetMapId());
     if (mapGrid == nullptr || md->GetMap() != tbl->GetMap())
@@ -721,6 +787,39 @@ bool ROWOWMod::UnitWalkToBL(Creature* md, ROWOWMobData* mob, Unit* tbl, int32 ra
     // target comes in range
     ROWOWStatus const* status = GetROStatus(md);
     ROWOWMapGrid const* mapGrid = GetMapGrid(md->GetMapId());
+    if (AstralMidgard(md))
+    {
+        if (!status || !(status->Mode & ROWOW_MODE_CANMOVE) || !md->IsInMap(tbl))
+            return false;
+        uint64 now = GetTick();
+        if (mob->CanMoveTime > now)
+            return true;
+        Movement::PointsArray nodes;
+        if (!UnitCanMove(md, mob, now) || !AstralPathOrBackOff(md, tbl, nodes))
+            return false;
+
+        float length = 0;
+        for (size_t i = 1; i < nodes.size(); ++i)
+            length += (nodes[i] - nodes[i - 1]).length();
+        if (length < 0.1f)
+            return true;
+
+        // Keep the RO attack timer, chase refresh and stop logic. No cell
+        // directions are stored, so an interruption stops the spline directly.
+        mob->TargetToID = tbl->GetGUID();
+        mob->ChaseRange = range;
+        mob->IsAttackContinue = isAttackContinue;
+        mob->AttackTargetID.Clear();
+        mob->WalkPath.clear();
+        mob->WalkPathLength = uint32(std::ceil(length / CellSize));
+        mob->WalkStartTime = now;
+        mob->WalkPathTime = uint32(std::ceil(1000.0f * length / std::max(0.1f, md->GetSpeed(MOVE_RUN))));
+        mob->IsWalking = true;
+        md->GetMotionMaster()->MoveSplinePath(&nodes, FORCED_MOVEMENT_RUN);
+        if (isAttackContinue)
+            MobSetState(md, mob, ROWOW_MSS_RUSH);
+        return true;
+    }
     if (status == nullptr || mapGrid == nullptr || (status->Mode & ROWOW_MODE_CANMOVE) == 0)
         return false;
     int32 toX = 0, toY = 0;
@@ -854,6 +953,53 @@ void ROWOWMod::UnitStopWalkingSoon(Creature* md, uint64 tick)
 {
     // unit_stop_walking_soon: the path is cut to the next cell, or the one after it once it's past the middle of this one, so it stops on a cell and not at once
     ROWOWMobData* mob = GetMobData(md);
+    if (mob->IsWalking == true && mob->WalkPath.empty() == true && mob->WalkPathTime != 0 && md->HasUnitState(UNIT_STATE_NOT_MOVE) == false &&
+        AstralMidgard(md) == true)
+    {
+        // MergedWorlds astral twin (Lane RO review S3): its chase (UnitWalkToBL) is the navmesh path's spline, with no cells to cut, and stopping it
+        // at once brings back what ro-attack-range fixed (each hit cost a chasing monster ground).  So the spline is cut about one cell ahead along
+        // its own points instead, the way the cells' path is cut to its next cell
+        // (Movement disabled, MoveSplinePath would do nothing and leave the whole chase running.  Under movement the core controls, a fear or a
+        // knockback, the running spline is that movement's and not the chase's)
+        if (md->movespline->Finalized() == true || md->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_ACTIVE) != ESCORT_MOTION_TYPE ||
+            md->GetMotionMaster()->GetMotionSlotType(MOTION_SLOT_CONTROLLED) != NULL_MOTION_TYPE || md->HasUnitFlag(UNIT_FLAG_DISABLE_MOVE) == true)
+        {
+            UnitStopWalking(md);
+            return;
+        }
+        Movement::MoveSpline::MySpline const& spline = md->movespline->_Spline();
+        Movement::PointsArray nodes;
+        G3D::Vector3 from(md->GetPositionX(), md->GetPositionY(), md->GetPositionZ());
+        nodes.push_back(from);
+        float remain = CellSize;
+        for (int32 i = md->movespline->_currentSplineIdx() + 1; i <= spline.last() && remain > 0.0f; i++)
+        {
+            G3D::Vector3 const& to = spline.getPoint(i);
+            float segment = (to - from).length();
+            if (segment >= remain)
+            {
+                nodes.push_back(from + (to - from) * (remain / segment));
+                remain = 0.0f;
+                break;
+            }
+            nodes.push_back(to);
+            remain -= segment;
+            from = to;
+        }
+        if (remain > 0.0f)
+            return; // No more than a cell of it left: it ends there anyway
+
+        // Two points would make the core's escort movement a MoveTo with its own path search (one more navmesh query per hit): a middle point keeps
+        // it a plain spline, as in UnitWalkPath
+        if (nodes.size() == 2)
+            nodes.insert(nodes.begin() + 1, (nodes[0] + nodes[1]) * 0.5f);
+        md->GetMotionMaster()->MoveSplinePath(&nodes, FORCED_MOVEMENT_RUN);
+        mob->IsWalking = true;
+        mob->WalkStartTime = tick;
+        mob->WalkPathLength = 1;
+        mob->WalkPathTime = uint32(std::ceil(1000.0f * CellSize / std::max(0.1f, md->GetSpeed(MOVE_RUN))));
+        return;
+    }
     if (mob->IsWalking == false || mob->WalkPath.empty() == true || mob->WalkPathTime == 0 || md->HasUnitState(UNIT_STATE_NOT_MOVE) == true)
     {
         UnitStopWalking(md); // (Stunned or rooted on its way, it isn't on its path any more)

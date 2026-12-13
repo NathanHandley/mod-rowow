@@ -24,6 +24,7 @@
 #include "MWExperience.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "SpellMgr.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -1804,6 +1805,14 @@ void ROWOWMod::UpdateNaturalRegen(Player* player, uint32 diff)
     if (identity == nullptr || identity->IsInForm == false)
         return;
     identity->SinceSPUseTime = std::min<uint32>(5000, identity->SinceSPUseTime + diff);
+    if (player->IsAlive() == true && MWAstralVeils::ForMap(player->GetMapId()) == MWAstralVeils::Grow)
+    {
+        // Still persist the current resources while natural HP/SP timers are frozen.
+        ClearClientManaRegen(player);
+        identity->HP = player->GetHealth();
+        SyncIdentitySP(player, *identity);
+        return;
+    }
     if (player->IsAlive() == false)
     {
         // status_damage's death resets every regen tick, the skills' too.  (Walking only pauses the skills' ticks, as status_natural_heal does)
@@ -2082,6 +2091,8 @@ void ROWOWMod::UpdateRestingRestorationPart(Player* player, uint32 diff, bool is
     // every second
     constexpr uint32 RestingDelay = 10000;
     constexpr uint32 RestingTickInterval = 1000;
+    if (MWAstralVeils::ForMap(player->GetMapId()) == MWAstralVeils::Grow)
+        isResting = false;
     if (isResting == true)
     {
         if (timer < RestingDelay)
