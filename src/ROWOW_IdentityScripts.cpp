@@ -352,6 +352,65 @@ namespace
         return true;
     }
 
+    // MW-DEV4 chunk O-337 (Nathan, 2026-12-12: an RO item is never in a stock slot of another class; one place per class per group, a choice per
+    // group): after the hand router's PCEquipItem placed item.  PCEquipItem wears it in the stock slot when the RO class is the group's choice,
+    // else stores it in the RO class's container place (WearClassEquipmentItem).  A stored one: with the stock slot empty the RO class becomes the
+    // group's choice and the item is worn there (SetEquipmentChoice: the core's own rule 2 tail, PlaceUnnamedEquipItem, "an empty stock slot is
+    // always filled"); with the slot holding another class's item, or the change refused (a stun, a cast, the weapon timer, a two-hander's off
+    // hand item with no room), it stays stored with the core's line for that case, and the choice is unchanged.  A one-hand or two-hand RO
+    // weapon is group 15's (GetROEquipGroupOfLocations).  The change goes out at the next save, with SMSG_MW_EQUIPMENT from SetEquipmentChoice
+    void FinishRoutedHandWeapon(Player* player, Item* item, int32 requestedPosition)
+    {
+        uint8 const group = ROWOWMod::GetROEquipGroupOfLocations(uint32(requestedPosition));
+        ROWOWIdentity* identity = ROWOW->GetIdentity(player);
+        uint8 const classSlot = identity != nullptr ? ROWOWMod::GetWornClassSlot(player, *identity) : uint8(MAX_MW_CLASS_SLOTS);
+        std::string outcome;
+        if (group >= EQUIPMENT_SLOT_END || classSlot >= MAX_MW_CLASS_SLOTS)
+            outcome = Acore::StringFormat("placed in group {} (no stock group, or the RO class is not seated now)", uint32(group));
+        else if (player->GetItemByPos(INVENTORY_SLOT_BAG_0, group) == item)
+            outcome = Acore::StringFormat("worn in stock slot {} as the RO class's (its choice there)", uint32(group));
+        else if (player->GetClassContainerItem(classSlot, group) != item)
+            outcome = Acore::StringFormat("placed, but in neither stock slot {} nor the RO class's place {}", uint32(group), uint32(group));
+        else
+        {
+            uint8 const oldChoice = player->GetEquipmentChoice(group);
+            InventoryResult choiceResult = EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
+            if (player->GetItemByPos(INVENTORY_SLOT_BAG_0, group) == nullptr)
+            {
+                // The same judgement as PCEquipItem's own wear (its forced scope: the NPC run and PCCantAct were judged for this packet already)
+                std::string reason;
+                {
+                    ROWOWForcedEquipScope forcedScope(player);
+                    choiceResult = player->SetEquipmentChoice(group, uint8(classSlot + 1), &reason);
+                }
+                player->ClearClassRefusalText(); // as the core's rule 2 tail: the result is not sent, so no kept text outlives it
+                if (choiceResult == EQUIP_ERR_OK && player->GetItemByPos(INVENTORY_SLOT_BAG_0, group) == item)
+                {
+                    ROWOW->UpdateWornIndexFromClass(player, *identity);
+                    LOG_INFO("module.ROWOW", "{} ({}): hand router: item {} (entry {}) worn in stock slot {} as the RO class's: stored in its place, then made "
+                        "the group's choice (was choice {}; the stock slot was empty), position {}", player->GetName(), player->GetGUID().GetCounter(),
+                        item->GetGUID().GetCounter(), item->GetEntry(), uint32(group), uint32(oldChoice), requestedPosition);
+                    return;
+                }
+                if (choiceResult == EQUIP_ERR_OK)
+                    choiceResult = EQUIP_ERR_ITEM_NOT_FOUND; // (not expected: SetEquipmentChoice equips the chosen class's container item)
+                LOG_DEBUG("module.ROWOW", "{} ({}): hand router: the choice of group {} for class slot {} was refused ({}: {})", player->GetName(),
+                    player->GetGUID().GetCounter(), uint32(group), uint32(classSlot), uint32(choiceResult), reason);
+            }
+            // PlayerClassEquipment.cpp's PlaceUnnamedEquipItem line for an item put into a class's container place (a copy: the core's group name
+            // table is its own; group 15 is "main hand")
+            ItemTemplate const* proto = item->GetTemplate();
+            ChatHandler(player->GetSession()).PSendSysMessage("{} is now in your {}'s {} slot, which is not the active one.", proto->Name1,
+                sMWClassMgr->GetClassName(player->GetClassSet().slots[classSlot].cls), group == EQUIPMENT_SLOT_MAINHAND ? "main hand" : "off hand");
+            outcome = Acore::StringFormat("stored in the RO class's place {}, not worn (choice {}; {}; the core's line sent)", uint32(group), uint32(oldChoice),
+                player->GetItemByPos(INVENTORY_SLOT_BAG_0, group) != nullptr ? std::string("the stock slot holds another item") :
+                Acore::StringFormat("the choice change was refused: InventoryResult {}", uint32(choiceResult)));
+        }
+        // Fix 1 (review S2): the proof that the router ran (caseso337.sh W9, W9c, W9d, W9e, W9g read the 'hand router: item' prefix)
+        LOG_INFO("module.ROWOW", "{} ({}): hand router: item {} (entry {}) {}, position {}", player->GetName(), player->GetGUID().GetCounter(),
+            item->GetGUID().GetCounter(), item->GetEntry(), outcome, requestedPosition);
+    }
+
     // MW-DEV4 chunk R8b-6 (design check M1, S6): the hand router.  With the filter's quiet refusal gone (IsCarriedItemMoveRefused, R8b-6 D1), a
     // right-click, /equip and /equipslot of RO gear go to the core's own auto-equip (PlaceUnnamedEquipItem, then CanEquipItem with the RO hook), the
     // same judge as a drag.  Two cases keep RO's own hand choice (pc_equipitem: PCEquipItem, the class's group through WearClassEquipmentItem), in the
@@ -364,7 +423,8 @@ namespace
     //   hook refuses it, so it goes to the RO class's group 15 here (the stock slot or its container place), a worn one to the bags (RO's swap, as
     //   .ro wear did: M1, fix 1).  A job with HAND_L (an Assassin, or Lefthand Mastery) is left to the core, which fills the free Off Hand.
     // From a bag place only.  The NPC run's test first (the forced scope skips it in the hook).  Refusals send their own lines, then the silent code
-    // (the item unlocked on the client).  True when this answered the packet
+    // (the item unlocked on the client).  What a placed item's place means: FinishRoutedHandWeapon (MW-DEV4 chunk O-337).  True when this answered
+    // the packet
     bool RouteAutoEquippedHandWeapon(Player* player, Item* item, ROWOWItem const& roItem, uint8 destinationSlot)
     {
         if (ROWOWMod::IsWornIndexFromClass() == false || Player::IsInventoryPos(item->GetBagSlot(), item->GetSlot()) == false ||
@@ -414,9 +474,7 @@ namespace
         InventoryResult result = EQUIP_ERR_OK;
         if (ROWOW->PCEquipItem(player, item, requestedPosition, &result) == true)
         {
-            // Fix 1 (review S2): the proof that the router ran (casesr8b6.sh W9, W9d, W9e read it)
-            LOG_INFO("module.ROWOW", "{} ({}): hand router: item {} (entry {}) worn by RO's hand choice, position {}", player->GetName(),
-                player->GetGUID().GetCounter(), item->GetGUID().GetCounter(), item->GetEntry(), requestedPosition);
+            FinishRoutedHandWeapon(player, item, requestedPosition);
             return true;
         }
         LOG_INFO("module.ROWOW", "{} ({}): hand router: a hand weapon (entry {}, position {}) auto-equipped by the client was not worn (InventoryResult {})", player->GetName(),
