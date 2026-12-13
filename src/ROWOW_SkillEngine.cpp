@@ -1792,7 +1792,7 @@ bool ROWOWMod::SkillCheckConditionCastBegin(Player* sd, uint16 skillID, uint16 s
             for (auto const& teleportByTriggerID : sObjectMgr->GetAllAreaTriggerTeleports())
             {
                 AreaTrigger const* areaTrigger = sObjectMgr->GetAreaTrigger(teleportByTriggerID.first);
-                if (areaTrigger == nullptr || areaTrigger->map != sd->GetMapId())
+                if (areaTrigger == nullptr || areaTrigger->map != DataMapId(sd->GetMapId())) // (An area trigger is data: an astral twin's are its physical map's)
                     continue;
                 int32 warpX = 0, warpY = 0;
                 GetWorldCell(sd->GetMapId(), areaTrigger->x, areaTrigger->y, warpX, warpY);

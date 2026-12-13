@@ -896,7 +896,7 @@ void ROWOWMod::UpdatePlayerNpcScripts(Player* player, uint32 diff)
         {
             int32 x = 0, y = 0;
             GetUnitCell(player, x, y);
-            if (npc->IsInArea(player->GetMapId(), x, y) == false)
+            if (npc->IsInArea(DataMapId(player->GetMapId()), x, y) == false) // (An NPC's map is data: an astral twin's NPCs are its physical map's)
                 continue;
         }
         RunNpcEvent(npc, npcEvent.InstructionIndex, player);
@@ -916,7 +916,7 @@ void ROWOWMod::UpdatePlayerNpcScripts(Player* player, uint32 diff)
     int32 x = 0, y = 0;
     GetUnitCell(player, x, y);
     int32 range = BattleConfig.AreaSize + 1;
-    if (player->GetMapId() != run->Npc->MapID || std::abs(x - run->Npc->X) > range || std::abs(y - run->Npc->Y) > range ||
+    if (DataMapId(player->GetMapId()) != run->Npc->MapID || std::abs(x - run->Npc->X) > range || std::abs(y - run->Npc->Y) > range || // (Data, as above)
         GetMapKey(player->GetMapId(), x, y) != GetMapKey(run->Npc->MapID, run->Npc->X, run->Npc->Y))
         EndNpcRun(player);
 }
@@ -942,6 +942,7 @@ void ROWOWMod::CheckNpcTouchAreas(Player* player)
         return;
     ROWOWIdentity* identity = GetIdentity(player);
     uint32 mapID = player->GetMapId();
+    uint32 const dataMapID = DataMapId(mapID); // The NPCs' areas are data: an astral twin's are its physical map's (NpcTouchMapID stays the true map)
     int32 x = 0, y = 0;
     GetUnitCell(player, x, y);
     if (mapID == identity->NpcTouchMapID && x == identity->NpcTouchX && y == identity->NpcTouchY)
@@ -956,7 +957,7 @@ void ROWOWMod::CheckNpcTouchAreas(Player* player)
     for (size_t npcIndex = 0; npcIndex < identity->OnTouchNpcIDs.size();)
     {
         ROWOWNpc const* npc = GetNpc(identity->OnTouchNpcIDs[npcIndex]);
-        if (npc != nullptr && npc->IsInArea(mapID, x, y) == true)
+        if (npc != nullptr && npc->IsInArea(dataMapID, x, y) == true)
         {
             npcIndex++;
             continue;
@@ -985,7 +986,7 @@ void ROWOWMod::CheckNpcTouchAreas(Player* player)
                 return;
             int32 otherX = 0, otherY = 0;
             GetUnitCell(otherPlayer, otherX, otherY);
-            if (npc->IsInArea(otherPlayer->GetMapId(), otherX, otherY) == true)
+            if (npc->IsInArea(DataMapId(otherPlayer->GetMapId()), otherX, otherY) == true)
                 nextPlayer = otherPlayer;
         });
         int64 labelIndex = npc->Script->GetLabel("OnTouch_");
@@ -1005,9 +1006,9 @@ void ROWOWMod::CheckNpcTouchAreas(Player* player)
     identity->AreaNpcIDs.erase(std::remove_if(identity->AreaNpcIDs.begin(), identity->AreaNpcIDs.end(), [&](uint32 npcID)
     {
         ROWOWNpc const* npc = GetNpc(npcID);
-        return npc == nullptr || npc->IsInArea(mapID, x, y) == false;
+        return npc == nullptr || npc->IsInArea(dataMapID, x, y) == false;
     }), identity->AreaNpcIDs.end());
-    auto npcIDsIter = TouchNpcIDsByMapID.find(mapID);
+    auto npcIDsIter = TouchNpcIDsByMapID.find(dataMapID);
     if (npcIDsIter == TouchNpcIDsByMapID.end() || IsInROForm(player) == false)
         return;
     // A trade holds its items by GUID until both accept, so no script starts on a player in one: its delitem would empty the trade's side
@@ -1021,7 +1022,7 @@ void ROWOWMod::CheckNpcTouchAreas(Player* player)
     for (uint32 npcID : npcIDsIter->second)
     {
         ROWOWNpc const* npc = GetNpc(npcID);
-        if (npc != nullptr && npc->IsInArea(mapID, x, y) == true)
+        if (npc != nullptr && npc->IsInArea(dataMapID, x, y) == true)
             TouchNpcArea(player, npc);
     }
 }
@@ -1298,8 +1299,9 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
         }
         for (ROWOWScriptMobKill const& kill : kills)
             for (auto const& scriptMobByGUID : ScriptMobsByGUID)
-                if (scriptMobByGUID.second.MapID == kill.MapID && (kill.IsAll == true || scriptMobByGUID.second.Event == kill.Event))
-                    killedMobs.emplace_back(kill.MapID, scriptMobByGUID.first);
+                if (scriptMobByGUID.second.MapID == kill.MapID && MapWorlds::GetPlaneOfMap(scriptMobByGUID.second.TrueMapID) == kill.Plane &&
+                    (kill.IsAll == true || scriptMobByGUID.second.Event == kill.Event))
+                    killedMobs.emplace_back(scriptMobByGUID.second.TrueMapID, scriptMobByGUID.first); // The Map it is on (an astral twin's own)
 
         // npc_timerevent: each label the time has passed; after the last the timer stops there
         for (auto timerIter = RunningNpcTimerIDs.begin(); timerIter != RunningNpcTimerIDs.end();)
@@ -1413,7 +1415,7 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
             std::lock_guard<std::mutex> lock(NpcStateMutex);
             ScriptMobsByGUID.erase(killedMob.second);
         }
-        Map* map = sMapMgr->FindBaseNonInstanceMap(GetMapIDOfMapKey(killedMob.first)); // Kills go by map key
+        Map* map = sMapMgr->FindBaseNonInstanceMap(killedMob.first); // The monster's own Map (a true id: an astral twin's monster goes from the twin)
         if (Creature* creature = map != nullptr ? map->GetCreature(killedMob.second) : nullptr)
             creature->DespawnOrUnsummon();
     }
@@ -1527,8 +1529,8 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
             {
                 int32 x = 0, y = 0;
                 GetUnitCell(player, x, y);
-                if (IsInROForm(player) == true && player->IsBeingTeleported() == false && npc->IsInArea(player->GetMapId(), x, y) == true)
-                    touchingPlayers.push_back(player);
+                if (IsInROForm(player) == true && player->IsBeingTeleported() == false && npc->IsInArea(DataMapId(player->GetMapId()), x, y) == true)
+                    touchingPlayers.push_back(player); // (An NPC's map is data)
             });
             for (Player* player : touchingPlayers)
                 TouchNpcArea(player, npc);

@@ -296,7 +296,8 @@ void ROWOWCellRectIndex::Build(std::vector<ROWOWCellRect> const& rects, int32 ma
 
 ROWOWMapGrid const* ROWOWMod::GetMapGrid(uint32 mapID) const
 {
-    auto mapGridIter = MapGridsByMapID.find(mapID);
+    // An astral twin's are its physical map's (DataMapId: the twin is the same ground, cell for cell)
+    auto mapGridIter = MapGridsByMapID.find(DataMapId(mapID));
     if (mapGridIter == MapGridsByMapID.end())
         return nullptr;
     return &mapGridIter->second;

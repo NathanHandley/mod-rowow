@@ -1019,7 +1019,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
         }
         Map* map = nullptr;
         if (player != nullptr)
-            map = player->GetMapId() == mapID ? player->GetMap() : nullptr;
+            map = DataMapId(player->GetMapId()) == DataMapId(mapID) ? player->GetMap() : nullptr; // (A name is data and "this" is the true id: an astral twin is its map)
         else
             map = sMapMgr->FindBaseNonInstanceMap(mapID);
         if (map == nullptr && (mapID == 0 || player != nullptr || IsROMap(mapID) == false))
@@ -1095,16 +1095,25 @@ void ROWOWMod::RegisterNpcScriptCommands()
             int32(GetArgument(arguments, 4, 0)), GetTextArgument(arguments, 5), uint32(GetArgument(arguments, 6, 0)), GetArgument(arguments, 7, 1), GetTextArgument(arguments, 8));
         return ROWOWScriptValue::FromNumber(0);
     });
-    engine->RegisterCommand("mobcount", [this](ROWOWScriptContext&, std::vector<ROWOWScriptValue> const& arguments)
+    // The plane a run's mobcount and killmonster see: the attached player's (on an astral twin, the twin's monsters), physical with none (the
+    // world update's run, whose NPC is on the physical map)
+    auto getRunPlane = [](ROWOWScriptContext const& context) -> uint8
     {
-        // mobcount("<map>","<event>"): the living script monsters of the map with that event ("all" for any); a part of a stitched map its own
+        return context.AttachedPlayer != nullptr ? MapWorlds::GetPlaneOfMap(context.AttachedPlayer->GetMapId()) : uint8(MAP_PLANE_PHYSICAL);
+    };
+    engine->RegisterCommand("mobcount", [this, getRunPlane](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
+    {
+        // mobcount("<map>","<event>"): the living script monsters of the map with that event ("all" for any); a part of a stitched map its own.
+        // The run's plane's only
         uint32 mapID = GetMapKeyByMapName(GetTextArgument(arguments, 0));
+        uint8 plane = getRunPlane(context);
         std::string event = GetTextArgument(arguments, 1);
         bool isAll = ToLower(event) == "all";
         int64 count = 0;
         std::lock_guard<std::mutex> lock(NpcStateMutex);
         for (auto const& scriptMobByGUID : ScriptMobsByGUID)
-            if (scriptMobByGUID.second.MapID == mapID && (isAll == true || scriptMobByGUID.second.Event == event))
+            if (scriptMobByGUID.second.MapID == mapID && MapWorlds::GetPlaneOfMap(scriptMobByGUID.second.TrueMapID) == plane &&
+                (isAll == true || scriptMobByGUID.second.Event == event))
                 count++;
         return ROWOWScriptValue::FromNumber(count);
     });
@@ -1162,35 +1171,39 @@ void ROWOWMod::RegisterNpcScriptCommands()
             default: return Fail(context, fmt::format("invalid getmonsterinfo type {}", type));
         }
     });
-    auto queueKill =[this](uint32 mapID, std::string const& event, bool isAll)
+    auto queueKill =[this](uint32 mapID, uint8 plane, std::string const& event, bool isAll)
     {
         // At once in the world update (the maps idle), as rAthena's: a script that kills a stage's monsters and spawns the next stage's
         // right after must not lose the new ones.  From a map's thread the kill waits for the world update (the monsters can be on another map).
-        // The map is a map key (a part of a stitched map: its own monsters)
+        // The map is a map key (a part of a stitched map: its own monsters), of the run's plane; each monster goes from the Map it is on
         if (IsInNpcWorldUpdate == true)
         {
-            std::vector<ObjectGuid> killedGUIDs;
+            std::vector<std::pair<uint32, ObjectGuid>> killedMobs;
             {
                 std::lock_guard<std::mutex> lock(NpcStateMutex);
                 for (auto scriptMobIter = ScriptMobsByGUID.begin(); scriptMobIter != ScriptMobsByGUID.end();)
                 {
-                    if (scriptMobIter->second.MapID == mapID && (isAll == true || scriptMobIter->second.Event == event))
+                    if (scriptMobIter->second.MapID == mapID && MapWorlds::GetPlaneOfMap(scriptMobIter->second.TrueMapID) == plane &&
+                        (isAll == true || scriptMobIter->second.Event == event))
                     {
-                        killedGUIDs.push_back(scriptMobIter->first);
+                        killedMobs.emplace_back(scriptMobIter->second.TrueMapID, scriptMobIter->first);
                         scriptMobIter = ScriptMobsByGUID.erase(scriptMobIter);
                     }
                     else
                         ++scriptMobIter;
                 }
             }
-            Map* map = sMapMgr->FindBaseNonInstanceMap(GetMapIDOfMapKey(mapID));
-            for (ObjectGuid const& killedGUID : killedGUIDs)
-                if (Creature* creature = map != nullptr ? map->GetCreature(killedGUID) : nullptr)
+            for (auto const& killedMob : killedMobs)
+            {
+                Map* map = sMapMgr->FindBaseNonInstanceMap(killedMob.first);
+                if (Creature* creature = map != nullptr ? map->GetCreature(killedMob.second) : nullptr)
                     creature->DespawnOrUnsummon();
+            }
             return;
         }
         ROWOWScriptMobKill kill;
         kill.MapID = mapID;
+        kill.Plane = plane;
         kill.Event = event;
         kill.IsAll = isAll;
         std::lock_guard<std::mutex> lock(NpcStateMutex);
@@ -1235,7 +1248,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
             mapID = ResolveMapCell(mapName, x, y);
         Map* map = nullptr;
         if (context.AttachedPlayer != nullptr)
-            map = context.AttachedPlayer->GetMapId() == mapID ? context.AttachedPlayer->GetMap() : nullptr;
+            map = DataMapId(context.AttachedPlayer->GetMapId()) == DataMapId(mapID) ? context.AttachedPlayer->GetMap() : nullptr; // (A name is data and "this" is the true id: an astral twin is its map)
         else
             map = sMapMgr->FindBaseNonInstanceMap(mapID);
         auto itemTemplateIDIter = ItemTemplateIDsByItemID.find(itemID);
@@ -1248,17 +1261,17 @@ void ROWOWMod::RegisterNpcScriptCommands()
         MapAddFloorItem(map, item, x, y, ObjectGuid::Empty, ObjectGuid::Empty, ObjectGuid::Empty, ROWOW_FLOORITEM_NO_DROP_CHECK, ROWOW_RO_DIRECTION_COUNT, false);
         return ROWOWScriptValue::FromNumber(0);
     });
-    engine->RegisterCommand("killmonster", [this, queueKill](ROWOWScriptContext&, std::vector<ROWOWScriptValue> const& arguments)
+    engine->RegisterCommand("killmonster", [this, queueKill, getRunPlane](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
-        // killmonster "<map>","<event>"{,<type>}: "All" for every script monster of the map
+        // killmonster "<map>","<event>"{,<type>}: "All" for every script monster of the map (the run's plane's)
         std::string event = GetTextArgument(arguments, 1);
-        queueKill(GetMapKeyByMapName(GetTextArgument(arguments, 0)), event, ToLower(event) == "all");
+        queueKill(GetMapKeyByMapName(GetTextArgument(arguments, 0)), getRunPlane(context), event, ToLower(event) == "all");
         return ROWOWScriptValue::FromNumber(0);
     });
-    engine->RegisterCommand("killmonsterall", [this, queueKill](ROWOWScriptContext&, std::vector<ROWOWScriptValue> const& arguments)
+    engine->RegisterCommand("killmonsterall", [this, queueKill, getRunPlane](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
-        // killmonsterall "<map>": the script monsters of the map (its normal spawns stay)
-        queueKill(GetMapKeyByMapName(GetTextArgument(arguments, 0)), std::string(), true);
+        // killmonsterall "<map>": the script monsters of the map (its normal spawns stay; the run's plane's)
+        queueKill(GetMapKeyByMapName(GetTextArgument(arguments, 0)), getRunPlane(context), std::string(), true);
         return ROWOWScriptValue::FromNumber(0);
     });
 
@@ -1428,7 +1441,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
         int32 x2 = int32(GetArgument(arguments, 3, 0)), y2 = int32(GetArgument(arguments, 4, 0));
         uint32 mapID = ResolveMapArea(GetTextArgument(arguments, 0), x1, y1, x2, y2);
         Map* map = context.AttachedPlayer != nullptr ? context.AttachedPlayer->GetMap() : nullptr;
-        if (map == nullptr || map->GetId() != mapID)
+        if (map == nullptr || DataMapId(map->GetId()) != mapID) // (A name is data: an astral twin is its map)
             return ROWOWScriptValue::FromNumber(0);
         int64 count = 0;
         map->DoForAllPlayers([this, x1, y1, x2, y2, &count](Player* player)
@@ -1962,7 +1975,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
             return Fail(context, "npcskill: stat point or level over the maximum");
         // The NPC is its creature on the player's map (rAthena's npc_id)
         Creature* npcCreature = nullptr;
-        if (context.Npc != nullptr && context.Npc->MapID == player->GetMapId())
+        if (context.Npc != nullptr && context.Npc->MapID == DataMapId(player->GetMapId())) // (An NPC's map is data; an astral twin shares its spawn IDs)
         {
             for (ObjectGuid::LowType spawnID : context.Npc->CreatureSpawnIDs)
             {
@@ -2387,7 +2400,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
         Map* map = nullptr;
         if (IsInNpcWorldUpdate == true)
             map = sMapMgr->FindBaseNonInstanceMap(mapID);
-        else if (context.AttachedPlayer != nullptr && context.AttachedPlayer->GetMapId() == mapID)
+        else if (context.AttachedPlayer != nullptr && DataMapId(context.AttachedPlayer->GetMapId()) == mapID) // (A name is data: an astral twin is its map)
             map = context.AttachedPlayer->GetMap();
         if (map == nullptr)
             return;
@@ -2444,7 +2457,8 @@ void ROWOWMod::RegisterNpcScriptCommands()
     auto getRunMap = [](ROWOWScriptContext& context, uint32 mapID) -> Map*
     {
         if (context.AttachedPlayer != nullptr)
-            return context.AttachedPlayer->IsInWorld() == true && context.AttachedPlayer->GetMapId() == mapID ? context.AttachedPlayer->GetMap() : nullptr;
+            return context.AttachedPlayer->IsInWorld() == true && DataMapId(context.AttachedPlayer->GetMapId()) == DataMapId(mapID) ? context.AttachedPlayer->GetMap() :
+                nullptr; // (An NPC's map is data: on an astral twin, the twin's own creature of it)
         return mapID != 0 ? sMapMgr->FindBaseNonInstanceMap(mapID) : nullptr;
     };
     auto getNpcUnit = [getRunMap](ROWOWScriptContext& context, ROWOWNpc const* npc) -> Unit*
@@ -2553,7 +2567,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
             // it), else the part the player is in
             int32 cellX = int32(GetArgument(arguments, 1, 0));
             int32 cellY = int32(GetArgument(arguments, 2, 0));
-            ROWOWMapPart const* part = context.Npc != nullptr && context.Npc->MapID == player->GetMapId() ? GetMapPart(context.Npc->MapName) : nullptr;
+            ROWOWMapPart const* part = context.Npc != nullptr && context.Npc->MapID == DataMapId(player->GetMapId()) ? GetMapPart(context.Npc->MapName) : nullptr;
             if (part == nullptr)
             {
                 int32 playerX = 0, playerY = 0;
@@ -2887,6 +2901,7 @@ Creature* ROWOWMod::SpawnScriptMob(Map* map, uint32 mobID, int32 x, int32 y, std
     }
     ROWOWScriptMob scriptMob;
     scriptMob.MapID = GetMapKey(map->GetId(), x, y); // A part of a stitched map: mobcount and killmonster by its name are its own
+    scriptMob.TrueMapID = map->GetId(); // An astral twin's monster: its plane's mobcount and killmonster, despawned from the twin
     scriptMob.Event = event;
     std::lock_guard<std::mutex> lock(NpcStateMutex);
     ScriptMobsByGUID[creature->GetGUID()] = scriptMob;

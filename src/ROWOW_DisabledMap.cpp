@@ -147,6 +147,7 @@ namespace
 
     bool IsMapDisabledForPlayer(Player* player, uint32 mapID)
     {
+        // The true id: the core gives an astral twin with no row of its own its physical map's row (DisableMgr::IsDisabledFor), and a twin's own row counts
         return sDisableMgr->IsDisabledFor(DISABLE_TYPE_MAP, mapID, player) == true;
     }
 

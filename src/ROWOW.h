@@ -42,6 +42,7 @@ bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag);
 
 #include "Common.h"
 #include "DatabaseEnvFwd.h"
+#include "MapWorlds.h"
 #include "MoveSplineInitArgs.h"
 #include "ObjectGuid.h"
 #include "Optional.h"
@@ -3114,7 +3115,13 @@ public:
     // RO combatants: an RO monster, or a player in the RO identity form.  Combat between RO combatants follows RO's rules (mod-rowow's
     // port of rAthena's pre-renewal battle code), not WoW's
     bool IsROCombatant(Unit const* unit) const;
-    bool IsROMap(uint32 mapID) const { return MapGridsByMapID.find(mapID) != MapGridsByMapID.end(); }
+    // MergedWorlds (MW-DEV A1a, astral; SHARED.md section 12, rule D448; Integrator T1141): the data map of a WoW map id, the physical map whose RO data
+    // (cells, parts, names, map flags, portals, NPCs, spawn lines, save points) an astral twin (2491 + 10000 = 12491) reads.  A physical map is its own
+    // (MapWorlds::GetDataMapId is pure arithmetic: only 10000-19999 change, and every RO map id and map key is in 1500-2999).  Every lookup of RO data by
+    // a WoW map id goes through it (the accessors below fold for their callers); state kept by map id (a unit's map, a stored spot, a queued skill's map,
+    // a waiting room's) and routing to a Map stay on the true id
+    static uint32 DataMapId(uint32 mapID) { return MapWorlds::GetDataMapId(mapID); }
+    bool IsROMap(uint32 mapID) const { return MapGridsByMapID.find(DataMapId(mapID)) != MapGridsByMapID.end(); } // A twin of an RO map is one too
 
     // The RO monster (mob_db Id) a creature is, or 0 when it isn't an RO monster (RO town NPCs aren't)
     uint32 GetROMobID(Creature const* creature) const;
@@ -3445,7 +3452,8 @@ public:
     bool HasRagnarokContent(Player const* player) const; // The player's client has Ragnarok Online's content (in effect for its session)
     void ApplyContentAtLogin(Player* player); // OnPlayerLoadFromDB: the session's content, and off an RO map without it before the player is placed
     void ApplyContentChange(Player* player); // After .ro content: what the player is shown made right at once, and off an RO map without the content
-    bool GetContentWayOut(Player* player, uint32& mapIDOut, float& xOut, float& yOut, float& zOut, float& oOut); // Off the RO world: its return point, else home
+    // Off the RO world: its return point, else home.  isExactOut: the spot is a stored true id (the return point), for TELE_TO_EXACT_MAP; home is data
+    bool GetContentWayOut(Player* player, uint32& mapIDOut, float& xOut, float& yOut, float& zOut, float& oOut, bool& isExactOut);
     void SendRagnarokContentMissingMessage(Player* player) const; // Why it can't go to Midgard
     bool HandleContentCommand(ChatHandler* handler, std::string const& modeText, std::string const& nameText); // .ro content [on|off|auto] [player or account]
     uint32 GetROFormPowerMask() const; // The core's form power mask for the RO form (Player::SetFormPowerMask): SP alone
@@ -3596,8 +3604,9 @@ public:
     static uint32 GetROStatusClassKey(Player const* player, ROWOWIdentity const& identity);
 
     // The world travel spell: into the RO world (to where the identity last left it, or the start point), or back to where the
-    // character came from
-    bool GetWorldTravelDestination(Player* player, ROWOWPosition& destinationOut);
+    // character came from.  isExactOut: the destination is a stored true id (the last or return position: travel with TELE_TO_EXACT_MAP, A1b), not
+    // data (home, the save point, the start point: no flag, the traveller's plane)
+    bool GetWorldTravelDestination(Player* player, ROWOWPosition& destinationOut, bool& isExactOut);
 
     // An RO death's "return to save point": back to life at the save point with full HP and SP
     void RespawnAtSavePoint(Player* player);

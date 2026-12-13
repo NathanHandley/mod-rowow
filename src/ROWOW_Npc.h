@@ -126,13 +126,15 @@ struct ROWOWNpcAnnouncement
 struct ROWOWScriptMob
 {
     uint32 MapID = 0; // A map key (GetMapKey: a part of a stitched map is a map of its own)
+    uint32 TrueMapID = 0; // The WoW map it is on (an astral twin's own id): its plane, and the Map a killmonster despawns it on
     std::string Event;
 };
 
-// A killmonster for the world update: the script monsters of a map with that event, or all of them
+// A killmonster for the world update: the script monsters of a map with that event, or all of them, on the plane of the run that killed
 struct ROWOWScriptMobKill
 {
     uint32 MapID = 0; // A map key
+    uint8 Plane = 0; // A MapPlane (MapWorlds.h): the attached player's, physical with none
     std::string Event;
     bool IsAll = false;
 };
