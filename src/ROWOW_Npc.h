@@ -102,6 +102,7 @@ struct ROWOWNpcEvent
     uint32 InstructionIndex = 0;
     ObjectGuid PlayerGUID;
     bool IsTouch = false; // An OnTouch label: it runs only if the player is still on the NPC's area (npc_event_dequeue)
+    uint32 TouchMapID = 0; // An OnTouch label's true map (either plane; MW-DEV4 RO-GRID-G, review S1): one queued on the other plane never runs
 };
 
 // A monster a script spawned on a map that isn't loaded yet (an OnInit's monster at startup): it spawns once the map is (world update)
@@ -121,7 +122,8 @@ struct ROWOWPendingScriptMob
 struct ROWOWNpcAnnouncement
 {
     uint32 MapID = 0; // A map key (GetMapKey: a part of a stitched map is its players only), 0 for everyone in the RO form
-    uint8 Plane = MAP_PLANE_PHYSICAL; // The plane of the map it goes to (MapPlane: the run's; MW-DEV4 RO-GRID-G, gap G1), with MapID the true map
+    uint8 Plane = MAP_PLANE_PHYSICAL; // The plane of the map it goes to (MapPlane: the run's; MW-DEV4 RO-GRID-G, gap G1).  MapID stays the data key:
+                                      // the true map is GetMapOfPlane(GetMapIDOfMapKey(MapID), Plane)
     int32 CellX = -1; // bc_area: its source's cell, -1 for the whole map
     int32 CellY = -1;
     std::string Text;

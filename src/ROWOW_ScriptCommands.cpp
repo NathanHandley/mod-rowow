@@ -2406,6 +2406,8 @@ void ROWOWMod::RegisterNpcScriptCommands()
         std::function<void(Player*)> const& action)
     {
         uint32 mapID = ResolveMapArea(mapName, x0, y0, x1, y1);
+        if (mapID == 0) // An unknown name (review N2: on the astral plane 0 would be map 10000; no RO-form player is on map 0)
+            return;
         Map* map = nullptr;
         if (IsInNpcWorldUpdate == true)
             map = sMapMgr->FindBaseNonInstanceMap(MapWorlds::GetMapOfPlane(mapID, getRunPlane(context))); // (The run's plane, gap G1)

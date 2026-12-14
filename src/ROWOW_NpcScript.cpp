@@ -857,6 +857,8 @@ void ROWOWMod::RunPlayerNpcEvent(Player* player, ROWOWNpc const* npc, uint32 ins
         npcEvent.NpcID = npc->ID;
         npcEvent.InstructionIndex = instructionIndex;
         npcEvent.IsTouch = isTouch;
+        if (isTouch == true)
+            npcEvent.TouchMapID = player->GetMapId(); // (The true map: the plane it was touched on, review S1)
         identity->QueuedNpcEvents.push_back(npcEvent);
         return;
     }
@@ -897,6 +899,12 @@ void ROWOWMod::UpdatePlayerNpcScripts(Player* player, uint32 diff)
             int32 x = 0, y = 0;
             GetUnitCell(player, x, y);
             if (npc->IsInArea(DataMapId(player->GetMapId()), x, y) == false) // (An NPC's map is data: an astral twin's NPCs are its physical map's)
+                continue;
+            // MW-DEV4 RO-GRID-G (review S1): and still on the map (so the plane) it was touched on.  A same-cell plane change touches the area
+            // again on the new plane, which queues its own event; the old one would run the label a second time.  Unchanged when neither the
+            // touch map nor the current map is an astral twin: the touch map is then the NPC's map, and on any other physical map the area
+            // test above already failed
+            if (npcEvent.TouchMapID != player->GetMapId())
                 continue;
         }
         RunNpcEvent(npc, npcEvent.InstructionIndex, player);
@@ -948,13 +956,19 @@ void ROWOWMod::CheckNpcTouchAreas(Player* player)
     if (mapID == identity->NpcTouchMapID && x == identity->NpcTouchX && y == identity->NpcTouchY)
         return;
     bool isSameMap = mapID == identity->NpcTouchMapID;
-    // MW-DEV4 RO-GRID-G (gap G1/N3): onto the other plane at the same cell is off the areas it was on (each plane's toucher is its own); on a
-    // physical map the plane never changes
+    // MW-DEV4 RO-GRID-G (gap G1/N3): onto the other plane at the same cell is off the areas it was on (each plane's toucher is its own), in
+    // both directions: an arrival on a physical map from its twin goes off again too (review S2; once per arrival, as any map change).  When
+    // neither the last checked map nor this one is a twin the plane is the same, as before
     bool const isSamePlane = MapWorlds::GetPlaneOfMap(mapID) == MapWorlds::GetPlaneOfMap(identity->NpcTouchMapID);
     uint8 const plane = MapWorlds::GetPlaneOfMap(mapID);
     identity->NpcTouchMapID = mapID;
     identity->NpcTouchX = x;
     identity->NpcTouchY = y;
+    // Review S1: the touches still queued from the other plane are dropped too (a run open across the change): the areas are touched again
+    // here, and an old one must not run after the new one.  (The dequeue's map test covers one that comes off the queue before this check)
+    if (isSamePlane == false)
+        identity->QueuedNpcEvents.erase(std::remove_if(identity->QueuedNpcEvents.begin(), identity->QueuedNpcEvents.end(),
+            [mapID](ROWOWNpcEvent const& npcEvent) { return npcEvent.IsTouch == true && npcEvent.TouchMapID != mapID; }), identity->QueuedNpcEvents.end());
 
     // npc_touchnext_areanpc: off an OnTouch_ area the NPC is free again, and its OnTouch_ goes to another player on the area (on this map
     // only: another map is another thread's)
