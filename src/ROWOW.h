@@ -1618,8 +1618,8 @@ struct ROWOWMobData : public DataMap::Base
     bool IsAttackContinue = false; // state.attack_continue
     ObjectGuid AttackTargetID; // target, with attacktimer: who it's swinging at, empty when not
 
-    // MergedWorlds astral twin of Midgard (no RO cells, so its chase is the core's navmesh path): the targets that path just failed to reach, and
-    // until when (GetTick) each isn't path-searched again or taken as a target.  Never filled anywhere else
+    // MergedWorlds astral twin of Midgard (its chase is the core's navmesh path; the physical map's RO cells only screen targets there): the
+    // targets that path just failed to reach, and until when (GetTick) each isn't path-searched again or taken as a target.  Never filled anywhere else
     std::vector<std::pair<ObjectGuid, uint64>> AstralUnreachable;
 };
 

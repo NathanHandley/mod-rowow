@@ -552,9 +552,10 @@ namespace
         return nodes.size() >= 2;
     }
 
-    // MergedWorlds astral twin (Lane RO review S2): no RO cells there, so ACTIVEPATHSEARCH can't pass over a player the monster can't reach (on a
-    // rock, in water, on a ledge), and each 100 ms think took that player, path-searched the navmesh and dropped it again.  A failed path backs off
-    // that target for a second: no path search for it, and no taking it as a target (MobAISubHardActiveSearch)
+    // MergedWorlds astral twin (Lane RO review S2): the chase there is the navmesh path.  ACTIVEPATHSEARCH runs on the physical map's RO cells
+    // (GetMapGrid folds the twin's id, MapWorlds::GetDataMapId), so a player over a walkable cell passes it even where the navmesh can't reach
+    // them (on a rock, in water, on a ledge), and each 100 ms think took that player, path-searched the navmesh and dropped it again.
+    // A failed path backs off that target for a second: no path search for it, and no taking it as a target (MobAISubHardActiveSearch)
     constexpr uint64 ASTRAL_UNREACHABLE_BACKOFF = 1000; // ms
     constexpr size_t ASTRAL_UNREACHABLE_MAX = 8; // Targets remembered at once, the oldest going first
 
