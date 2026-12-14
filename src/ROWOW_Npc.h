@@ -18,6 +18,7 @@
 #define ROWOW_NPC_H
 
 #include "Common.h"
+#include "MapWorlds.h"
 #include "ObjectGuid.h"
 
 #include "ROWOW_Script.h"
@@ -81,7 +82,10 @@ struct ROWOWNpc
     bool IsHidden = false; // hideonnpc
     ROWOWNpcTimer Timer;
     ObjectGuid TimerPlayerGUID; // The player its timer's labels run with (attachnpctimer, initnpctimer's attach flag), empty for none
-    ObjectGuid TouchingPlayerGUID; // touching_id: the one player its OnTouch_ ran for, until that player leaves the area
+    // touching_id: the one player its OnTouch_ ran for, until that player leaves the area.  One per plane (MapPlane, the toucher's map's; MW-DEV4
+    // RO-GRID-G, gap G1/N3): an astral twin's creature of the NPC is another NPC on the ground, so a twin's toucher doesn't hold the physical map's
+    // area, nor the reverse.  The NPC's script state (IsEnabled, IsHidden, its timer, its variables, its waiting room) stays one for both planes
+    ObjectGuid TouchingPlayerGUIDs[MAX_MAP_PLANES];
 
     bool IsClassless() const { return Sprite == "-1" || Sprite == "FAKE_NPC"; } // class_ < 0: clicked from anywhere (npc_checknear)
     bool IsInArea(uint32 mapID, int32 x, int32 y) const // On its OnTouch area
@@ -117,6 +121,7 @@ struct ROWOWPendingScriptMob
 struct ROWOWNpcAnnouncement
 {
     uint32 MapID = 0; // A map key (GetMapKey: a part of a stitched map is its players only), 0 for everyone in the RO form
+    uint8 Plane = MAP_PLANE_PHYSICAL; // The plane of the map it goes to (MapPlane: the run's; MW-DEV4 RO-GRID-G, gap G1), with MapID the true map
     int32 CellX = -1; // bc_area: its source's cell, -1 for the whole map
     int32 CellY = -1;
     std::string Text;
@@ -143,7 +148,7 @@ struct ROWOWScriptMobKill
 // whole map), go to the destination cell (or a random cell of the destination box, DestX2/DestY2 -1 for none)
 struct ROWOWNpcMapWarp
 {
-    uint32 MapID = 0;
+    uint32 MapID = 0; // The true map (an astral twin's own id: the run's plane; MW-DEV4 RO-GRID-G, gap G1)
     int32 X1 = -1;
     int32 Y1 = -1;
     int32 X2 = -1;

@@ -3011,9 +3011,10 @@ public:
             return false;
         }
         std::lock_guard<std::mutex> lock(ROWOW->NpcStateMutex);
-        handler->PSendSysMessage("{} (id {}): {} {},{} span {},{}; enabled {}, hidden {}, timer {} at {}, touching {}, waiting room {}", npc->FullName, npc->ID,
-            npc->MapName, npc->X, npc->Y, npc->TriggerSpanX, npc->TriggerSpanY, npc->IsEnabled, npc->IsHidden, npc->Timer.IsRunning, npc->Timer.StoppedTick,
-            npc->TouchingPlayerGUID.ToString(), ROWOW->WaitingRoomsByNpcID.count(npc->ID) != 0 ? int64(ROWOW->WaitingRoomsByNpcID[npc->ID].Users.size()) : -1);
+        handler->PSendSysMessage("{} (id {}): {} {},{} span {},{}; enabled {}, hidden {}, timer {} at {}, touching {} (astral {}), waiting room {}", npc->FullName,
+            npc->ID, npc->MapName, npc->X, npc->Y, npc->TriggerSpanX, npc->TriggerSpanY, npc->IsEnabled, npc->IsHidden, npc->Timer.IsRunning, npc->Timer.StoppedTick,
+            npc->TouchingPlayerGUIDs[MAP_PLANE_PHYSICAL].ToString(), npc->TouchingPlayerGUIDs[MAP_PLANE_ASTRAL].ToString(),
+            ROWOW->WaitingRoomsByNpcID.count(npc->ID) != 0 ? int64(ROWOW->WaitingRoomsByNpcID[npc->ID].Users.size()) : -1);
         // ... and your own side of the NPC events: the cell last checked for areas, the areas held, your run and queue
         if (Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr)
         {
