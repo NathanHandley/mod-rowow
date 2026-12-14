@@ -4401,7 +4401,7 @@ bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinat
     // and HandleTravel sends it with TELE_TO_EXACT_MAP, so a physical one is reached on the physical plane whatever the caster's; the save point and
     // the start point are data and take the traveller's plane (Player::ResolveTravelMap).  MW-DEV4 RO-GRID-G (gap G2): so the first pick can be at
     // another plane than the arrival's (a last position on an astral twin, or an astral caster going to the save or start point).  Then the border
-    // is resolved once more at the arrival map's plane (ResolveTravelMap's rule, mirrored here without its log line: review
+    // is resolved once more at the arrival map's plane (Player::ResolveTravelMap itself; its INFO line on a fold is accepted: review
     // N3).  The second pick's spot is taken when it seats another identity whose own spot arrives on that same plane; when the second
     // pick seats the same identity, or its spot would arrive back on another plane (the two picks point at each other), the first pick's spot stays
     // (one re-resolve, never a loop).  The core's own border judgement at the arrival still seats the class.  From a physical caster with a physical
@@ -4452,21 +4452,12 @@ bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinat
         }
         return GetCellPosition(StartMapID, StartCellX, StartCellY, spotOut);
     };
-    auto getArrivalMapID = [player](ROWOWPosition const& spot, bool isExactSpot) -> uint32
+    auto getArrivalMapID = [player](ROWOWPosition const& spot, bool isExactSpot)
     {
-        // Player::ResolveTravelMap's rule (Player.cpp:1942), without its server.mwastral INFO line (review N3: this runs at each CheckCast and
-        // again at HandleTravel, and a twin spot folded for a caster with no astral access logged every time for an unchanged result).  The
-        // departure's TeleportTo still resolves, and logs, once.  Keep in step with the core's
-        uint32 const mapID = spot.MapID;
-        MapEntry const* entry = sMapStore.LookupEntry(mapID);
-        if (entry == nullptr)
-            return mapID;
-        if (MapWorlds::IsAstralMap(mapID) == true)
-            return player->CanEnterAstralMap(mapID) == true ? mapID : MapWorlds::GetDataMapId(mapID);
-        if (isExactSpot == true || entry->IsBattlegroundOrArena() == true || MapWorlds::IsAstralMap(player->GetMapId()) == false)
-            return mapID;
-        uint32 const twinMapID = MapWorlds::GetMapOfPlane(mapID, MAP_PLANE_ASTRAL);
-        return sMapStore.LookupEntry(twinMapID) != nullptr && player->CanEnterAstralMap(twinMapID) == true ? twinMapID : mapID;
+        // The core's rule itself (Player::ResolveTravelMap), not a copy: it logs a server.mwastral INFO line when it folds a twin spot, at
+        // each CheckCast and HandleTravel (review N3: accepted, the result is unchanged; a quiet core variant would be Lane Core's)
+        uint32 options = isExactSpot == true ? uint32(TELE_TO_EXACT_MAP) : 0;
+        return player->ResolveTravelMap(spot.MapID, options);
     };
     ObjectGuid::LowType seatedID = 0;
     if (pickAt(StartMapID, seatedID, destinationOut, isExactOut) == false)
