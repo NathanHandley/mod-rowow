@@ -653,8 +653,12 @@ void ROWOWMod::MoveSavedSpotsOffStitchedMaps()
     if (partsByFormerMapID.empty() == true)
         return;
     std::string formerMapIDsText;
+    std::string twinFormerMapIDsText; // MW-DEV4 RO-GRID-G (gap G3, review N5): the former maps' astral twins too, for the spots stored as true ids
     for (auto const& partByFormerMapID : partsByFormerMapID)
+    {
         formerMapIDsText += (formerMapIDsText.empty() == true ? "" : ",") + std::to_string(partByFormerMapID.first);
+        twinFormerMapIDsText += "," + std::to_string(MapWorlds::GetMapOfPlane(partByFormerMapID.first, MAP_PLANE_ASTRAL));
+    }
 
     // The stitched map's position of a former map's spot (one off the part goes to the nearest cell of it; false when there's no position there)
     auto getStitchedPosition = [this, &partsByFormerMapID](uint32 formerMapID, float x, float y, ROWOWPosition& positionOut)
@@ -674,33 +678,37 @@ void ROWOWMod::MoveSavedSpotsOffStitchedMaps()
     auto getMapID = [](Field const& field) { return field.Get<uint32>(); };
     auto getSignedMapID = [](Field const& field) { return uint32(std::max<int32>(0, field.Get<int32>())); };
     uint32 movedCount = 0;
+    // hasTwins: the column holds true ids (where the character stood: SHARED 12's stored-place rule), so a former map's astral twin goes to the
+    // stitched map's twin, the same spot (MW-DEV4 RO-GRID-G, gap G3).  The others hold data ids (home binds, save points) and match physical ids only
     auto moveSpots = [&](char const* tableName, char const* keyColumn, char const* mapColumn, char const* xColumn, char const* yColumn, char const* zColumn,
-        uint32 (*readMapID)(Field const&))
+        uint32 (*readMapID)(Field const&), bool hasTwins)
     {
-        QueryResult result = CharacterDatabase.Query("SELECT `{}`, `{}`, `{}`, `{}` FROM `{}` WHERE `{}` IN ({})", keyColumn, mapColumn, xColumn, yColumn, tableName,
-            mapColumn, formerMapIDsText);
+        QueryResult result = CharacterDatabase.Query("SELECT `{}`, `{}`, `{}`, `{}` FROM `{}` WHERE `{}` IN ({}{})", keyColumn, mapColumn, xColumn, yColumn, tableName,
+            mapColumn, formerMapIDsText, hasTwins == true ? twinFormerMapIDsText : std::string());
         if (!result)
             return;
         do
         {
             Field* fields = result->Fetch();
-            uint32 formerMapID = readMapID(fields[1]);
+            uint32 storedMapID = readMapID(fields[1]);
+            uint32 formerMapID = DataMapId(storedMapID);
             ROWOWPosition position;
             if (partsByFormerMapID.count(formerMapID) == 0 || getStitchedPosition(formerMapID, fields[2].Get<float>(), fields[3].Get<float>(), position) == false)
                 continue;
-            CharacterDatabase.DirectExecute("UPDATE `{}` SET `{}` = {}, `{}` = {}, `{}` = {}, `{}` = {} WHERE `{}` = {} AND `{}` = {}", tableName, mapColumn, position.MapID,
-                xColumn, position.X, yColumn, position.Y, zColumn, position.Z, keyColumn, fields[0].Get<uint32>(), mapColumn, formerMapID);
+            CharacterDatabase.DirectExecute("UPDATE `{}` SET `{}` = {}, `{}` = {}, `{}` = {}, `{}` = {} WHERE `{}` = {} AND `{}` = {}", tableName, mapColumn,
+                MapWorlds::GetMapOfPlane(position.MapID, MapWorlds::GetPlaneOfMap(storedMapID)), xColumn, position.X, yColumn, position.Y, zColumn, position.Z, keyColumn,
+                fields[0].Get<uint32>(), mapColumn, storedMapID);
             movedCount++;
         } while (result->NextRow());
     };
-    moveSpots("characters", "guid", "map", "position_x", "position_y", "position_z", getSmallMapID);
-    moveSpots("character_homebind", "guid", "mapId", "posX", "posY", "posZ", getSmallMapID);
-    moveSpots("corpse", "guid", "mapId", "posX", "posY", "posZ", getSmallMapID);
-    moveSpots("character_entry_point", "guid", "joinMapId", "joinX", "joinY", "joinZ", getMapID); // Where leaving a battleground or dungeon finder group goes
-    moveSpots("mod_rowow_identity", "guid", "save_map", "save_x", "save_y", "save_z", getSignedMapID);
-    moveSpots("mod_rowow_identity", "guid", "last_map", "last_x", "last_y", "last_z", getSignedMapID);
-    moveSpots("mod_rowow_identity", "guid", "return_map", "return_x", "return_y", "return_z", getSignedMapID);
-    moveSpots("mod_rowow_identity_tether", "guid", "map", "x", "y", "z", getMapID); // The return tether's spot (ROWOW_ReturnTether.cpp)
+    moveSpots("characters", "guid", "map", "position_x", "position_y", "position_z", getSmallMapID, true);
+    moveSpots("character_homebind", "guid", "mapId", "posX", "posY", "posZ", getSmallMapID, false);
+    moveSpots("corpse", "guid", "mapId", "posX", "posY", "posZ", getSmallMapID, true);
+    moveSpots("character_entry_point", "guid", "joinMapId", "joinX", "joinY", "joinZ", getMapID, true); // Where leaving a battleground or dungeon finder group goes
+    moveSpots("mod_rowow_identity", "guid", "save_map", "save_x", "save_y", "save_z", getSignedMapID, false);
+    moveSpots("mod_rowow_identity", "guid", "last_map", "last_x", "last_y", "last_z", getSignedMapID, true);
+    moveSpots("mod_rowow_identity", "guid", "return_map", "return_x", "return_y", "return_z", getSignedMapID, true);
+    moveSpots("mod_rowow_identity_tether", "guid", "map", "x", "y", "z", getMapID, true); // The return tether's spot (ROWOW_ReturnTether.cpp)
 
     // Memo points are cells of their map
     if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `slot`, `map`, `x`, `y` FROM `mod_rowow_identity_memo` WHERE `map` IN ({})", formerMapIDsText))
@@ -843,17 +851,23 @@ void ROWOWMod::MoveSavedSpotsOnMovedParts()
         auto getSmallMapID = [](Field const& field) { return uint32(field.Get<uint16>()); };
         auto getMapID = [](Field const& field) { return field.Get<uint32>(); };
         auto getSignedMapID = [](Field const& field) { return uint32(std::max<int32>(0, field.Get<int32>())); };
-        auto moveSpots = [&](char const* tableName, char const* keyColumn, char const* mapColumn, char const* xColumn, char const* yColumn, uint32 (*readMapID)(Field const&))
+        // hasTwins: a column of true ids (MoveSavedSpotsOffStitchedMaps): a moved map's astral twin moves the same (MW-DEV4 RO-GRID-G, gap G3).  The
+        // twin keeps its id; only the position moves, by its physical map's part
+        std::string twinMovedMapIDsText;
+        for (auto const& partMovesByMap : partMovesByMapID)
+            twinMovedMapIDsText += "," + std::to_string(MapWorlds::GetMapOfPlane(partMovesByMap.first, MAP_PLANE_ASTRAL));
+        auto moveSpots = [&](char const* tableName, char const* keyColumn, char const* mapColumn, char const* xColumn, char const* yColumn, uint32 (*readMapID)(Field const&),
+            bool hasTwins)
         {
-            QueryResult result = CharacterDatabase.Query("SELECT `{}`, `{}`, `{}`, `{}` FROM `{}` WHERE `{}` IN ({})", keyColumn, mapColumn, xColumn, yColumn, tableName, mapColumn,
-                movedMapIDsText);
+            QueryResult result = CharacterDatabase.Query("SELECT `{}`, `{}`, `{}`, `{}` FROM `{}` WHERE `{}` IN ({}{})", keyColumn, mapColumn, xColumn, yColumn, tableName, mapColumn,
+                movedMapIDsText, hasTwins == true ? twinMovedMapIDsText : std::string());
             if (!result)
                 return;
             do
             {
                 Field* fields = result->Fetch();
                 uint32 mapID = readMapID(fields[1]);
-                auto partMovesIter = partMovesByMapID.find(mapID);
+                auto partMovesIter = partMovesByMapID.find(DataMapId(mapID));
                 if (partMovesIter == partMovesByMapID.end() || partMovesIter->second.empty() == true)
                     continue;
                 float x = fields[2].Get<float>();
@@ -873,13 +887,13 @@ void ROWOWMod::MoveSavedSpotsOnMovedParts()
                 movedCount++;
             } while (result->NextRow());
         };
-        moveSpots("characters", "guid", "map", "position_x", "position_y", getSmallMapID);
-        moveSpots("character_homebind", "guid", "mapId", "posX", "posY", getSmallMapID);
-        moveSpots("corpse", "guid", "mapId", "posX", "posY", getSmallMapID);
-        moveSpots("character_entry_point", "guid", "joinMapId", "joinX", "joinY", getMapID);
-        moveSpots("mod_rowow_identity", "guid", "save_map", "save_x", "save_y", getSignedMapID);
-        moveSpots("mod_rowow_identity", "guid", "last_map", "last_x", "last_y", getSignedMapID);
-        moveSpots("mod_rowow_identity", "guid", "return_map", "return_x", "return_y", getSignedMapID);
+        moveSpots("characters", "guid", "map", "position_x", "position_y", getSmallMapID, true);
+        moveSpots("character_homebind", "guid", "mapId", "posX", "posY", getSmallMapID, false);
+        moveSpots("corpse", "guid", "mapId", "posX", "posY", getSmallMapID, true);
+        moveSpots("character_entry_point", "guid", "joinMapId", "joinX", "joinY", getMapID, true);
+        moveSpots("mod_rowow_identity", "guid", "save_map", "save_x", "save_y", getSignedMapID, false);
+        moveSpots("mod_rowow_identity", "guid", "last_map", "last_x", "last_y", getSignedMapID, true);
+        moveSpots("mod_rowow_identity", "guid", "return_map", "return_x", "return_y", getSignedMapID, true);
 
         // Memo points are cells of the stitched map
         if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `slot`, `map`, `x`, `y` FROM `mod_rowow_identity_memo` WHERE `map` IN ({})", movedMapIDsText))
@@ -4385,51 +4399,84 @@ bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinat
     // point.  MW-DEV chunk R3's fix batch (R3-REVIEW S5, R3-BUILD L4, kept): the plane is the training ground map's (StartMapID), not the caster's.
     // Player::TeleportTo judges the border at the resolved map's world and plane.  MW-DEV4 RO-GRID (review S3): the last position is a stored true id
     // and HandleTravel sends it with TELE_TO_EXACT_MAP, so a physical one is reached on the physical plane whatever the caster's; the save point and
-    // the start point are data and take the traveller's plane (Player::ResolveTravelMap).  So the pick here can still be at another plane than the
-    // arrival's when the last position is an astral twin, or when an astral caster goes to the save or start point (gap G2: the pick decides which
-    // identity's spot, and the core's own border judgement at the arrival seats the class; harmless).  (If the remembered set changes between the
-    // cast and the departure, the border may seat another class: the character then lands at this identity's spot and the arrival puts the seated
-    // one's identity in use; harmless)
-    ROWOWPosition lastPosition;
-    ROWOWPosition savePoint;
-    bool isMade = false;
-    MWBorderResolution resolution;
-    player->ResolveBorderSet(uint8(MW_WORLD_MIDGARD), MapWorlds::GetPlaneOfMap(StartMapID), StartMapID, resolution);
-    ObjectGuid::LowType const seatedID = resolution.step != MW_BORDER_STEP_NONE && resolution.primary.IsSet() && resolution.primary.world == MW_WORLD_MIDGARD ?
-        GetClassLinkInMemory(player, resolution.primary.id) : 0;
-    if (seatedID != 0 && seatedID == identity->IdentityID)
+    // the start point are data and take the traveller's plane (Player::ResolveTravelMap).  MW-DEV4 RO-GRID-G (gap G2): so the first pick can be at
+    // another plane than the arrival's (a last position on an astral twin, or an astral caster going to the save or start point).  Then the border
+    // is resolved once more at the arrival map's plane (Player::ResolveTravelMap itself; its INFO line on a fold is accepted: review
+    // N3).  The second pick's spot is taken when it seats another identity whose own spot arrives on that same plane; when the second
+    // pick seats the same identity, or its spot would arrive back on another plane (the two picks point at each other), the first pick's spot stays
+    // (one re-resolve, never a loop).  The core's own border judgement at the arrival still seats the class.  From a physical caster with a physical
+    // spot the arrival is the first pick's plane, so nothing is resolved again.  (If the remembered set changes between the cast and the departure,
+    // the border may seat another class: the character then lands at this identity's spot and the arrival puts the seated one's identity in use;
+    // harmless)
+    auto pickAt = [this, player, identity](uint32 mapID, ObjectGuid::LowType& seatedIDOut, ROWOWPosition& spotOut, bool& isExactSpotOut)
     {
-        isMade = identity->Exists;
-        lastPosition = identity->LastPosition;
-        savePoint = identity->SavePoint;
-    }
-    else if (seatedID != 0)
-    {
-        if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"))
+        isExactSpotOut = false;
+        ROWOWPosition lastPosition;
+        ROWOWPosition savePoint;
+        bool isMade = false;
+        MWBorderResolution resolution;
+        player->ResolveBorderSet(uint8(MW_WORLD_MIDGARD), MapWorlds::GetPlaneOfMap(mapID), mapID, resolution);
+        seatedIDOut = resolution.step != MW_BORDER_STEP_NONE && resolution.primary.IsSet() && resolution.primary.world == MW_WORLD_MIDGARD ?
+            GetClassLinkInMemory(player, resolution.primary.id) : 0;
+        if (seatedIDOut != 0 && seatedIDOut == identity->IdentityID)
         {
-            if (auto summaryIter = summaries->ByID.find(seatedID); summaryIter != summaries->ByID.end())
+            isMade = identity->Exists;
+            lastPosition = identity->LastPosition;
+            savePoint = identity->SavePoint;
+        }
+        else if (seatedIDOut != 0)
+        {
+            if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"))
             {
-                isMade = true;
-                lastPosition = summaryIter->second.LastPosition;
-                savePoint = summaryIter->second.SavePoint;
+                if (auto summaryIter = summaries->ByID.find(seatedIDOut); summaryIter != summaries->ByID.end())
+                {
+                    isMade = true;
+                    lastPosition = summaryIter->second.LastPosition;
+                    savePoint = summaryIter->second.SavePoint;
+                }
             }
         }
-    }
-    if (isMade == true && lastPosition.IsSet == true)
+        if (isMade == true && lastPosition.IsSet == true)
+        {
+            if (HasMapFlag(GetPositionMapKey(lastPosition), "nosave") == false)
+            {
+                spotOut = lastPosition;
+                isExactSpotOut = true; // A stored place (a true id)
+                return true;
+            }
+            if (savePoint.IsSet == true)
+            {
+                spotOut = savePoint;
+                return true;
+            }
+        }
+        return GetCellPosition(StartMapID, StartCellX, StartCellY, spotOut);
+    };
+    auto getArrivalMapID = [player](ROWOWPosition const& spot, bool isExactSpot)
     {
-        if (HasMapFlag(GetPositionMapKey(lastPosition), "nosave") == false)
-        {
-            destinationOut = lastPosition;
-            isExactOut = true; // A stored place (a true id)
-            return true;
-        }
-        if (savePoint.IsSet == true)
-        {
-            destinationOut = savePoint;
-            return true;
-        }
-    }
-    return GetCellPosition(StartMapID, StartCellX, StartCellY, destinationOut);
+        // The core's rule itself (Player::ResolveTravelMap), not a copy: it logs a server.mwastral INFO line when it folds a twin spot, at
+        // each CheckCast and HandleTravel (review N3: accepted, the result is unchanged; a quiet core variant would be Lane Core's)
+        uint32 options = isExactSpot == true ? uint32(TELE_TO_EXACT_MAP) : 0;
+        return player->ResolveTravelMap(spot.MapID, options);
+    };
+    ObjectGuid::LowType seatedID = 0;
+    if (pickAt(StartMapID, seatedID, destinationOut, isExactOut) == false)
+        return false;
+    uint32 const arrivalMapID = getArrivalMapID(destinationOut, isExactOut);
+    uint8 const arrivalPlane = MapWorlds::GetPlaneOfMap(arrivalMapID);
+    if (arrivalPlane == MapWorlds::GetPlaneOfMap(StartMapID) || MapWorlds::GetWorldOfMap(arrivalMapID) != uint8(MW_WORLD_MIDGARD))
+        return true;
+    ObjectGuid::LowType secondSeatedID = 0;
+    ROWOWPosition secondSpot;
+    bool isSecondExact = false;
+    if (pickAt(arrivalMapID, secondSeatedID, secondSpot, isSecondExact) == false || secondSeatedID == seatedID ||
+        MapWorlds::GetPlaneOfMap(getArrivalMapID(secondSpot, isSecondExact)) != arrivalPlane)
+        return true; // The first pick's spot
+    LOG_DEBUG("module.ROWOW", "World Travel: {} ({}) arrives on map {}, a plane its first pick wasn't judged at: identity {}'s spot on map {} instead of identity {}'s on map {}",
+        player->GetName(), player->GetGUID().GetCounter(), arrivalMapID, secondSeatedID, secondSpot.MapID, seatedID, destinationOut.MapID);
+    destinationOut = secondSpot;
+    isExactOut = isSecondExact;
+    return true;
 }
 
 void ROWOWMod::RespawnAtSavePoint(Player* player)

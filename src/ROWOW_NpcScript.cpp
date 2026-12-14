@@ -857,6 +857,8 @@ void ROWOWMod::RunPlayerNpcEvent(Player* player, ROWOWNpc const* npc, uint32 ins
         npcEvent.NpcID = npc->ID;
         npcEvent.InstructionIndex = instructionIndex;
         npcEvent.IsTouch = isTouch;
+        if (isTouch == true)
+            npcEvent.TouchMapID = player->GetMapId(); // (The true map: the plane it was touched on, review S1)
         identity->QueuedNpcEvents.push_back(npcEvent);
         return;
     }
@@ -897,6 +899,12 @@ void ROWOWMod::UpdatePlayerNpcScripts(Player* player, uint32 diff)
             int32 x = 0, y = 0;
             GetUnitCell(player, x, y);
             if (npc->IsInArea(DataMapId(player->GetMapId()), x, y) == false) // (An NPC's map is data: an astral twin's NPCs are its physical map's)
+                continue;
+            // MW-DEV4 RO-GRID-G (review S1): and still on the map (so the plane) it was touched on.  A same-cell plane change touches the area
+            // again on the new plane, which queues its own event; the old one would run the label a second time.  Unchanged when neither the
+            // touch map nor the current map is an astral twin: the touch map is then the NPC's map, and on any other physical map the area
+            // test above already failed
+            if (npcEvent.TouchMapID != player->GetMapId())
                 continue;
         }
         RunNpcEvent(npc, npcEvent.InstructionIndex, player);
@@ -948,16 +956,26 @@ void ROWOWMod::CheckNpcTouchAreas(Player* player)
     if (mapID == identity->NpcTouchMapID && x == identity->NpcTouchX && y == identity->NpcTouchY)
         return;
     bool isSameMap = mapID == identity->NpcTouchMapID;
+    // MW-DEV4 RO-GRID-G (gap G1/N3): onto the other plane at the same cell is off the areas it was on (each plane's toucher is its own), in
+    // both directions: an arrival on a physical map from its twin goes off again too (review S2; once per arrival, as any map change).  When
+    // neither the last checked map nor this one is a twin the plane is the same, as before
+    bool const isSamePlane = MapWorlds::GetPlaneOfMap(mapID) == MapWorlds::GetPlaneOfMap(identity->NpcTouchMapID);
+    uint8 const plane = MapWorlds::GetPlaneOfMap(mapID);
     identity->NpcTouchMapID = mapID;
     identity->NpcTouchX = x;
     identity->NpcTouchY = y;
+    // Review S1: the touches still queued from the other plane are dropped too (a run open across the change): the areas are touched again
+    // here, and an old one must not run after the new one.  (The dequeue's map test covers one that comes off the queue before this check)
+    if (isSamePlane == false)
+        identity->QueuedNpcEvents.erase(std::remove_if(identity->QueuedNpcEvents.begin(), identity->QueuedNpcEvents.end(),
+            [mapID](ROWOWNpcEvent const& npcEvent) { return npcEvent.IsTouch == true && npcEvent.TouchMapID != mapID; }), identity->QueuedNpcEvents.end());
 
     // npc_touchnext_areanpc: off an OnTouch_ area the NPC is free again, and its OnTouch_ goes to another player on the area (on this map
     // only: another map is another thread's)
     for (size_t npcIndex = 0; npcIndex < identity->OnTouchNpcIDs.size();)
     {
         ROWOWNpc const* npc = GetNpc(identity->OnTouchNpcIDs[npcIndex]);
-        if (npc != nullptr && npc->IsInArea(dataMapID, x, y) == true)
+        if (npc != nullptr && isSamePlane == true && npc->IsInArea(dataMapID, x, y) == true)
         {
             npcIndex++;
             continue;
@@ -969,10 +987,13 @@ void ROWOWMod::CheckNpcTouchAreas(Player* player)
         {
             std::lock_guard<std::mutex> lock(NpcStateMutex);
             ROWOWNpc* touchedNpc = NpcsByID[npc->ID - 1].get();
-            if (touchedNpc->TouchingPlayerGUID == player->GetGUID())
+            for (ObjectGuid& touchingPlayerGUID : touchedNpc->TouchingPlayerGUIDs) // (The plane it held it on: it may have changed plane)
             {
-                touchedNpc->TouchingPlayerGUID.Clear();
-                wasTouching = true;
+                if (touchingPlayerGUID == player->GetGUID())
+                {
+                    touchingPlayerGUID.Clear();
+                    wasTouching = true;
+                }
             }
         }
         if (wasTouching == false || isSameMap == false || player->GetMap() == nullptr)
@@ -994,7 +1015,7 @@ void ROWOWMod::CheckNpcTouchAreas(Player* player)
             continue;
         {
             std::lock_guard<std::mutex> lock(NpcStateMutex);
-            NpcsByID[npc->ID - 1]->TouchingPlayerGUID = nextPlayer->GetGUID();
+            NpcsByID[npc->ID - 1]->TouchingPlayerGUIDs[plane] = nextPlayer->GetGUID(); // (Same map: the same plane)
         }
         ROWOWIdentity* nextIdentity = GetIdentity(nextPlayer);
         if (std::find(nextIdentity->OnTouchNpcIDs.begin(), nextIdentity->OnTouchNpcIDs.end(), npc->ID) == nextIdentity->OnTouchNpcIDs.end())
@@ -1006,7 +1027,7 @@ void ROWOWMod::CheckNpcTouchAreas(Player* player)
     identity->AreaNpcIDs.erase(std::remove_if(identity->AreaNpcIDs.begin(), identity->AreaNpcIDs.end(), [&](uint32 npcID)
     {
         ROWOWNpc const* npc = GetNpc(npcID);
-        return npc == nullptr || npc->IsInArea(dataMapID, x, y) == false;
+        return npc == nullptr || isSamePlane == false || npc->IsInArea(dataMapID, x, y) == false;
     }), identity->AreaNpcIDs.end());
     auto npcIDsIter = TouchNpcIDsByMapID.find(dataMapID);
     if (npcIDsIter == TouchNpcIDsByMapID.end() || IsInROForm(player) == false)
@@ -1045,7 +1066,8 @@ void ROWOWMod::TouchNpcArea(Player* player, ROWOWNpc const* npc)
     {
         std::lock_guard<std::mutex> lock(NpcStateMutex);
         ROWOWNpc* touchedNpc = NpcsByID[npc->ID - 1].get();
-        if (touchedNpc->IsEnabled == false || touchedNpc->TouchingPlayerGUID.IsEmpty() == false)
+        ObjectGuid& touchingPlayerGUID = touchedNpc->TouchingPlayerGUIDs[MapWorlds::GetPlaneOfMap(player->GetMapId())]; // (Its plane's toucher, gap G1/N3)
+        if (touchedNpc->IsEnabled == false || touchingPlayerGUID.IsEmpty() == false)
             return;
         if (std::find(identity->OnTouchNpcIDs.begin(), identity->OnTouchNpcIDs.end(), npc->ID) != identity->OnTouchNpcIDs.end())
             return;
@@ -1053,7 +1075,7 @@ void ROWOWMod::TouchNpcArea(Player* player, ROWOWNpc const* npc)
         {
             if (IsHidingFromNpcs(player) == true)
                 return;
-            touchedNpc->TouchingPlayerGUID = player->GetGUID();
+            touchingPlayerGUID = player->GetGUID();
         }
     }
     if (touchLabelIndex >= 0)
@@ -1080,8 +1102,10 @@ void ROWOWMod::ForgetNpcTouches(Player* player)
     {
         std::lock_guard<std::mutex> lock(NpcStateMutex);
         for (uint32 npcID : identity->OnTouchNpcIDs)
-            if (npcID != 0 && npcID <= NpcsByID.size() && NpcsByID[npcID - 1]->TouchingPlayerGUID == player->GetGUID())
-                NpcsByID[npcID - 1]->TouchingPlayerGUID.Clear();
+            if (npcID != 0 && npcID <= NpcsByID.size())
+                for (ObjectGuid& touchingPlayerGUID : NpcsByID[npcID - 1]->TouchingPlayerGUIDs)
+                    if (touchingPlayerGUID == player->GetGUID())
+                        touchingPlayerGUID.Clear();
     }
     identity->OnTouchNpcIDs.clear();
     identity->AreaNpcIDs.clear();
@@ -1393,7 +1417,8 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
             continue;
         }
         uint32 mapID = GetMapIDOfMapKey(announcement.MapID);
-        if (Map* map = sMapMgr->FindBaseNonInstanceMap(mapID))
+        // The run's plane (MW-DEV4 RO-GRID-G, gap G1): a physical announcement never reaches an astral twin's players, nor the reverse
+        if (Map* map = sMapMgr->FindBaseNonInstanceMap(MapWorlds::GetMapOfPlane(mapID, announcement.Plane)))
         {
             map->DoForAllPlayers([this, &announcement, mapID](Player* player)
             {
@@ -1468,22 +1493,26 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
     }
 
     // map_getmapdata(m)->users for getmapusers, as of now (the map threads read it until the next update), by map key: a stitched map's parts
-    // count their own players too
+    // count their own players too.  MW-DEV4 RO-GRID-G (gap G1): each plane's own, by the key on that plane (MapWorlds::GetMapOfPlane: a map key is
+    // 1500-2999, so its astral twin's is key + MAP_ASTRAL_ID_OFFSET); a physical map's count is under its key as before
     {
         std::unordered_map<uint32, uint32> mapUserCounts;
         for (auto const& mapGridByMapID : MapGridsByMapID)
         {
-            Map* map = sMapMgr->FindBaseNonInstanceMap(mapGridByMapID.first);
-            if (map == nullptr)
-                continue;
-            mapUserCounts[mapGridByMapID.first] = uint32(map->GetPlayers().getSize());
-            if (MapPartsByMapID.find(mapGridByMapID.first) != MapPartsByMapID.end())
-                map->DoForAllPlayers([this, &mapUserCounts](Player* player)
-                {
-                    uint32 mapKey = GetUnitMapKey(player);
-                    if (mapKey != player->GetMapId())
-                        mapUserCounts[mapKey]++;
-                });
+            for (uint8 plane = MAP_PLANE_PHYSICAL; plane < MAX_MAP_PLANES; plane++)
+            {
+                Map* map = sMapMgr->FindBaseNonInstanceMap(MapWorlds::GetMapOfPlane(mapGridByMapID.first, plane));
+                if (map == nullptr)
+                    continue;
+                mapUserCounts[MapWorlds::GetMapOfPlane(mapGridByMapID.first, plane)] = uint32(map->GetPlayers().getSize());
+                if (MapPartsByMapID.find(mapGridByMapID.first) != MapPartsByMapID.end())
+                    map->DoForAllPlayers([this, &mapUserCounts, plane](Player* player)
+                    {
+                        uint32 mapKey = GetUnitMapKey(player);
+                        if (mapKey != DataMapId(player->GetMapId())) // (A key is data)
+                            mapUserCounts[MapWorlds::GetMapOfPlane(mapKey, plane)]++;
+                    });
+            }
         }
         std::lock_guard<std::mutex> lock(NpcStateMutex);
         MapUserCounts.swap(mapUserCounts);
@@ -1506,14 +1535,14 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
     }
 
     // The creatures of NPCs scripts showed or hid (the maps aren't updating now).  An NPC enabled or shown with an OnTouch area touches the
-    // players already standing on it (npc_enable's npc_enable_sub): the Knight's patience test, the Dancer's steps
+    // players already standing on it (npc_enable's npc_enable_sub): the Knight's patience test, the Dancer's steps.  MW-DEV4 RO-GRID-G (gap G1):
+    // on both planes.  The NPC's state is one for both (enabled, hidden), and an astral twin loads the physical map's creature rows with the same
+    // spawn ids (Creature::IsSharedSpawn), so the twin's creature of the NPC is found by the same spawn ids on the twin's Map (one not loaded: none,
+    // and OnCreatureAddWorld hides it when it loads)
     for (uint32 npcID : visibilityChangedIDs)
     {
         ROWOWNpc const* npc = GetNpc(npcID);
         if (npc == nullptr || npc->MapID == 0)
-            continue;
-        Map* map = sMapMgr->FindBaseNonInstanceMap(npc->MapID);
-        if (map == nullptr)
             continue;
         bool isVisible = false;
         bool isEnabled = false;
@@ -1522,26 +1551,32 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
             isVisible = npc->IsEnabled == true && npc->IsHidden == false;
             isEnabled = npc->IsEnabled;
         }
-        if (isEnabled == true && npc->TriggerSpanX >= 0 && npc->TriggerSpanY >= 0 && npc->Script != nullptr)
+        for (uint8 plane = MAP_PLANE_PHYSICAL; plane < MAX_MAP_PLANES; plane++)
         {
-            std::vector<Player*> touchingPlayers;
-            map->DoForAllPlayers([this, npc, &touchingPlayers](Player* player)
+            Map* map = sMapMgr->FindBaseNonInstanceMap(MapWorlds::GetMapOfPlane(npc->MapID, plane));
+            if (map == nullptr)
+                continue;
+            if (isEnabled == true && npc->TriggerSpanX >= 0 && npc->TriggerSpanY >= 0 && npc->Script != nullptr)
             {
-                int32 x = 0, y = 0;
-                GetUnitCell(player, x, y);
-                if (IsInROForm(player) == true && player->IsBeingTeleported() == false && npc->IsInArea(DataMapId(player->GetMapId()), x, y) == true)
-                    touchingPlayers.push_back(player); // (An NPC's map is data)
-            });
-            for (Player* player : touchingPlayers)
-                TouchNpcArea(player, npc);
-        }
-        if (npc->CreatureSpawnIDs.empty() == true)
-            continue;
-        for (ObjectGuid::LowType spawnID : npc->CreatureSpawnIDs)
-        {
-            auto creatureRange = map->GetCreatureBySpawnIdStore().equal_range(spawnID);
-            for (auto creatureIter = creatureRange.first; creatureIter != creatureRange.second; ++creatureIter)
-                creatureIter->second->SetVisible(isVisible);
+                std::vector<Player*> touchingPlayers;
+                map->DoForAllPlayers([this, npc, &touchingPlayers](Player* player)
+                {
+                    int32 x = 0, y = 0;
+                    GetUnitCell(player, x, y);
+                    if (IsInROForm(player) == true && player->IsBeingTeleported() == false && npc->IsInArea(DataMapId(player->GetMapId()), x, y) == true)
+                        touchingPlayers.push_back(player); // (An NPC's map is data)
+                });
+                for (Player* player : touchingPlayers)
+                    TouchNpcArea(player, npc);
+            }
+            if (npc->CreatureSpawnIDs.empty() == true)
+                continue;
+            for (ObjectGuid::LowType spawnID : npc->CreatureSpawnIDs)
+            {
+                auto creatureRange = map->GetCreatureBySpawnIdStore().equal_range(spawnID);
+                for (auto creatureIter = creatureRange.first; creatureIter != creatureRange.second; ++creatureIter)
+                    creatureIter->second->SetVisible(isVisible);
+            }
         }
     }
 
