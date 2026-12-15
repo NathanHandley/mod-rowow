@@ -118,13 +118,15 @@ namespace
             return GetItemSlotMask(proto) & ROWOWHeadLookSlotMask & ~(1u << slot);
         }
 
-        // D801: the RO NoTrade family, as the trade refuses it (itemdb_cantrade: the item's own NoTrade, or a compounded card's).  Costume pieces are
-        // tradeable unless flagged, so learned by consuming (66d)
+        // D801 (Integrator U1, 2026-12-15): learned at store only when it can't be passed on at all: NoTrade AND NoMail AND NoAuction (itemdb_isrestricted:
+        // the item's own flag or a compounded card's), so one piece gives the look to one character.  Everything else (costume pieces too) is learned by
+        // consuming (66d): RO never binds an item
         bool IsUntradable(Item const* item) const override
         {
             if (item == nullptr || GetLookROItem(item->GetTemplate()) == nullptr)
                 return false;
-            return ROWOW->ItemDBIsRestricted(item, &ROWOWItem::IsNoTrade);
+            return ROWOW->ItemDBIsRestricted(item, &ROWOWItem::IsNoTrade) == true && ROWOW->ItemDBIsRestricted(item, &ROWOWItem::IsNoMail) == true &&
+                ROWOW->ItemDBIsRestricted(item, &ROWOWItem::IsNoAuction) == true;
         }
 
         char const* GetSlotName(uint8 slot) const override
