@@ -565,12 +565,13 @@ namespace
             return false;
         }
 
-#ifdef MW_CLASS_HANDLER_SHARED_HOLD
-        // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3), mod-rowow's side of Lane Core's C4: RO items stay in Midgard, so the Shared carried bags
-        // hold one only where the place's world is Midgard.  Asked of the item's world (this handler for an RO item); placeWorld is the world of the
-        // character's place.  The core virtual MWClassWorldHandler::CanSharedInventoryHoldItem does not exist yet: Lane Core defines
-        // MW_CLASS_HANDLER_SHARED_HOLD with it, so this builds today without it
-        bool CanSharedInventoryHoldItem(Player const* /*player*/, ItemTemplate const* proto, uint8 placeWorld) const override
+#ifdef MW_CLASS_HANDLER_WORLD_ITEM_HOLD
+        // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3), mod-rowow's side of Lane Core's C4: RO items stay in Midgard, so no carried inventory
+        // that isn't Midgard's own (the Shared bags, and the stock slots while a class set borrows them: inventory MW_CARRIED_INVENTORY_COUNT) holds
+        // one out of Midgard.  Asked of the item's world (this handler for an RO item), never for the item's own world's inventory; placeWorld is the
+        // world of the character's place (at a border, the destination's).  The core virtual MWClassWorldHandler::CanInventoryHoldWorldItem does not
+        // exist yet: Lane Core defines MW_CLASS_HANDLER_WORLD_ITEM_HOLD with it, so this builds today without it
+        bool CanInventoryHoldWorldItem(Player const* /*player*/, ItemTemplate const* proto, uint8 /*inventory*/, uint8 placeWorld) const override
         {
             return proto == nullptr || proto->World != MW_WORLD_MIDGARD || placeWorld == MW_WORLD_MIDGARD;
         }
