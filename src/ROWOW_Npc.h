@@ -52,6 +52,10 @@ struct ROWOWNpcTimer
     uint64 StartTime = 0; // GameTime::GetGameTimeMS when it (last) started, less the tick it started from
     int64 StoppedTick = 0; // The tick it holds while stopped (stopnpctimer, setnpctimer)
     size_t NextEventIndex = 0; // The next of the NPC's OnTimer labels to go off
+    // MW-DEV4 T1261 (gap G4): the plane its unattached labels run on: the plane of the run that last started it (initnpctimer, startnpctimer;
+    // the last restart wins).  setnpctimer and stopnpctimer keep it; the world update folds an astral one to physical for good once no RO twin
+    // map has a player (ROWOWMod::FoldPlane)
+    uint8 Plane = MAP_PLANE_PHYSICAL;
 };
 
 // An NPC (rAthena's npc_data): a script NPC placed on a map or floating ("-"), a duplicate of one (sharing its script and NPC variables),
@@ -103,6 +107,9 @@ struct ROWOWNpcEvent
     ObjectGuid PlayerGUID;
     bool IsTouch = false; // An OnTouch label: it runs only if the player is still on the NPC's area (npc_event_dequeue)
     uint32 TouchMapID = 0; // An OnTouch label's true map (either plane; MW-DEV4 RO-GRID-G, review S1): one queued on the other plane never runs
+    // MW-DEV4 T1261 (gap G4): the plane a run with no player acts on (a queued donpcevent's caller's, a timer's, a waiting room's front user's,
+    // a script monster's map's); physical for a clock event.  Folded to physical at the dispatch once no RO twin map has a player
+    uint8 Plane = MAP_PLANE_PHYSICAL;
 };
 
 // A monster a script spawned on a map that isn't loaded yet (an OnInit's monster at startup): it spawns once the map is (world update)

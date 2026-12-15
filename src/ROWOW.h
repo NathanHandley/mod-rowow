@@ -4877,12 +4877,15 @@ public:
     void NpcDialogInput(Player* player, std::string const& value);
     void NpcDialogClose(Player* player);
     void EndNpcRun(Player* player); // Drops the player's run (cancel, logout)
-    void SetupNpcRunContext(ROWOWScriptContext& context, Player* player, ROWOWNpc const* npc);
+    // plane (MW-DEV4 T1261, gap G4): the run's plane when it has no player (context.Plane); with a player, the player's map's plane is stamped
+    void SetupNpcRunContext(ROWOWScriptContext& context, Player* player, ROWOWNpc const* npc, uint8 plane = MAP_PLANE_PHYSICAL);
     bool IsItemUseBlockedByNpc(Player* player); // Its run turned items off (disable_items), so it can't use, put on or take off items
-    void QueueNpcEvent(ROWOWNpc const* npc, std::string const& label); // Runs it with no player at the next world update (donpcevent)
-    bool QueueNpcEvent(std::string const& eventName); // "<NPC>::<label>", false when there's no such NPC or label
-    bool DoNpcEvent(std::string const& eventName); // donpcevent: now in the world update, else queued (QueueNpcEvent)
-    void RunNpcEvent(ROWOWNpc const* npc, uint32 instructionIndex, Player* player = nullptr); // Now, in the world update (or the player's thread)
+    // Runs it with no player at the next world update (donpcevent), on plane (T1261)
+    void QueueNpcEvent(ROWOWNpc const* npc, std::string const& label, uint8 plane = MAP_PLANE_PHYSICAL);
+    bool QueueNpcEvent(std::string const& eventName, uint8 plane = MAP_PLANE_PHYSICAL); // "<NPC>::<label>", false when there's no such NPC or label
+    bool DoNpcEvent(std::string const& eventName, uint8 plane = MAP_PLANE_PHYSICAL); // donpcevent: now in the world update, else queued (QueueNpcEvent)
+    // Now, in the world update (or the player's thread); plane is the run's when player is null (T1261)
+    void RunNpcEvent(ROWOWNpc const* npc, uint32 instructionIndex, Player* player = nullptr, uint8 plane = MAP_PLANE_PHYSICAL);
     void RunPlayerNpcEvent(Player* player, ROWOWNpc const* npc, uint32 instructionIndex, bool isTouch = false); // npc_event_sub: now, or after its run
     void RunPlayerEvent(Player* player, uint8 eventType); // npc_script_event: an ROWOW_NPC_EVENT_* label of every NPC that has it, for the player
     void UpdatePlayerNpcScripts(Player* player, uint32 diff); // Its sleeping run, queued events, OnTouch areas and the dialog's range (its update)
@@ -4894,7 +4897,8 @@ public:
 
     void SetNpcEnabled(ROWOWNpc const* npc, bool isEnabled); // enablenpc and disablenpc
     void SetNpcHidden(ROWOWNpc const* npc, bool isHidden); // hideoffnpc and hideonnpc
-    void NpcTimerStart(ROWOWNpc const* npc, bool isFromZero); // initnpctimer (from 0) and startnpctimer
+    // initnpctimer (from 0) and startnpctimer.  plane (T1261): the timer's plane from now on, std::nullopt keeps the stored one (setnpctimer)
+    void NpcTimerStart(ROWOWNpc const* npc, bool isFromZero, std::optional<uint8> plane);
     void NpcTimerStop(ROWOWNpc const* npc); // stopnpctimer
     void NpcTimerSet(ROWOWNpc const* npc, int64 tick); // setnpctimer
     int64 NpcTimerGet(ROWOWNpc const* npc, int32 type); // getnpctimer: 0 the tick, 1 whether it runs, 2 its labels
@@ -5096,6 +5100,12 @@ public:
     uint32 GlobalVariableSaveTimer = 0;
 
 private:
+    // MW-DEV4 T1261 (gap G4, ruling Q1 option (i)): a stored twin plane (a timer's, a queued event's, a sleeping run's) is kept while any RO twin
+    // map has a player.  World thread, maps idle (MapWorlds::AnyPlayerOnAstralMaps's contract).  cache is the caller's, one per world update
+    // pass: the core scan runs at most once per cache, and only when a stored plane is astral
+    bool IsAnyRoTwinPlayer(std::optional<bool>& cache);
+    uint8 FoldPlane(uint8 plane, std::optional<bool>& cache); // An astral plane with no RO twin player anywhere becomes physical
+
     // The rest of the status change port (ROWOW_StatusChange.cpp)
     bool StatusChangeStartPostDelay(Unit* src, Unit* bl, int32 type, int32 val1, int32 val2, int32 val3, int32 val4, int32 tick, uint8 flag); // status_change_start_post_delay
     bool StatusChangeStartValues(Unit* src, Unit* bl, int32 type, int32& val1, int32& val2, int32& val3, int32& val4, int32& tick, int32& tickTime,

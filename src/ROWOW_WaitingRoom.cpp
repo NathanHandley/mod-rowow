@@ -245,6 +245,7 @@ int32 ROWOWMod::ChatJoinChatSub(Player* player, uint32 roomID, std::string const
     GetUnitCell(player, x, y);
     int32 range = BattleConfig.AreaSize + 1;
     std::string event;
+    uint8 eventPlane = MAP_PLANE_PHYSICAL;
     {
         std::lock_guard<std::mutex> lock(NpcStateMutex);
         auto roomIter = WaitingRoomsByNpcID.find(roomID);
@@ -274,13 +275,18 @@ int32 ROWOWMod::ChatJoinChatSub(Player* player, uint32 roomID, std::string const
         room.Users.push_back(MakeWaitingRoomUser(player, x, y));
         identity->ChatRoomID = roomID;
         if (room.IsPlayerRoom == false && int32(room.Users.size()) >= room.Trigger)
+        {
             event = room.Event;
+            // MW-DEV4 T1261 (gap G4, I7): the event runs on the plane of the longest-waiting user (the first warpwaitingpc takes).  The room is
+            // shared by both planes; a user's MapID is its true map (a map change leaves the room)
+            eventPlane = MapWorlds::GetPlaneOfMap(room.Users.front().MapID);
+        }
     }
     player->StopMoving(); // unit_stop_walking
     identity->SentWaitingRoomMessage.clear();
     PCUpdateMoveLock(player);
     if (event.empty() == false)
-        QueueNpcEvent(event); // npc_event_do, at the next world update
+        QueueNpcEvent(event, eventPlane); // npc_event_do, at the next world update
     return ROWOW_ENTERROOM_SUCCESS;
 }
 
@@ -463,16 +469,22 @@ void ROWOWMod::ChatTriggerEvent(ROWOWNpc const* npc)
 {
     // chat_triggerevent: the event, when the room has enough users and the event is enabled (the trigger's 0x80 bit off)
     std::string event;
+    uint8 eventPlane = MAP_PLANE_PHYSICAL;
     {
         std::lock_guard<std::mutex> lock(NpcStateMutex);
         auto roomIter = npc != nullptr ? WaitingRoomsByNpcID.find(npc->ID) : WaitingRoomsByNpcID.end();
         if (roomIter == WaitingRoomsByNpcID.end())
             return;
         if (int32(roomIter->second.Users.size()) >= roomIter->second.Trigger)
+        {
             event = roomIter->second.Event;
+            // MW-DEV4 T1261 (gap G4, I7a): the longest-waiting user's plane; an empty room (Trigger 0 once enabled) runs it on the physical plane
+            if (roomIter->second.Users.empty() == false)
+                eventPlane = MapWorlds::GetPlaneOfMap(roomIter->second.Users.front().MapID);
+        }
     }
     if (event.empty() == false)
-        QueueNpcEvent(event);
+        QueueNpcEvent(event, eventPlane);
 }
 
 void ROWOWMod::ChatSetEventEnabled(ROWOWNpc const* npc, bool isEnabled)
