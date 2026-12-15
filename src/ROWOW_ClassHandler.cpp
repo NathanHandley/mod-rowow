@@ -359,7 +359,7 @@ namespace
 
         bool CanSwitch(Player* player, uint8 slot, MWClassId /*from*/, MWClassId to, MWClassSwitchRequest const& request, std::string& reason) const override
         {
-            return ROWOW->CanSwitchROClass(player, slot, to.world == MW_WORLD_MIDGARD ? to.id : 0, reason, request.border, request.ignorePlace);
+            return ROWOW->CanSwitchROClass(player, slot, to.world == MW_WORLD_MIDGARD ? to.id : 0, reason, request.border, request.ignorePlace, request.inPlace);
         }
 
         // MW-DEV chunk 10.10: a Ragnarok class may be the Primary (the core's gate asks this; a constant, any thread)
@@ -2075,7 +2075,7 @@ bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID, 
     return true;
 }
 
-bool ROWOWMod::CanSwitchROClass(Player* player, uint8 /*slot*/, uint16 /*toClassID*/, std::string& reason, bool border, bool isGMForceSet)
+bool ROWOWMod::CanSwitchROClass(Player* player, uint8 /*slot*/, uint16 /*toClassID*/, std::string& reason, bool border, bool isGMForceSet, bool inPlace)
 {
     // A Ragnarok class going into or out of a slot: never in its world or its form (the identity in use changes with it), nor while the identity is busy
     // (the engine itself refuses in combat, dead, in a form, and while the page's bags are on the character).  The class matrix and "offered" are the
@@ -2084,8 +2084,12 @@ bool ROWOWMod::CanSwitchROClass(Player* player, uint8 /*slot*/, uint16 /*toClass
     // MW-DEV chunk G5 (gate plan, Lane Core's C1): GM .mwclass forceset (ignorePlace, a test tool) is let through on a Ragnarok map out of the form
     // too (the GM form-off hold, T831/T845: no identity is in use), since C1 holds forceset to the place's class rule and Midgard is then the one place
     // an RO class can be seated.  A player's request still isn't (D10, changing class inside Midgard, is Nathan's)
+    // MW-DEV chunk G6 (Nathan D10, Lane Core classset31 step D): the player's in-place change in Midgard (request.inPlace, set only by the core's
+    // player request handler on a Midgard map with the form on or wanted) passes both clauses: the core leaves the form before the switch, asks
+    // again out of it on the RO map, and puts the form back at the next update; EnterROForm waits for the new Primary's identity to come into use
+    // (UpdateClassIdentity).  The busy states below still refuse.  Under the GM form-off hold a request is not in place: the map clause stands
     ROWOWIdentity const* identity = GetIdentity(player);
-    if (identity->IsInForm == true || (border == false && isGMForceSet == false && IsROMap(player->GetMapId()) == true))
+    if (inPlace == false && (identity->IsInForm == true || (border == false && isGMForceSet == false && IsROMap(player->GetMapId()) == true)))
     {
         reason = "You can't change a Ragnarok Online class in the Ragnarok Online world.";
         return false;

@@ -3778,7 +3778,7 @@ public:
     void CheckLentClassProgressAtLoad(Player* player, ROWOWIdentity const& lent);
     void ReportShedLentParts(Player* player, ROWOWIdentity const& identity, ROWOWClassLinks& links);
     bool SetClassLevelFromCore(Player* player, uint16 classID, uint8 level, std::string* refusal);
-    bool CanSwitchROClass(Player* player, uint8 slot, uint16 toClassID, std::string& reason, bool border = false, bool isGMForceSet = false); // G5: forceset passes on a Ragnarok map out of the form
+    bool CanSwitchROClass(Player* player, uint8 slot, uint16 toClassID, std::string& reason, bool border = false, bool isGMForceSet = false, bool inPlace = false); // G5: forceset passes on a Ragnarok map out of the form; G6: an in-place request passes
     // MW-DEV stage 10 chunk 10.5 (MWDevNotes research 15 section 5.3, R8): a Ragnarok class closed by a change of roles or alignment (the handler's
     // OnClassClosed marks it) has its linked identity's worn set (world equipment, set = the identity ID; W3b: no carried half, G11) mailed by
     // the core's dormant mail (Player::PrepareClassModuleMail), from the session update once the player is settled (MailClosedClassIdentity: true when
