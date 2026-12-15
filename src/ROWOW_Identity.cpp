@@ -2430,6 +2430,9 @@ bool ROWOWMod::IsSpellKeptInROForm(SpellInfo const* spellInfo) const
         return true;
     if (spellInfo->Id == ROWOW_SPELL_AUTO_ATTACK)
         return true;
+    // MW-DEV chunk G6 (Nathan D10, Lane Core classset31 step D): the class switch request's cast, so the in-place change can be asked for in the form
+    if (spellInfo->Id == sMWClassMgr->GetPlayerRequestSpell())
+        return true;
     if (IsROCompanionPetSpell(spellInfo) == true)
         return true;
     return spellInfo->HasEffect(SPELL_EFFECT_LANGUAGE);

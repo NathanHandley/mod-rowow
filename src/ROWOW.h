@@ -69,6 +69,7 @@ bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag);
 #include <vector>
 
 struct MWClassStage; // MWClasses.h (MW-DEV chunk R1: ROWOWMod::GetBabyLineEndStep)
+struct MWClassRecordRow; // MWClasses.h (MW-DEV4 Meta step 1: ROWOWMod::GetROClassMetaProgress)
 struct MWProgressionSummary; // MWProgression.h (MW-DEV chunk 35-R1b: ROWOWMod::FillROProgressionSummary)
 struct MWCreateBlock; // MWCreateBlock.h (MW-DEV chunk 18.6: the core create block, 18.4a; ROWOWMod::CheckCreateSections)
 struct SummonPropertiesEntry; // DBCStructure.h (MW-DEV4 RO-QUEUE 21a: ROWOWMod::HomunculusProperties)
@@ -413,7 +414,7 @@ enum ROWOWLentExpResult : uint8
     ROWOW_LENT_EXP_NOT_LOADED   = 2, // Neither: the identity is not in memory (37-E6 may write its row, by the E6 rule above only)
 };
 // MW-DEV4 chunk 37-E6 (research 37 spec 4.2, D1941; 37E6-PLAN 2.1): what a PCGainExp award was, for research 37's report to the core
-// (Player::AwardBodyExperience).  NONE gives the Secondary no share (a resurrection refund, the Mage's gift, a GM's .ro exp: D1941, X14).  KILL, PARTY
+// (Player::AwardBodyExperience; Lane RO feed50: the Secondary is fed a flat 50% of its base and job).  NONE gives the Secondary no share (a resurrection refund, the Mage's gift, a GM's .ro exp: D1941, X14).  KILL, PARTY
 // and MVP report as XPSOURCE_MODULE_KILL, SCRIPT (an NPC's getexp) as XPSOURCE_MODULE_QUEST
 enum ROWOWExpSource : uint8
 {
@@ -422,16 +423,6 @@ enum ROWOWExpSource : uint8
     ROWOW_EXP_SOURCE_PARTY  = 2, // A party's even share (PartyExpShare), each member on its own split
     ROWOW_EXP_SOURCE_MVP    = 3, // The MVP's exp (MobDeadMVP)
     ROWOW_EXP_SOURCE_SCRIPT = 4, // An NPC script's getexp
-};
-// MW-DEV4 chunk 37-E6 (37E6-PLAN 2.2, O-289 smoothing; Lane Core PLAN 3.9 A3): Midgard's ordinary-kill baseline, base and job, rows 1-99 (index 0
-// unused), built at startup from mod_rowow_db_mob and its spawns at the battle config's rates.  Immutable once built: swapped whole under
-// ROWOWMod::MidgardBaselineLock, so a reader on any thread (the core's Build or RebuildWorld, .mwclass xp reload on a map thread) copies the pointer
-struct ROWOWMidgardBaseline
-{
-    std::array<double, 100> Base = { };
-    std::array<double, 100> Job = { };
-    uint32 OrdinaryCount = 0; // The ordinary monsters it was built from
-    uint32 TopLevel = 0; // The last level whose window holds ROWOW_BASELINE_MIN_WINDOW ordinary monsters; above it the tail
 };
 // MW-DEV chunk 31-B23 (B23-PLAN 5.1): where UpdateLentIdentity runs.  The arrival and the swap only derive (the caller's own flow sends: no send inside
 // a login or a swap, R7a); the session update refreshes the form and sends the trees.  The swap has flushed already
@@ -2236,6 +2227,9 @@ enum ROWOWWorldIdentityType : uint8
 // MW-DEV chunk 18.32 (D747): any identity may show in any world.  'O' is kept only for the Warcraft identity in Primal Earth, while mod-cityofheroes
 // has no form body call (COH_IDENTITY_FORM_BODY_API: HasCityOfHeroesFormBodyCall); it is retired once that call is there, and never reused
 #define ROWOW_WORLD_IDENTITY_LOCK_PRIMAL_EARTH      'O'     // Warcraft in Primal Earth, only while mod-cityofheroes has no form body call
+// MW-DEV chunk G3 (Nathan's descope, 2026-12-15: "Leaving ends it. Things stay in their worlds."): the Ragnarok identity is Midgard's own and is never
+// shown out of it.  It takes the place of 'C' out of Midgard (in Midgard nothing locks it, as before)
+#define ROWOW_WORLD_IDENTITY_LOCK_MIDGARD_ONLY      'R'     // Ragnarok out of Midgard
 // 'M' (the City of Heroes identity in Midgard) is retired since 18.32 (D747) and never reused: an older client still holds its text
 #define ROWOW_WORLD_IDENTITY_CHECK_TIME_IN_MS       1000    // How often a character's look is checked against its identity (UpdateWorldIdentity)
 // MW-DEV chunk 18.32 (research 18 R4.6, D748): the identity override's mode, one per character (mod_rowow_world_identity_mode; no row is Always).  Only
@@ -3122,6 +3116,10 @@ public:
     // a waiting room's) and routing to a Map stay on the true id
     static uint32 DataMapId(uint32 mapID) { return MapWorlds::GetDataMapId(mapID); }
     bool IsROMap(uint32 mapID) const { return MapGridsByMapID.find(DataMapId(mapID)) != MapGridsByMapID.end(); } // A twin of an RO map is one too
+    // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): "in Midgard" for the gates that keep RO items and zeny there is the character's map: an RO map
+    // (the maps this module registers as MW_WORLD_MIDGARD, MapWorlds::SetMapWorld), in the form or not.  Not the form flag, so the form-off hold on an RO
+    // map is in Midgard too
+    bool IsInMidgard(Player const* player) const; // ROWOW_Storage.cpp
 
     // The RO monster (mob_db Id) a creature is, or 0 when it isn't an RO monster (RO town NPCs aren't)
     uint32 GetROMobID(Creature const* creature) const;
@@ -3518,7 +3516,8 @@ public:
     bool PCIsMaxBaseLevel(uint16 jobID, uint32 baseLevel) const;
     bool PCIsMaxJobLevel(uint16 jobID, uint32 jobLevel) const;
     // pc_gainexp: src is the exp's source (the monster), for the bonuses against it.  MW-DEV4 chunk 37-E6: source (ROWOWExpSource) other than NONE
-    // reports the award's base exp before PCCalcExp's bonuses and the max level's cap to Player::AwardBodyExperience, after the body's own gain, with
+    // reports the award's base exp (amount) and, Lane RO feed50, its job exp (jobAmount), both before PCCalcExp's bonuses and the max level's caps
+    // (a maxed body still feeds its full job half), to Player::AwardBodyExperience, after the body's own gain, with
     // reportVictim (else src) as the award's victim: the MVP's exp has no src (no bonuses against the monster) but reports its monster
     // (primaryTakes true, T961: the body, the Ragnarok Primary, was paid that award as RO experience)
     void PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* src = nullptr, uint8 source = ROWOW_EXP_SOURCE_NONE, Unit* reportVictim = nullptr);
@@ -3676,6 +3675,10 @@ public:
     // The classes whose line holds the identity's job (its adult job), narrowed by the Valkyrie's memo for a High Novice or high first job (research 15e
     // 3.2); step: the job's step on them (-1: on no line); memoClassID: the memo's class when it narrowed, isMemoContradicted: a memo that fits none
     std::vector<uint16> GetIdentityClassLines(ROWOWIdentityFacts const& facts, int32& step, uint16& memoClassID, bool& isMemoContradicted) const;
+    // MW-DEV4 Meta step 1 (Lane RO; the core's GetMetaProgress seam): a Ragnarok class record's Meta progress in base level-ups, num / den: den the line's
+    // total (each base-level run's MaxBaseLevel - 1 from the job table; a Baby's line is its first run), num those gained (the runs before a rebirth in
+    // full).  den 0 (no answer) while the linked identity's job is not in memory.  The world handler's override; memory only
+    void GetROClassMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const;
     // The depth key (research 15e 3.3, research 32 D1513): the step, base level, job level, an adult job before a Baby job, then the lower identity ID.
     // True when a is deeper than b.  The placement's and (MW-DEV chunk R2, D534) the look fallback's (GetWorldIdentityRagnarokLookSpellID)
     static bool IsIdentityDeeper(ObjectGuid::LowType aID, ROWOWIdentityFacts const& a, int32 aStep, ObjectGuid::LowType bID, ROWOWIdentityFacts const& b, int32 bStep);
@@ -3771,7 +3774,7 @@ public:
     void CheckLentClassProgressAtLoad(Player* player, ROWOWIdentity const& lent);
     void ReportShedLentParts(Player* player, ROWOWIdentity const& identity, ROWOWClassLinks& links);
     bool SetClassLevelFromCore(Player* player, uint16 classID, uint8 level, std::string* refusal);
-    bool CanSwitchROClass(Player* player, uint8 slot, uint16 toClassID, std::string& reason, bool border = false);
+    bool CanSwitchROClass(Player* player, uint8 slot, uint16 toClassID, std::string& reason, bool border = false, bool isGMForceSet = false, bool inPlace = false); // G5: forceset passes on a Ragnarok map out of the form; G6: an in-place request passes
     // MW-DEV stage 10 chunk 10.5 (MWDevNotes research 15 section 5.3, R8): a Ragnarok class closed by a change of roles or alignment (the handler's
     // OnClassClosed marks it) has its linked identity's worn set (world equipment, set = the identity ID; W3b: no carried half, G11) mailed by
     // the core's dormant mail (Player::PrepareClassModuleMail), from the session update once the player is settled (MailClosedClassIdentity: true when
@@ -4681,15 +4684,10 @@ public:
     // Respawn (ROWOW_Mob.cpp): mob_setdelayspawn's time and mob_spawn's placement, on the core's death and respawn
     void LoadMobSpawnData();
 
-    // MW-DEV4 chunk 37-E6 (ROWOW_Experience.cpp; research 37, 37E6-PLAN 2.2-2.8): Midgard's baseline and the Ragnarok Secondary's share.
-    // BuildMidgardBaseline: the world thread (OnStartup, after the mob and spawn tables and the battle config); builds, swaps, logs one line, then asks
-    // the core to rebuild world 1 (MWExperience::RebuildWorld, with no module lock held).  GetMidgardBaseline: any thread, memory only; 0 before the
-    // build, for level 0, and where the table has no value; level 100 reads row 99 (the core reads 1-100)
-    void BuildMidgardBaseline(char const* why);
-    double GetMidgardBaseline(uint8 level, bool job) const;
-    std::shared_ptr<ROWOWMidgardBaseline const> MidgardBaseline;
-    mutable std::mutex MidgardBaselineLock; // The pointer only (never held while calling the core)
-    // The core's credit of a Ragnarok Secondary (MWClassWorldHandler::CreditClassExperience): base and job rounded and uncapped.  Caps each to
+    // MW-DEV4 chunk 37-E6 (ROWOW_Experience.cpp; research 37, 37E6-PLAN 2.3-2.8): the Ragnarok Secondary's share.  Lane RO feed50: Midgard's baseline
+    // (BuildMidgardBaseline, GetMidgardBaseline) is removed with the core's conversion (MWExperience::RebuildWorld, BuildExperienceBaseline)
+    // The core's credit of a Ragnarok Secondary (MWClassWorldHandler::CreditClassExperience): base and job, each the flat SecondaryShare percent (50)
+    // of the Ragnarok Primary's award (feed50), rounded and uncapped.  Caps each to
     // MW.Experience.MaxLevelsPerAward of its own bar (and base to 0 at the max base level, job at the max job level: D1944), then credits the
     // identity the Secondary's class link names: the identity in use out of the form (GainIdentityExpOutOfForm), the body's lent part (GainLentExp),
     // or one not in memory by the E6 rule (async relative SQL).  HELD drops it.  Prints the Secondary's line.  Returns the base taken.  The award's
@@ -5053,7 +5051,7 @@ public:
     InventoryResult StorageCanAddItem(Player* player, Item const* item, uint8 world); // storage_additem's checks, on a bank tab
     bool IsAdventurersBagRefusedInBank(Item const* item, uint8 world) const; // MW-DEV W3b (D586): an Adventurer's Bag, at world 0 (Character, Account tab)
     void SendAdventurersBagRefusal(Player* player) const; // MW-DEV W3b (D586, fix batch N1/N2): the refusal's text, once a second at most
-    void SendStorageRefusal(Player* player) const; // MW-DEV W4 (T253): the Ragnarok tab's "This item cannot be stored.", once a second at most
+    void SendStorageRefusal(Player* player, char const* text = "This item cannot be stored.") const; // MW-DEV W4 (T253): the Ragnarok tab's line, once a second at most (G4: another line may be given)
     uint32 StorageGetZeny(Player* player);              // In the form or out of it (MW-DEV chunk W4: GetZeny)
     std::string StorageCurrencyText(Player* player);    // The Ragnarok tab's corner
     int32 StorageGuildStorageOpen(Player* player); // storage_guild_storageopen: ROWOW_GSTORAGE_*; the guild bank window opens at the next world update

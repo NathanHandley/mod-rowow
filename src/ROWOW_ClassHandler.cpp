@@ -359,7 +359,7 @@ namespace
 
         bool CanSwitch(Player* player, uint8 slot, MWClassId /*from*/, MWClassId to, MWClassSwitchRequest const& request, std::string& reason) const override
         {
-            return ROWOW->CanSwitchROClass(player, slot, to.world == MW_WORLD_MIDGARD ? to.id : 0, reason, request.border);
+            return ROWOW->CanSwitchROClass(player, slot, to.world == MW_WORLD_MIDGARD ? to.id : 0, reason, request.border, request.ignorePlace, request.inPlace);
         }
 
         // MW-DEV chunk 10.10: a Ragnarok class may be the Primary (the core's gate asks this; a constant, any thread)
@@ -472,9 +472,16 @@ namespace
         }
 
         bool OwnsClassProgress(uint16 /*classId*/) const override { return true; }
-        // MW-DEV4 chunk 37-E6 (research 37; Lane Core PLAN 3.3/3.9 A3, A4): Midgard's ordinary-kill row (0 before mod-rowow's OnStartup builds it; the
-        // core rebuilds world 1 then, and reads level 100 as 99), and a Ragnarok Secondary's share (ROWOW_Experience.cpp).  Any thread; memory only
-        double BuildExperienceBaseline(uint8 level, bool job) const override { return ROWOW->GetMidgardBaseline(level, job); }
+        // MW-DEV4 Meta step 1 (Lane RO; core 30-M2a-2): a Ragnarok class record's Meta progress in base level-ups, the rebirth's runs included
+        // (GetROClassMetaProgress; den 0 while the linked identity's job is not in memory).  Memory only: the player's map thread, or the world
+        // thread while the maps are idle
+        void GetMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const override
+        {
+            ROWOW->GetROClassMetaProgress(player, row, num, den);
+        }
+        // MW-DEV4 chunk 37-E6 (research 37; Lane Core PLAN 3.9 A4): a Ragnarok Secondary's share (ROWOW_Experience.cpp), the flat SecondaryShare
+        // percent (50) of a Ragnarok Primary's base and job award since Lane RO feed50 (BuildExperienceBaseline, Midgard's baseline row, is removed
+        // from the core).  Any thread; memory only
         uint64 CreditClassExperience(Player* player, uint8 slot, MWClassId cls, uint64 base, uint64 job, uint8 source) override
         {
             if (cls.world != MW_WORLD_MIDGARD)
@@ -564,6 +571,18 @@ namespace
                 *reason = "The Adventurer's Bags can't be taken off.";
             return false;
         }
+
+#ifdef MW_CLASS_HANDLER_WORLD_ITEM_HOLD
+        // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3), mod-rowow's side of Lane Core's C4: RO items stay in Midgard, so no carried inventory
+        // that isn't Midgard's own (the Shared bags, and the stock slots while a class set borrows them: inventory MW_CARRIED_INVENTORY_COUNT) holds
+        // one out of Midgard.  Asked of the item's world (this handler for an RO item), never for the item's own world's inventory; placeWorld is the
+        // world of the character's place (at a border, the destination's).  The core virtual MWClassWorldHandler::CanInventoryHoldWorldItem does not
+        // exist yet: Lane Core defines MW_CLASS_HANDLER_WORLD_ITEM_HOLD with it, so this builds today without it
+        bool CanInventoryHoldWorldItem(Player const* /*player*/, ItemTemplate const* proto, uint8 /*inventory*/, uint8 placeWorld) const override
+        {
+            return proto == nullptr || proto->World != MW_WORLD_MIDGARD || placeWorld == MW_WORLD_MIDGARD;
+        }
+#endif
 
         // MW-DEV chunk W3b phase B (W2.7, PHASEB-PLAN 9): the legacy import's check, for an item the core found in no place of its own: a pending row (a
         // set waiting for its class) or an uncut identity's put away row holds it.  One blocking read; no module memory (the switch's map thread)
@@ -1129,6 +1148,133 @@ std::vector<uint16> ROWOWMod::GetIdentityClassLines(ROWOWIdentityFacts const& fa
             isMemoContradicted = true;
     }
     return lines;
+}
+
+void ROWOWMod::GetROClassMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const
+{
+    // MW-DEV4 Meta step 1 (Lane RO; the core's GetMetaProgress seam, MWClasses.h, 30-M2a-2): a Ragnarok class record's progress in base level-ups.
+    // den: the line's total, the sum over its base-level runs of (MaxBaseLevel - 1), MaxBaseLevel from the job table as loaded.  A run is the steps
+    // from the line's start, or from a rebirth (a step whose job is transcendent after one that is not: the Valkyrie's High Novice), to the next one;
+    // its MaxBaseLevel is the highest of its steps' jobs (either gender's), as the base level carries over the job changes of a run.  A Baby is never
+    // reborn: its line is the first run only.  num: the earlier runs in full, plus the current run's highest base level less 1.  The level is the
+    // record's own (the identity's base level), never an effective one; the record's peak is read in the first run only, as it is never lowered
+    // (PCResetLvl leaves it at the first run's top), so a reborn record reads its level.  Only the run is taken from the linked identity's job.
+    // No answer (den 0, no points) when the module is off, the class has no line or no link, or the identity's job is not in memory (not loaded,
+    // not made, or off its line after a GM's .ro job): never the core's default, min(max(peak, level), top) / top, as the core keeps the highest
+    // points ever computed (Player::GetMetaPoints: earned = max(stored, computed)), and that default would read a reborn record's peak (99) as a
+    // whole line.  Memory only (CustomData.Get, as GetFirstClassFor: never GetIdentity, GetClassLinks or GetIdentitySummaries, which may read the
+    // database): the player's map thread, or the world thread while the maps are idle.  The registry and the job table are frozen at startup
+    num = 0;
+    den = 0;
+    if (IsEnabled == false || player == nullptr || row.world != MW_WORLD_MIDGARD)
+        return;
+    uint16 const classID = uint16(row.key);
+    std::vector<MWClassStage> const& stages = sMWClassMgr->GetClassStages(MWClassId(MW_WORLD_MIDGARD, classID));
+    if (stages.empty() == true)
+        return;
+
+    // The linked identity's job: the identity in use (the body), else the lent one, else its summary (a held identity, as of its put away)
+    ROWOWClassLinks const* links = player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey);
+    if (links == nullptr || links->IsLoaded == false)
+        return;
+    auto linkIter = links->LinksByClassID.find(classID);
+    if (linkIter == links->LinksByClassID.end() || linkIter->second.IdentityID == 0)
+        return;
+    ObjectGuid::LowType const identityID = linkIter->second.IdentityID;
+    uint16 jobID = 0;
+    bool isJobKnown = false;
+    if (ROWOWIdentity const* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"); body != nullptr && body->AreRowsLoaded == true)
+    {
+        if (body->IdentityID == identityID && body->Exists == true)
+        {
+            jobID = body->JobID;
+            isJobKnown = true;
+        }
+        else if (body->Lent != nullptr && body->Lent->IdentityID == identityID && body->Lent->Exists == true)
+        {
+            jobID = body->Lent->JobID;
+            isJobKnown = true;
+        }
+    }
+    if (isJobKnown == false)
+    {
+        ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries");
+        if (summaries == nullptr || summaries->IsLoaded == false)
+            return;
+        auto summaryIter = summaries->ByID.find(identityID);
+        if (summaryIter == summaries->ByID.end() || summaryIter->second.Facts.IsMade == false)
+            return;
+        jobID = summaryIter->second.Facts.JobID;
+    }
+    ROWOWJob const* job = GetJob(jobID);
+    if (job == nullptr)
+        return;
+    int32 const jobStep = GetJobStepOnClassLine(stages, GetNonBabyJobID(jobID));
+    if (jobStep < 0)
+        return;
+
+    // The runs, in step order (steps run from 0 with none missing, as GetBabyLineEndStep reads them)
+    std::vector<uint32> runTops; // Each run's MaxBaseLevel
+    std::vector<uint32> runFirstSteps;
+    int32 jobRun = -1;
+    bool wasUpper = false;
+    for (uint32 step = 0; step < stages.size(); step++)
+    {
+        uint32 stepTop = 0;
+        bool isUpper = false;
+        bool isFound = false;
+        for (MWClassStage const& stage : stages)
+        {
+            if (stage.Step != step)
+                continue;
+            isFound = true;
+            for (uint16 stageJobID : { stage.StageId, stage.StageIdFemale })
+            {
+                if (stageJobID == 0 && stage.StageId != 0)
+                    continue; // StageIdFemale 0: the same as StageId (the Novice's StageId is 0 itself)
+                if (ROWOWJob const* stageJob = GetJob(stageJobID))
+                {
+                    stepTop = std::max(stepTop, stageJob->MaxBaseLevel);
+                    isUpper = isUpper || stageJob->IsUpper == true;
+                }
+            }
+        }
+        if (isFound == false)
+            break;
+        if (runTops.empty() == true || (isUpper == true && wasUpper == false))
+        {
+            runTops.push_back(0);
+            runFirstSteps.push_back(step);
+        }
+        runTops.back() = std::max(runTops.back(), stepTop);
+        wasUpper = isUpper;
+        if (int32(step) == jobStep)
+            jobRun = int32(runTops.size()) - 1;
+    }
+    if (jobRun < 0 || runTops.empty() == true)
+        return;
+    size_t const runCount = job->IsBaby == true ? 1 : runTops.size();
+    if (size_t(jobRun) >= runCount)
+        return; // A Baby job on a transcendent step: not on its line (CanChangeJobOnClassLine never moves a Baby there)
+
+    uint32 total = 0;
+    uint32 gained = 0;
+    for (size_t run = 0; run < runCount; run++)
+    {
+        uint32 const levelUps = runTops[run] > 1 ? runTops[run] - 1 : 0;
+        total += levelUps;
+        if (run < size_t(jobRun))
+            gained += levelUps;
+    }
+    uint32 level = jobRun == 0 ? std::max<uint32>(row.peakLevel, row.level) : uint32(row.level);
+    // The Valkyrie changes the job to High Novice and then resets the level (resetlvl 1): at the run's first step a level still at the last run's top
+    // is that run's, not yet reset, so it counts nothing yet (a High Novice raised to that top is undercounted, never over)
+    if (jobRun > 0 && uint32(jobStep) == runFirstSteps[jobRun] && level >= runTops[jobRun - 1])
+        level = 1;
+    if (level > 1)
+        gained += std::min(level, runTops[jobRun]) - 1;
+    den = uint16(std::min<uint32>(total, 0xFFFF));
+    num = uint16(std::min<uint32>(gained, den));
 }
 
 bool ROWOWMod::IsIdentityEligibleForClass(Player const* player, ROWOWClassLinks const& links, ObjectGuid::LowType identityID, ROWOWIdentityFacts const& facts,
@@ -2063,14 +2209,21 @@ bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID, 
     return true;
 }
 
-bool ROWOWMod::CanSwitchROClass(Player* player, uint8 /*slot*/, uint16 /*toClassID*/, std::string& reason, bool border)
+bool ROWOWMod::CanSwitchROClass(Player* player, uint8 /*slot*/, uint16 /*toClassID*/, std::string& reason, bool border, bool isGMForceSet, bool inPlace)
 {
     // A Ragnarok class going into or out of a slot: never in its world or its form (the identity in use changes with it), nor while the identity is busy
     // (the engine itself refuses in combat, dead, in a form, and while the page's bags are on the character).  The class matrix and "offered" are the
     // engine's; the Primary slot is the core's gate's (open since chunk 10.10).  MW-DEV chunk 10.10 (research 15a section 2.3): a border request (the
     // system's own change for the place, GM .mwclass set until chunk 10.11) is let through on a Ragnarok map, never in the form
+    // MW-DEV chunk G5 (gate plan, Lane Core's C1): GM .mwclass forceset (ignorePlace, a test tool) is let through on a Ragnarok map out of the form
+    // too (the GM form-off hold, T831/T845: no identity is in use), since C1 holds forceset to the place's class rule and Midgard is then the one place
+    // an RO class can be seated.  A player's request still isn't (D10, changing class inside Midgard, is Nathan's)
+    // MW-DEV chunk G6 (Nathan D10, Lane Core classset31 step D): the player's in-place change in Midgard (request.inPlace, set only by the core's
+    // player request handler on a Midgard map with the form on or wanted) passes both clauses: the core leaves the form before the switch, asks
+    // again out of it on the RO map, and puts the form back at the next update; EnterROForm waits for the new Primary's identity to come into use
+    // (UpdateClassIdentity).  The busy states below still refuse.  Under the GM form-off hold a request is not in place: the map clause stands
     ROWOWIdentity const* identity = GetIdentity(player);
-    if (identity->IsInForm == true || (border == false && IsROMap(player->GetMapId()) == true))
+    if (inPlace == false && (identity->IsInForm == true || (border == false && isGMForceSet == false && IsROMap(player->GetMapId()) == true)))
     {
         reason = "You can't change a Ragnarok Online class in the Ragnarok Online world.";
         return false;

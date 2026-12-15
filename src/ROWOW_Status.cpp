@@ -1303,10 +1303,12 @@ void ROWOWMod::PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* sr
     if (identity->IsInForm == false || player->IsAlive() == false)
         return;
 
-    // MW-DEV4 chunk 37-E6 (spec 4.2, D1941-D1943; 37E6-PLAN 2.1): the award as the world's rules valued it, before PCCalcExp's personal bonuses
-    // (cards, EXPBOOST, JEXPBOOST: D1942), the max level's cap (a base-99 body's Secondary still earns, XQ7) and max_exp_gain_rate; at the body's
-    // level before it.  KE comes from base exp only (D1943)
+    // MW-DEV4 chunk 37-E6 (spec 4.2, D1941-D1942; 37E6-PLAN 2.1): the award as the world's rules valued it (after the battle config's rates and the
+    // party's split, which the callers applied), before PCCalcExp's personal bonuses (cards, EXPBOOST, JEXPBOOST: D1942), the max level's caps (a
+    // base-99 body's Secondary still earns, XQ7) and max_exp_gain_rate; at the body's level before it.  Lane RO feed50: base AND job are reported
+    // (the core feeds the Secondary a flat 50% of each); the job half is the award's own job exp, even when the body is at its max job level
     uint64 const reportedBaseExp = baseExp;
+    uint64 const reportedJobExp = jobExp;
     uint32 const reportedBodyLevel = identity->BaseLevel;
 
     bool isMaxBaseLevel = PCIsMaxBaseLevel(*identity);
@@ -1362,8 +1364,9 @@ void ROWOWMod::PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* sr
     // paid this award as experience in its own system"): every source reported here (a kill, a party share, an MVP, getexp) paid the body, the
     // Ragnarok Primary, as RO experience above, so an EverQuest Bonus earns AA as under a WoW Primary at its top.  The core pays the Primary nothing
     // more (its return value, the Primary's take, is ignored here).  FALSE would be only for an award paid as money; mod-rowow reports none.  The
-    // real victim (Lane Core's RO answer 3: the stock loot-recipient guard skips module sources).  The core's own gate, guards and veto decide
-    if (source != ROWOW_EXP_SOURCE_NONE && reportedBaseExp != 0)
+    // real victim (Lane Core's RO answer 3: the stock loot-recipient guard skips module sources).  The core's own gate, guards and veto decide.
+    // Lane RO feed50: a job-only award (base 0) is reported too, for its job half.  PCLostExp (a death's loss) never reports: nothing is mirrored
+    if (source != ROWOW_EXP_SOURCE_NONE && (reportedBaseExp != 0 || reportedJobExp != 0))
     {
         MWXPAward award;
         award.world = MW_WORLD_MIDGARD;
@@ -1372,6 +1375,7 @@ void ROWOWMod::PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* sr
         award.source = uint8(source == ROWOW_EXP_SOURCE_SCRIPT ? XPSOURCE_MODULE_QUEST : XPSOURCE_MODULE_KILL);
         award.victim = reportVictim != nullptr ? reportVictim : src;
         award.primaryTakes = true;
+        award.jobAmount = reportedJobExp; // feed50 (MWXPAward's appended field): the job half the Secondary is fed 50% of
         player->AwardBodyExperience(award);
     }
 }
