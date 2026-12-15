@@ -4384,7 +4384,7 @@ public:
             uint16 num = 0;
             uint16 den = 0;
             sMWMetaMgr->GetMetaProgressFor(player, *row, num, den);
-            handler->PSendSysMessage("Meta progress of class {}: {} / {} base level-ups, {} points", identity->ClassID, num, den, sMWMetaMgr->HalfOf(num, den));
+            handler->PSendSysMessage("Meta progress of class {}: {} / {} base level-ups, {} points", identity->ClassID, num, den, sMWMetaMgr->PointsFor(num, den));
         }
         handler->PSendSysMessage("Bank {}", player->GetSession()->IsPlayerBanker() == true ? "in reach" : "out of reach");
         int32 x = 0, y = 0;
