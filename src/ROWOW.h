@@ -413,7 +413,7 @@ enum ROWOWLentExpResult : uint8
     ROWOW_LENT_EXP_NOT_LOADED   = 2, // Neither: the identity is not in memory (37-E6 may write its row, by the E6 rule above only)
 };
 // MW-DEV4 chunk 37-E6 (research 37 spec 4.2, D1941; 37E6-PLAN 2.1): what a PCGainExp award was, for research 37's report to the core
-// (Player::AwardBodyExperience).  NONE gives the Secondary no share (a resurrection refund, the Mage's gift, a GM's .ro exp: D1941, X14).  KILL, PARTY
+// (Player::AwardBodyExperience; Lane RO feed50: the Secondary is fed a flat 50% of its base and job).  NONE gives the Secondary no share (a resurrection refund, the Mage's gift, a GM's .ro exp: D1941, X14).  KILL, PARTY
 // and MVP report as XPSOURCE_MODULE_KILL, SCRIPT (an NPC's getexp) as XPSOURCE_MODULE_QUEST
 enum ROWOWExpSource : uint8
 {
@@ -422,16 +422,6 @@ enum ROWOWExpSource : uint8
     ROWOW_EXP_SOURCE_PARTY  = 2, // A party's even share (PartyExpShare), each member on its own split
     ROWOW_EXP_SOURCE_MVP    = 3, // The MVP's exp (MobDeadMVP)
     ROWOW_EXP_SOURCE_SCRIPT = 4, // An NPC script's getexp
-};
-// MW-DEV4 chunk 37-E6 (37E6-PLAN 2.2, O-289 smoothing; Lane Core PLAN 3.9 A3): Midgard's ordinary-kill baseline, base and job, rows 1-99 (index 0
-// unused), built at startup from mod_rowow_db_mob and its spawns at the battle config's rates.  Immutable once built: swapped whole under
-// ROWOWMod::MidgardBaselineLock, so a reader on any thread (the core's Build or RebuildWorld, .mwclass xp reload on a map thread) copies the pointer
-struct ROWOWMidgardBaseline
-{
-    std::array<double, 100> Base = { };
-    std::array<double, 100> Job = { };
-    uint32 OrdinaryCount = 0; // The ordinary monsters it was built from
-    uint32 TopLevel = 0; // The last level whose window holds ROWOW_BASELINE_MIN_WINDOW ordinary monsters; above it the tail
 };
 // MW-DEV chunk 31-B23 (B23-PLAN 5.1): where UpdateLentIdentity runs.  The arrival and the swap only derive (the caller's own flow sends: no send inside
 // a login or a swap, R7a); the session update refreshes the form and sends the trees.  The swap has flushed already
@@ -3518,7 +3508,8 @@ public:
     bool PCIsMaxBaseLevel(uint16 jobID, uint32 baseLevel) const;
     bool PCIsMaxJobLevel(uint16 jobID, uint32 jobLevel) const;
     // pc_gainexp: src is the exp's source (the monster), for the bonuses against it.  MW-DEV4 chunk 37-E6: source (ROWOWExpSource) other than NONE
-    // reports the award's base exp before PCCalcExp's bonuses and the max level's cap to Player::AwardBodyExperience, after the body's own gain, with
+    // reports the award's base exp (amount) and, Lane RO feed50, its job exp (jobAmount), both before PCCalcExp's bonuses and the max level's caps
+    // (a maxed body still feeds its full job half), to Player::AwardBodyExperience, after the body's own gain, with
     // reportVictim (else src) as the award's victim: the MVP's exp has no src (no bonuses against the monster) but reports its monster
     // (primaryTakes true, T961: the body, the Ragnarok Primary, was paid that award as RO experience)
     void PCGainExp(Player* player, uint64 baseExp, uint64 jobExp, Unit* src = nullptr, uint8 source = ROWOW_EXP_SOURCE_NONE, Unit* reportVictim = nullptr);
@@ -4681,15 +4672,10 @@ public:
     // Respawn (ROWOW_Mob.cpp): mob_setdelayspawn's time and mob_spawn's placement, on the core's death and respawn
     void LoadMobSpawnData();
 
-    // MW-DEV4 chunk 37-E6 (ROWOW_Experience.cpp; research 37, 37E6-PLAN 2.2-2.8): Midgard's baseline and the Ragnarok Secondary's share.
-    // BuildMidgardBaseline: the world thread (OnStartup, after the mob and spawn tables and the battle config); builds, swaps, logs one line, then asks
-    // the core to rebuild world 1 (MWExperience::RebuildWorld, with no module lock held).  GetMidgardBaseline: any thread, memory only; 0 before the
-    // build, for level 0, and where the table has no value; level 100 reads row 99 (the core reads 1-100)
-    void BuildMidgardBaseline(char const* why);
-    double GetMidgardBaseline(uint8 level, bool job) const;
-    std::shared_ptr<ROWOWMidgardBaseline const> MidgardBaseline;
-    mutable std::mutex MidgardBaselineLock; // The pointer only (never held while calling the core)
-    // The core's credit of a Ragnarok Secondary (MWClassWorldHandler::CreditClassExperience): base and job rounded and uncapped.  Caps each to
+    // MW-DEV4 chunk 37-E6 (ROWOW_Experience.cpp; research 37, 37E6-PLAN 2.3-2.8): the Ragnarok Secondary's share.  Lane RO feed50: Midgard's baseline
+    // (BuildMidgardBaseline, GetMidgardBaseline) is removed with the core's conversion (MWExperience::RebuildWorld, BuildExperienceBaseline)
+    // The core's credit of a Ragnarok Secondary (MWClassWorldHandler::CreditClassExperience): base and job, each the flat SecondaryShare percent (50)
+    // of the Ragnarok Primary's award (feed50), rounded and uncapped.  Caps each to
     // MW.Experience.MaxLevelsPerAward of its own bar (and base to 0 at the max base level, job at the max job level: D1944), then credits the
     // identity the Secondary's class link names: the identity in use out of the form (GainIdentityExpOutOfForm), the body's lent part (GainLentExp),
     // or one not in memory by the E6 rule (async relative SQL).  HELD drops it.  Prints the Secondary's line.  Returns the base taken.  The award's
