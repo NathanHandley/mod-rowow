@@ -176,8 +176,8 @@ char ROWOWMod::GetWorldIdentityLock(Player* player, uint8 world, uint8 worldIden
 {
     // Why the identity can't be shown in the world now, ROWOW_WORLD_IDENTITY_LOCK_NONE when it can:
     // - the EverQuest identity needs an EverQuest look (none on a server without mod-everquest, or for a race it has no look for)
-    // - the Ragnarok identity out of Midgard needs a Ragnarok Online character (in any save slot).  In Midgard it is never locked: arriving there with
-    //   no character makes one, as it always did
+    // - the Ragnarok identity is shown only in Midgard (MW-DEV chunk G3, Nathan's descope 2026-12-15: lock R out of it; it was lock C, a made
+    //   character, before).  In Midgard it is never locked: arriving there with no character makes one, as it always did
     // - any other identity is free in Midgard (18.24c, D747: Midgard Pathfinder and Wayfarer no longer gate either; their letters P and W are retired)
     // - the City of Heroes identity needs a hero, in any world but Primal Earth, where the CoH form always shows it
     // Warcraft and EverQuest are free in Azeroth and Norrath.
@@ -204,9 +204,8 @@ char ROWOWMod::GetWorldIdentityLock(Player* player, uint8 world, uint8 worldIden
     {
         if (world == ROWOW_WORLD_MIDGARD)
             return ROWOW_WORLD_IDENTITY_LOCK_NONE;
-        if (HasAnyIdentity(player, *GetIdentity(player)) == false)
-            return ROWOW_WORLD_IDENTITY_LOCK_NO_RO_CHARACTER;
-        return ROWOW_WORLD_IDENTITY_LOCK_NONE;
+        // MW-DEV chunk G3 (Nathan's descope, 2026-12-15): the Ragnarok look stays in Midgard, made or not ('C' is no longer given out of it)
+        return ROWOW_WORLD_IDENTITY_LOCK_MIDGARD_ONLY;
     }
     return ROWOW_WORLD_IDENTITY_LOCK_NONE;
 }
@@ -247,6 +246,7 @@ char const* ROWOWMod::GetWorldIdentityLockText(char lock) const
         case ROWOW_WORLD_IDENTITY_LOCK_NO_EVERQUEST: return "Your character has no EverQuest identity.";
         case ROWOW_WORLD_IDENTITY_LOCK_NO_COH_HERO: return "You have no City of Heroes hero yet. Make one on your first trip to Primal Earth (the Primal Earth spell).";
         case ROWOW_WORLD_IDENTITY_LOCK_PRIMAL_EARTH: return "Your Warcraft identity can't be shown in Primal Earth yet."; // MW-DEV chunk 18.32: Warcraft only (D747)
+        case ROWOW_WORLD_IDENTITY_LOCK_MIDGARD_ONLY: return "Your Ragnarok Online identity is shown only in Midgard."; // MW-DEV chunk G3
         default: return "";
     }
 }
@@ -917,7 +917,8 @@ void ROWOWMod::SendWorldIdentityToClient(Player* player, bool isForced)
 {
     // ROWOWIDENT: "<world the character is in: 0 Azeroth, 1 Norrath, 2 Midgard><tab><the identity shown in Azeroth, in Norrath and in Midgard, a digit
     // each: 0 Warcraft, 1 EverQuest, 2 Ragnarok><tab><nine lock letters, the three identities of Azeroth, then Norrath's, then Midgard's: 0 may be
-    // picked, C needs a Ragnarok Online character, E the character has no EverQuest identity, B not in a battleground or arena, F not in combat
+    // picked, R the Ragnarok identity out of Midgard (MW-DEV chunk G3; C, a Ragnarok Online character, before it), E the character has no EverQuest
+    // identity, B not in a battleground or arena, F not in combat
     // (P and W, Midgard Pathfinder's and Wayfarer's, are retired since 18.24c and never reused)><tab><always 0 since 18.24c (was Midgard
     // Worldwalker's; kept so an older client reads the message as before)><tab><the override's mode: 0 Always, 1 only out of combat>".  Sent when
     // asked for (.identity), each time the client's interface has loaded (ROWOW_IdentityServerScript), on every arrival and whenever it changes.

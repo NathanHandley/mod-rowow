@@ -24,6 +24,7 @@
 #include "Log.h"
 #include "MWClasses.h"
 #include "MWExperience.h"
+#include "MWMetaMgr.h"
 #include "MWModuleGuardians.h"
 #include "MWWorlds.h"
 #include "Mail.h"
@@ -65,7 +66,9 @@ namespace
         ChatHandler(player->GetSession()).SendSysMessage("You can't do that as your Ragnarok Online self.");
     }
 
-    bool IsAuctionSaleRestricted(Player* player, WorldPacket const& packet)
+    // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): the line for the refusal, or nullptr.  An RO item is put up for auction only in Midgard
+    // (IsInMidgard; in the form every auction is refused already), then auction_register's NoAuction
+    char const* GetAuctionSaleRefusal(Player* player, WorldPacket const& packet)
     {
         // CMSG_AUCTION_SELL_ITEM: the auctioneer, the item count, then each item's GUID and count.  A short packet throws as the handler's
         // own read would, and the session update drops it
@@ -79,10 +82,12 @@ namespace
             uint32 count = 0;
             packetCopy >> itemGUID >> count;
             Item* item = player->GetItemByGuid(itemGUID);
+            if (item != nullptr && ROWOW->IsROItemTemplate(item->GetEntry()) == true && ROWOW->IsInMidgard(player) == false)
+                return "Ragnarok Online items can be put up for auction only in Midgard.";
             if (item != nullptr && ROWOW->ItemDBIsRestricted(item, &ROWOWItem::IsNoAuction) == true)
-                return true;
+                return "This item cannot be auctioned.";
         }
-        return false;
+        return nullptr;
     }
 
     // RO mail (Nathan 2026-11-13: zeny or items attached; the stock postage, paid in zeny in the form, since research 19 D663): a mail sent in the
@@ -142,6 +147,13 @@ namespace
             LOG_ERROR("module.ROWOW", "HandleMailTakeMoney: player {} ({}) mail {}: the Ragnarok form flag is {} but the core's form world is {}; nothing taken",
                 player->GetName(), player->GetGUID().GetCounter(), mailID, isInForm == true ? "on" : "off", uint32(formWorld));
             SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, "Try again in a moment.");
+            return true;
+        }
+        // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): zeny is received only in Midgard (by the map, IsInMidgard), so a zeny mail waits in the box
+        // out of it.  In Midgard the purses are as W4 left them (in the form the money field, out of it the zeny row)
+        if (isZeny == true && ROWOW->IsInMidgard(player) == false)
+        {
+            SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, "Zeny can be taken from the mail only in Midgard.");
             return true;
         }
         if (isZeny == isInForm)
@@ -254,6 +266,13 @@ namespace
                 itemTemplateID = mailItem.item_template;
         if (itemTemplateID == 0)
             return false; // The handler answers it
+        // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): RM1 back, by the map (IsInMidgard), not the form.  An RO item comes out of the mail only in
+        // Midgard; out of it the mail keeps it (10.5's closed-class mail and the core's "Kept in Midgard" overflow mail wait in the box too)
+        if (ROWOW->IsROItemTemplate(itemTemplateID) == true && ROWOW->IsInMidgard(player) == false)
+        {
+            SendMailTakeRefusal(player, mailID, MAIL_ITEM_TAKEN, "Ragnarok Online items can be taken from the mail only in Midgard.");
+            return true;
+        }
         // (research 19 D584, RM1, RM2 removed): an item of any world comes out in any world, where any stored item goes (the selected inventory, else the
         // overflow).  Only RM3 stays: a cash-on-delivery mail's items not in the form (its zeny would pay the sender's money)
         if (ROWOW->IsInROForm(player) == false || mail->COD == 0)
@@ -1285,6 +1304,18 @@ public:
         return false;
     }
 
+    bool OnPlayerCanHoldOffHandWithMainHand(Player* /*player*/, ItemTemplate const* mainHandProto) override
+    {
+        // MW-DEV4 S8 (Lane RO; Lane Core review): RO's one-hand rods and spears are converted as Staff and Polearm at Main Hand (GetROWeaponSubclass:
+        // the nearest stock weapon, which the illusion's sprite type and the tooltip follow), and the core's stock rule keeps the off hand empty behind
+        // any Staff or Polearm.  RO lets them be held with a shield or guard, so an RO item (World Midgard) that isn't two-handed (InventoryType not
+        // INVTYPE_2HWEAPON) may.  The item alone decides: the core asks this from CanEquipItem during LoadFromDB (_LoadInventory), before any identity
+        // or form state, and the rod is one-handed whoever holds it.  RO two-handers (INVTYPE_2HWEAPON) still take the off hand off (IsTwoHandUsed).
+        // Not gated on GetROClassEquipmentGroupMask(): that mask is RO's equip rules per class group; this is the item's own shape
+        return ROWOW->IsEnabled == true && mainHandProto != nullptr && mainHandProto->World == MW_WORLD_MIDGARD &&
+            mainHandProto->InventoryType != INVTYPE_2HWEAPON;
+    }
+
     bool OnPlayerCanUnequipItem(Player* player, uint16 pos, bool /*swap*/) override
     {
         // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item in a Ragnarok class's stock slot comes off only when the player may (the NPC run, PCCantAct in
@@ -1355,7 +1386,8 @@ public:
         // The Ragnarok bank tab's Adventurer's Bags, for every character
         if (IsStorageBagMoveRefused(player, packet) == true)
             return false;
-        // RO mail's money lands in the right purse, for every character (MW-DEV chunk W4: items of any world come out in any world, but a COD mail's in the form)
+        // RO mail's money lands in the right purse, for every character (MW-DEV chunk W4: items of any world come out in any world, but a COD mail's in the form;
+        // MW-DEV chunk G4, Nathan's descope 2026-12-15, D3: but RO items and zeny only in Midgard)
         if (HandleMailTake(player, session, packet) == true)
             return false;
         // An identity's look isn't a buff to cancel (it has no icon to click; this is for a macro or a made-up packet)
@@ -1384,10 +1416,11 @@ public:
                     return false;
             }
             // auction_register's itemdb_canauction, for a character listing an RO item out of the form (in the form every auction is refused)
-            if (packet.GetOpcode() == CMSG_AUCTION_SELL_ITEM && IsAuctionSaleRestricted(player, packet) == true)
+            char const* auctionRefusal = packet.GetOpcode() == CMSG_AUCTION_SELL_ITEM ? GetAuctionSaleRefusal(player, packet) : nullptr;
+            if (auctionRefusal != nullptr)
             {
                 // The answer the handler gives an item that can't be traded, or the client's auction window waits for one and lists nothing more
-                ChatHandler(session).SendSysMessage("This item cannot be auctioned.");
+                ChatHandler(session).SendSysMessage(auctionRefusal);
                 session->SendAuctionCommandResult(0, AUCTION_SELL_ITEM, ERR_AUCTION_DATABASE_ERROR);
                 return false;
             }
@@ -4345,6 +4378,14 @@ public:
             player->GetName(), job != nullptr ? ROWOW->GetJobDisplayName(identity->JobID) : "?", identity->JobID, identity->BaseLevel, identity->BaseExp, identity->JobLevel, identity->JobExp,
             identity->StatusPoints, identity->SkillPoints, identity->Stats[0], identity->Stats[1], identity->Stats[2], identity->Stats[3], identity->Stats[4],
             identity->Stats[5], identity->IsInForm == true ? player->GetMoney() : identity->Zeny, identity->IsInForm == true ? "in the form" : "not in the form");
+        // MW-DEV4 Meta step 1 (Lane RO): the Meta progress of the identity's class record, through the core's own path (the world handler's override)
+        if (MWClassRecordRow const* row = identity->ClassID != 0 ? player->GetClassRecord(MW_WORLD_MIDGARD, identity->ClassID) : nullptr)
+        {
+            uint16 num = 0;
+            uint16 den = 0;
+            sMWMetaMgr->GetMetaProgressFor(player, *row, num, den);
+            handler->PSendSysMessage("Meta progress of class {}: {} / {} base level-ups, {} points", identity->ClassID, num, den, sMWMetaMgr->PointsFor(num, den));
+        }
         handler->PSendSysMessage("Bank {}", player->GetSession()->IsPlayerBanker() == true ? "in reach" : "out of reach");
         int32 x = 0, y = 0;
         ROWOW->GetUnitCell(player, x, y);
