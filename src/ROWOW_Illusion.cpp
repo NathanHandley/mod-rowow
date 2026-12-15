@@ -44,6 +44,18 @@ namespace
     };
 }
 
+uint32 ROWOWMod::GetWeaponSpriteLookKey(uint8 weaponType)
+{
+    // One byte per choice, first choice highest (the lists hold at most two; three fit, a fourth would not count)
+    if (weaponType >= ROWOW_WEAPON_TYPE_MAX)
+        return 0;
+    uint32 key = 0;
+    std::vector<uint32> const& spriteTypeIDs = WeaponSpriteTypeIDsByWeaponType[weaponType];
+    for (size_t i = 0; i < spriteTypeIDs.size() && i < 3; i++)
+        key |= (spriteTypeIDs[i] & 0xFF) << (16 - 8 * i);
+    return key;
+}
+
 void ROWOWMod::LoadIllusionData()
 {
     IllusionsBySpellID.clear();

@@ -3037,6 +3037,9 @@ public:
     // RO illusions: while one is the player's transform, the player shows its display for the weapon and shield held
     ROWOWIllusion const* GetActiveIllusion(Player* player) const;
     uint32 GetIllusionDisplayIDForPlayer(Player* player, ROWOWIllusion const& illusion) const;
+    // MW-DEV4 chunk 66g-1 (66e design E4, D807): a weapon type's look key, its sprite list (the choices GetIllusionDisplayIDForPlayer tries, in order),
+    // so types drawn alike share it; 0 for a type no job has a sprite for (fist, instrument, whip, book) or none.  A constant table: any thread
+    static uint32 GetWeaponSpriteLookKey(uint8 weaponType);
     void RefreshIllusionDisplay(Player* player);
 
     // RO illusions show the headgear worn in the head, neck and shoulder slots through hidden auras that attach the headgear models
@@ -3646,6 +3649,8 @@ public:
     // level and experience: every change is reported through Player::SetClassProgress (ReportClassProgress), and at a load the identity wins.  An
     // identity with no link (unaligned) plays and changes jobs exactly as before
     void RegisterClassHandler(); // At startup (OnAfterConfigLoad): the world handler, the travel spells character-wide, the .mwclass info lines
+    // MW-DEV4 chunk 66g-1 (ROWOW_Appearance.cpp; 66g-PLAN 2.1): world 1's MWAppearanceHandler on the core's registry, so RO items are learned
+    void RegisterAppearanceHandler(); // At startup (OnAfterConfigLoad), only when the module is on
     ROWOWClassLinks* GetClassLinks(Player* player); // The character's links, read at the first call (a blocking read)
     uint16 GetIdentityClassID(Player* player, ObjectGuid::LowType identityID); // The class an identity is linked to, 0 for none
     static uint16 GetActiveROClassID(Player const* player); // The Ragnarok class in the Primary or the Secondary slot, 0 for none
