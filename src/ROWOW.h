@@ -69,6 +69,7 @@ bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag);
 #include <vector>
 
 struct MWClassStage; // MWClasses.h (MW-DEV chunk R1: ROWOWMod::GetBabyLineEndStep)
+struct MWClassRecordRow; // MWClasses.h (MW-DEV4 Meta step 1: ROWOWMod::GetROClassMetaProgress)
 struct MWProgressionSummary; // MWProgression.h (MW-DEV chunk 35-R1b: ROWOWMod::FillROProgressionSummary)
 struct MWCreateBlock; // MWCreateBlock.h (MW-DEV chunk 18.6: the core create block, 18.4a; ROWOWMod::CheckCreateSections)
 struct SummonPropertiesEntry; // DBCStructure.h (MW-DEV4 RO-QUEUE 21a: ROWOWMod::HomunculusProperties)
@@ -3676,6 +3677,10 @@ public:
     // The classes whose line holds the identity's job (its adult job), narrowed by the Valkyrie's memo for a High Novice or high first job (research 15e
     // 3.2); step: the job's step on them (-1: on no line); memoClassID: the memo's class when it narrowed, isMemoContradicted: a memo that fits none
     std::vector<uint16> GetIdentityClassLines(ROWOWIdentityFacts const& facts, int32& step, uint16& memoClassID, bool& isMemoContradicted) const;
+    // MW-DEV4 Meta step 1 (Lane RO; the core's GetMetaProgress seam): a Ragnarok class record's Meta progress in base level-ups, num / den: den the line's
+    // total (each base-level run's MaxBaseLevel - 1 from the job table; a Baby's line is its first run), num those gained (the runs before a rebirth in
+    // full).  den 0 (no answer) while the linked identity's job is not in memory.  The world handler's override; memory only
+    void GetROClassMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const;
     // The depth key (research 15e 3.3, research 32 D1513): the step, base level, job level, an adult job before a Baby job, then the lower identity ID.
     // True when a is deeper than b.  The placement's and (MW-DEV chunk R2, D534) the look fallback's (GetWorldIdentityRagnarokLookSpellID)
     static bool IsIdentityDeeper(ObjectGuid::LowType aID, ROWOWIdentityFacts const& a, int32 aStep, ObjectGuid::LowType bID, ROWOWIdentityFacts const& b, int32 bStep);

@@ -24,6 +24,7 @@
 #include "Log.h"
 #include "MWClasses.h"
 #include "MWExperience.h"
+#include "MWMetaMgr.h"
 #include "MWModuleGuardians.h"
 #include "MWWorlds.h"
 #include "Mail.h"
@@ -4345,6 +4346,14 @@ public:
             player->GetName(), job != nullptr ? ROWOW->GetJobDisplayName(identity->JobID) : "?", identity->JobID, identity->BaseLevel, identity->BaseExp, identity->JobLevel, identity->JobExp,
             identity->StatusPoints, identity->SkillPoints, identity->Stats[0], identity->Stats[1], identity->Stats[2], identity->Stats[3], identity->Stats[4],
             identity->Stats[5], identity->IsInForm == true ? player->GetMoney() : identity->Zeny, identity->IsInForm == true ? "in the form" : "not in the form");
+        // MW-DEV4 Meta step 1 (Lane RO): the Meta progress of the identity's class record, through the core's own path (the world handler's override)
+        if (MWClassRecordRow const* row = identity->ClassID != 0 ? player->GetClassRecord(MW_WORLD_MIDGARD, identity->ClassID) : nullptr)
+        {
+            uint16 num = 0;
+            uint16 den = 0;
+            sMWMetaMgr->GetMetaProgressFor(player, *row, num, den);
+            handler->PSendSysMessage("Meta progress of class {}: {} / {} base level-ups, {} points", identity->ClassID, num, den, sMWMetaMgr->HalfOf(num, den));
+        }
         handler->PSendSysMessage("Bank {}", player->GetSession()->IsPlayerBanker() == true ? "in reach" : "out of reach");
         int32 x = 0, y = 0;
         ROWOW->GetUnitCell(player, x, y);
