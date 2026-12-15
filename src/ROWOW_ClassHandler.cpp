@@ -359,7 +359,7 @@ namespace
 
         bool CanSwitch(Player* player, uint8 slot, MWClassId /*from*/, MWClassId to, MWClassSwitchRequest const& request, std::string& reason) const override
         {
-            return ROWOW->CanSwitchROClass(player, slot, to.world == MW_WORLD_MIDGARD ? to.id : 0, reason, request.border);
+            return ROWOW->CanSwitchROClass(player, slot, to.world == MW_WORLD_MIDGARD ? to.id : 0, reason, request.border, request.ignorePlace);
         }
 
         // MW-DEV chunk 10.10: a Ragnarok class may be the Primary (the core's gate asks this; a constant, any thread)
@@ -2063,14 +2063,17 @@ bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID, 
     return true;
 }
 
-bool ROWOWMod::CanSwitchROClass(Player* player, uint8 /*slot*/, uint16 /*toClassID*/, std::string& reason, bool border)
+bool ROWOWMod::CanSwitchROClass(Player* player, uint8 /*slot*/, uint16 /*toClassID*/, std::string& reason, bool border, bool isGMForceSet)
 {
     // A Ragnarok class going into or out of a slot: never in its world or its form (the identity in use changes with it), nor while the identity is busy
     // (the engine itself refuses in combat, dead, in a form, and while the page's bags are on the character).  The class matrix and "offered" are the
     // engine's; the Primary slot is the core's gate's (open since chunk 10.10).  MW-DEV chunk 10.10 (research 15a section 2.3): a border request (the
     // system's own change for the place, GM .mwclass set until chunk 10.11) is let through on a Ragnarok map, never in the form
+    // MW-DEV chunk G5 (gate plan, Lane Core's C1): GM .mwclass forceset (ignorePlace, a test tool) is let through on a Ragnarok map out of the form
+    // too (the GM form-off hold, T831/T845: no identity is in use), since C1 holds forceset to the place's class rule and Midgard is then the one place
+    // an RO class can be seated.  A player's request still isn't (D10, changing class inside Midgard, is Nathan's)
     ROWOWIdentity const* identity = GetIdentity(player);
-    if (identity->IsInForm == true || (border == false && IsROMap(player->GetMapId()) == true))
+    if (identity->IsInForm == true || (border == false && isGMForceSet == false && IsROMap(player->GetMapId()) == true))
     {
         reason = "You can't change a Ragnarok Online class in the Ragnarok Online world.";
         return false;
