@@ -2236,6 +2236,9 @@ enum ROWOWWorldIdentityType : uint8
 // MW-DEV chunk 18.32 (D747): any identity may show in any world.  'O' is kept only for the Warcraft identity in Primal Earth, while mod-cityofheroes
 // has no form body call (COH_IDENTITY_FORM_BODY_API: HasCityOfHeroesFormBodyCall); it is retired once that call is there, and never reused
 #define ROWOW_WORLD_IDENTITY_LOCK_PRIMAL_EARTH      'O'     // Warcraft in Primal Earth, only while mod-cityofheroes has no form body call
+// MW-DEV chunk G3 (Nathan's descope, 2026-12-15: "Leaving ends it. Things stay in their worlds."): the Ragnarok identity is Midgard's own and is never
+// shown out of it.  It takes the place of 'C' out of Midgard (in Midgard nothing locks it, as before)
+#define ROWOW_WORLD_IDENTITY_LOCK_MIDGARD_ONLY      'R'     // Ragnarok out of Midgard
 // 'M' (the City of Heroes identity in Midgard) is retired since 18.32 (D747) and never reused: an older client still holds its text
 #define ROWOW_WORLD_IDENTITY_CHECK_TIME_IN_MS       1000    // How often a character's look is checked against its identity (UpdateWorldIdentity)
 // MW-DEV chunk 18.32 (research 18 R4.6, D748): the identity override's mode, one per character (mod_rowow_world_identity_mode; no row is Always).  Only

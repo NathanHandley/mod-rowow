@@ -176,8 +176,8 @@ char ROWOWMod::GetWorldIdentityLock(Player* player, uint8 world, uint8 worldIden
 {
     // Why the identity can't be shown in the world now, ROWOW_WORLD_IDENTITY_LOCK_NONE when it can:
     // - the EverQuest identity needs an EverQuest look (none on a server without mod-everquest, or for a race it has no look for)
-    // - the Ragnarok identity out of Midgard needs a Ragnarok Online character (in any save slot).  In Midgard it is never locked: arriving there with
-    //   no character makes one, as it always did
+    // - the Ragnarok identity is shown only in Midgard (MW-DEV chunk G3, Nathan's descope 2026-12-15: lock R out of it; it was lock C, a made
+    //   character, before).  In Midgard it is never locked: arriving there with no character makes one, as it always did
     // - any other identity is free in Midgard (18.24c, D747: Midgard Pathfinder and Wayfarer no longer gate either; their letters P and W are retired)
     // - the City of Heroes identity needs a hero, in any world but Primal Earth, where the CoH form always shows it
     // Warcraft and EverQuest are free in Azeroth and Norrath.
@@ -204,9 +204,8 @@ char ROWOWMod::GetWorldIdentityLock(Player* player, uint8 world, uint8 worldIden
     {
         if (world == ROWOW_WORLD_MIDGARD)
             return ROWOW_WORLD_IDENTITY_LOCK_NONE;
-        if (HasAnyIdentity(player, *GetIdentity(player)) == false)
-            return ROWOW_WORLD_IDENTITY_LOCK_NO_RO_CHARACTER;
-        return ROWOW_WORLD_IDENTITY_LOCK_NONE;
+        // MW-DEV chunk G3 (Nathan's descope, 2026-12-15): the Ragnarok look stays in Midgard, made or not ('C' is no longer given out of it)
+        return ROWOW_WORLD_IDENTITY_LOCK_MIDGARD_ONLY;
     }
     return ROWOW_WORLD_IDENTITY_LOCK_NONE;
 }
@@ -247,6 +246,7 @@ char const* ROWOWMod::GetWorldIdentityLockText(char lock) const
         case ROWOW_WORLD_IDENTITY_LOCK_NO_EVERQUEST: return "Your character has no EverQuest identity.";
         case ROWOW_WORLD_IDENTITY_LOCK_NO_COH_HERO: return "You have no City of Heroes hero yet. Make one on your first trip to Primal Earth (the Primal Earth spell).";
         case ROWOW_WORLD_IDENTITY_LOCK_PRIMAL_EARTH: return "Your Warcraft identity can't be shown in Primal Earth yet."; // MW-DEV chunk 18.32: Warcraft only (D747)
+        case ROWOW_WORLD_IDENTITY_LOCK_MIDGARD_ONLY: return "Your Ragnarok Online identity is shown only in Midgard."; // MW-DEV chunk G3
         default: return "";
     }
 }
