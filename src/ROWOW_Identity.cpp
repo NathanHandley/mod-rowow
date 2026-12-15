@@ -709,6 +709,23 @@ void ROWOWMod::MoveSavedSpotsOffStitchedMaps()
     moveSpots("mod_rowow_identity", "guid", "last_map", "last_x", "last_y", "last_z", getSignedMapID, true);
     moveSpots("mod_rowow_identity", "guid", "return_map", "return_x", "return_y", "return_z", getSignedMapID, true);
     moveSpots("mod_rowow_identity_tether", "guid", "map", "x", "y", "z", getMapID, true); // The return tether's spot (ROWOW_ReturnTether.cpp)
+    // T1267: other workstreams' saved spots that can hold an RO map (SHARED.md): each only when its table is there (a build or database without the
+    // module, or without the core update), checked silently.  mw_character_world_position's map is a data id (its plane and world stay as they are)
+    auto tableExists = [](char const* tableName)
+    {
+        return CharacterDatabase.Query("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '{}'", tableName) != nullptr;
+    };
+    if (tableExists("mod_cityofheroes_identity") == true)
+        moveSpots("mod_cityofheroes_identity", "guid", "return_map", "return_x", "return_y", "return_z", getSignedMapID, true); // CoH (COHWOW): where the hero came into the CoH world from
+    if (tableExists("mod_cityofheroes_mission_return") == true)
+        moveSpots("mod_cityofheroes_mission_return", "guid", "map", "x", "y", "z", getMapID, true); // CoH (COHWOW): a mission's way back (the GM enter command works from anywhere)
+    if (tableExists("mod_everquest_character_settings") == true)
+    {
+        moveSpots("mod_everquest_character_settings", "guid", "lasthearthMapId", "lasthearthPosX", "lasthearthPosY", "lasthearthPosZ", getSmallMapID, true); // EQ (EQWOW-Live): the Hearthstone's tether
+        moveSpots("mod_everquest_character_settings", "guid", "lastgateMapId", "lastgatePosX", "lastgatePosY", "lastgatePosZ", getSmallMapID, true); // EQ (EQWOW-Live): the Gate's tether
+    }
+    if (tableExists("mw_character_world_position") == true)
+        moveSpots("mw_character_world_position", "guid", "map", "position_x", "position_y", "position_z", getSmallMapID, false); // Core (Lane Core): a world's last position
 
     // Memo points are cells of their map
     if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `slot`, `map`, `x`, `y` FROM `mod_rowow_identity_memo` WHERE `map` IN ({})", formerMapIDsText))
@@ -895,6 +912,22 @@ void ROWOWMod::MoveSavedSpotsOnMovedParts()
         moveSpots("mod_rowow_identity", "guid", "last_map", "last_x", "last_y", getSignedMapID, true);
         moveSpots("mod_rowow_identity", "guid", "return_map", "return_x", "return_y", getSignedMapID, true);
         moveSpots("mod_rowow_identity_tether", "guid", "map", "x", "y", getMapID, true); // The return tether's spot (ROWOW_ReturnTether.cpp)
+        // T1267: other workstreams' saved spots (MoveSavedSpotsOffStitchedMaps), each only when its table is there, checked silently; x/y only
+        auto tableExists = [](char const* tableName)
+        {
+            return CharacterDatabase.Query("SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '{}'", tableName) != nullptr;
+        };
+        if (tableExists("mod_cityofheroes_identity") == true)
+            moveSpots("mod_cityofheroes_identity", "guid", "return_map", "return_x", "return_y", getSignedMapID, true);
+        if (tableExists("mod_cityofheroes_mission_return") == true)
+            moveSpots("mod_cityofheroes_mission_return", "guid", "map", "x", "y", getMapID, true);
+        if (tableExists("mod_everquest_character_settings") == true)
+        {
+            moveSpots("mod_everquest_character_settings", "guid", "lasthearthMapId", "lasthearthPosX", "lasthearthPosY", getSmallMapID, true);
+            moveSpots("mod_everquest_character_settings", "guid", "lastgateMapId", "lastgatePosX", "lastgatePosY", getSmallMapID, true);
+        }
+        if (tableExists("mw_character_world_position") == true)
+            moveSpots("mw_character_world_position", "guid", "map", "position_x", "position_y", getSmallMapID, false);
 
         // Memo points are cells of the stitched map
         if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `slot`, `map`, `x`, `y` FROM `mod_rowow_identity_memo` WHERE `map` IN ({})", movedMapIDsText))
