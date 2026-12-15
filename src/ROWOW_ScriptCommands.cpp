@@ -84,6 +84,18 @@ namespace
         return ROWOWScriptValue::FromNumber(0);
     }
 
+    // MW-DEV4 T1266: a map name that isn't a converted RO map (rAthena's map_mapname2mapid < 0).  The name lookups answer 0 for it, and 0 is
+    // core's Eastern Kingdoms (no RO map is ever 0), so a command that would act on a map does nothing, as rAthena's, and says so.  The run
+    // goes on.  There's no line of the command at run time: the NPC's own definition file and line stand in
+    void LogUnknownMap(ROWOWScriptContext const& context, char const* commandName, std::string const& mapName)
+    {
+        ROWOWScript const* script = context.GetScript();
+        LOG_ERROR("module.ROWOW", "ROWOW script: {} on unknown map '{}' does nothing (NPC {}, {}:{}; script {}; {})", commandName, mapName,
+            context.Npc != nullptr ? context.Npc->FullName : std::string("-"), context.Npc != nullptr ? context.Npc->SourceFile : std::string("-"),
+            context.Npc != nullptr ? context.Npc->SourceLine : 0u, script != nullptr ? script->SourceName : std::string("?"),
+            context.AttachedPlayer != nullptr ? "a player attached" : "no player");
+    }
+
     // script_rid2sd: the attached player, or the run stops (as rAthena's "player not attached")
     Player* GetAttachedPlayer(ROWOWScriptContext& context, char const* commandName)
     {
@@ -1016,7 +1028,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
 
     // Monsters scripts spawn (monster, areamonster), count (mobcount) and take away (killmonster).  The spawn happens on the run's thread
     // when that's the map's (the player's map) or the world update's; a kill goes to the world update
-    auto spawnMobs = [this](ROWOWScriptContext& context, std::string const& mapName, int32 x1, int32 y1, int32 x2, int32 y2, std::string const& name,
+    auto spawnMobs = [this](ROWOWScriptContext& context, char const* commandName, std::string const& mapName, int32 x1, int32 y1, int32 x2, int32 y2, std::string const& name,
         uint32 mobID, int64 amount, std::string const& event)
     {
         // The map, and the part of a stitched map its cells are of: by the part's name, or "this" on one (a script's cells are its own map's, the
@@ -1027,7 +1039,15 @@ void ROWOWMod::RegisterNpcScriptCommands()
         int32 playerX = 0, playerY = 0;
         if (player != nullptr)
             GetUnitCell(player, playerX, playerY);
-        if (mapID == 0 && player != nullptr && (mapName == "this" || mapName.empty() == true))
+        // "this" (or no name) with a player is the player's map; any other name the lookups don't know is no map (MW-DEV4 T1266, review N3: 0
+        // would be Eastern Kingdoms' Map, below)
+        bool isPlayersMap = player != nullptr && (mapName == "this" || mapName.empty() == true);
+        if (mapID == 0 && isPlayersMap == false)
+        {
+            LogUnknownMap(context, commandName, mapName);
+            return;
+        }
+        if (mapID == 0 && isPlayersMap == true)
         {
             mapID = player->GetMapId();
             part = GetMapPartAt(mapID, playerX, playerY);
@@ -1112,13 +1132,13 @@ void ROWOWMod::RegisterNpcScriptCommands()
         // monster "<map>",<x>,<y>,"<name>",<mob id>,<amount>{,"<event>"{,<size>{,<ai>}}}
         int32 x = int32(GetArgument(arguments, 1, 0));
         int32 y = int32(GetArgument(arguments, 2, 0));
-        spawnMobs(context, GetTextArgument(arguments, 0), x, y, x, y, GetTextArgument(arguments, 3), uint32(GetArgument(arguments, 4, 0)), GetArgument(arguments, 5, 1), GetTextArgument(arguments, 6));
+        spawnMobs(context, "monster", GetTextArgument(arguments, 0), x, y, x, y, GetTextArgument(arguments, 3), uint32(GetArgument(arguments, 4, 0)), GetArgument(arguments, 5, 1), GetTextArgument(arguments, 6));
         return ROWOWScriptValue::FromNumber(0);
     });
     engine->RegisterCommand("areamonster", [spawnMobs](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
         // areamonster "<map>",<x1>,<y1>,<x2>,<y2>,"<name>",<mob id>,<amount>{,"<event>"{,<size>{,<ai>}}}
-        spawnMobs(context, GetTextArgument(arguments, 0), int32(GetArgument(arguments, 1, 0)), int32(GetArgument(arguments, 2, 0)), int32(GetArgument(arguments, 3, 0)),
+        spawnMobs(context, "areamonster", GetTextArgument(arguments, 0), int32(GetArgument(arguments, 1, 0)), int32(GetArgument(arguments, 2, 0)), int32(GetArgument(arguments, 3, 0)),
             int32(GetArgument(arguments, 4, 0)), GetTextArgument(arguments, 5), uint32(GetArgument(arguments, 6, 0)), GetArgument(arguments, 7, 1), GetTextArgument(arguments, 8));
         return ROWOWScriptValue::FromNumber(0);
     });
@@ -1266,7 +1286,14 @@ void ROWOWMod::RegisterNpcScriptCommands()
             }
         }
         else
+        {
             mapID = ResolveMapCell(mapName, x, y);
+            if (mapID == 0) // An unknown name, "this" with no player too (MW-DEV4 T1266: 0 would be Eastern Kingdoms, below)
+            {
+                LogUnknownMap(context, "makeitem", mapName);
+                return ROWOWScriptValue::FromNumber(0);
+            }
+        }
         Map* map = nullptr;
         if (context.AttachedPlayer != nullptr)
             map = DataMapId(context.AttachedPlayer->GetMapId()) == DataMapId(mapID) ? context.AttachedPlayer->GetMap() : nullptr; // (A name is data and "this" is the true id: an astral twin is its map)
@@ -1472,6 +1499,11 @@ void ROWOWMod::RegisterNpcScriptCommands()
         int32 x1 = int32(GetArgument(arguments, 1, 0)), y1 = int32(GetArgument(arguments, 2, 0));
         int32 x2 = int32(GetArgument(arguments, 3, 0)), y2 = int32(GetArgument(arguments, 4, 0));
         uint32 mapID = ResolveMapArea(GetTextArgument(arguments, 0), x1, y1, x2, y2);
+        if (mapID == 0) // An unknown name (MW-DEV4 T1266: a player on map 0 would count Eastern Kingdoms' players)
+        {
+            LogUnknownMap(context, "getareausers", GetTextArgument(arguments, 0));
+            return ROWOWScriptValue::FromNumber(0); // (rAthena: -1; ruling R2 keeps 0)
+        }
         Map* map = context.AttachedPlayer != nullptr ? context.AttachedPlayer->GetMap() : nullptr;
         if (map == nullptr || DataMapId(map->GetId()) != mapID) // (A name is data: an astral twin is its map)
             return ROWOWScriptValue::FromNumber(0);
