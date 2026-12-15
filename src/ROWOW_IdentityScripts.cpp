@@ -1285,6 +1285,18 @@ public:
         return false;
     }
 
+    bool OnPlayerCanHoldOffHandWithMainHand(Player* /*player*/, ItemTemplate const* mainHandProto) override
+    {
+        // MW-DEV4 S8 (Lane RO; Lane Core review): RO's one-hand rods and spears are converted as Staff and Polearm at Main Hand (GetROWeaponSubclass:
+        // the nearest stock weapon, which the illusion's sprite type and the tooltip follow), and the core's stock rule keeps the off hand empty behind
+        // any Staff or Polearm.  RO lets them be held with a shield or guard, so an RO item (World Midgard) that isn't two-handed (InventoryType not
+        // INVTYPE_2HWEAPON) may.  The item alone decides: the core asks this from CanEquipItem during LoadFromDB (_LoadInventory), before any identity
+        // or form state, and the rod is one-handed whoever holds it.  RO two-handers (INVTYPE_2HWEAPON) still take the off hand off (IsTwoHandUsed).
+        // Not gated on GetROClassEquipmentGroupMask(): that mask is RO's equip rules per class group; this is the item's own shape
+        return ROWOW->IsEnabled == true && mainHandProto != nullptr && mainHandProto->World == MW_WORLD_MIDGARD &&
+            mainHandProto->InventoryType != INVTYPE_2HWEAPON;
+    }
+
     bool OnPlayerCanUnequipItem(Player* player, uint16 pos, bool /*swap*/) override
     {
         // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item in a Ragnarok class's stock slot comes off only when the player may (the NPC run, PCCantAct in
