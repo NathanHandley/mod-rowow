@@ -113,6 +113,7 @@ uint64 ROWOWMod::CreditClassExperience(Player* player, uint8 slot, uint16 classI
     ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
     if (body != nullptr && body->IdentityID == identityID)
     {
+        // Descope (DIRECTION 2026-12-15): dormant. A Ragnarok Secondary under another game's Primary (37-E6 cross-game) is refused by C1, and the core feed is same game only; kept, not reverted
         // The identity in use (a Primary of another game: R3 makes the Secondary's link the one in use).  GainLentExp's gates: the login checked and
         // accepted and the identity read; otherwise HELD (its next save writes its memory, so SQL here would be a second writer)
         ROWOWLoginRefusal const* refusal = player->CustomData.Get<ROWOWLoginRefusal>("ROWOWLoginRefusal");
