@@ -894,6 +894,7 @@ void ROWOWMod::MoveSavedSpotsOnMovedParts()
         moveSpots("mod_rowow_identity", "guid", "save_map", "save_x", "save_y", getSignedMapID, false);
         moveSpots("mod_rowow_identity", "guid", "last_map", "last_x", "last_y", getSignedMapID, true);
         moveSpots("mod_rowow_identity", "guid", "return_map", "return_x", "return_y", getSignedMapID, true);
+        moveSpots("mod_rowow_identity_tether", "guid", "map", "x", "y", getMapID, true); // The return tether's spot (ROWOW_ReturnTether.cpp)
 
         // Memo points are cells of the stitched map
         if (QueryResult result = CharacterDatabase.Query("SELECT `guid`, `slot`, `map`, `x`, `y` FROM `mod_rowow_identity_memo` WHERE `map` IN ({})", movedMapIDsText))
