@@ -852,11 +852,13 @@ void ROWOWMod::RegisterNpcScriptCommands()
     });
 
     // The plane a run's map-level work acts on (mobcount and killmonster, announcements to a map, mapwarp and areawarp, getmapusers): the
-    // attached player's (on an astral twin, the twin's), physical with none (the world update's run, whose NPC is on the physical map).  MW-DEV4
-    // RO-GRID-G (gap G1): on a physical map every such command acts on the physical map, as before
+    // attached player's (on an astral twin, the twin's).  MW-DEV4 RO-GRID-G (gap G1): on a physical map every such command acts on the physical
+    // map, as before.  MW-DEV4 T1261 (gap G4): with no player, the run's stored plane (context.Plane: the player it last had, or the timer, queued
+    // event or waiting room that started it; physical for a clock event or OnInit).  A pure read: getmapusers calls it under NpcStateMutex, and
+    // the twin fallback (FoldPlane) is the world update's, when the run starts or wakes
     auto getRunPlane = [](ROWOWScriptContext const& context) -> uint8
     {
-        return context.AttachedPlayer != nullptr ? MapWorlds::GetPlaneOfMap(context.AttachedPlayer->GetMapId()) : uint8(MAP_PLANE_PHYSICAL);
+        return context.AttachedPlayer != nullptr ? MapWorlds::GetPlaneOfMap(context.AttachedPlayer->GetMapId()) : context.Plane;
     };
 
     // Announcements go out from the world update (to players on any map), on a plane (gap G1: mapID is data)
@@ -947,12 +949,13 @@ void ROWOWMod::RegisterNpcScriptCommands()
         SetNpcHidden(getNpc(context, arguments, 0), false);
         return ROWOWScriptValue::FromNumber(0);
     });
-    engine->RegisterCommand("donpcevent", [this](ROWOWScriptContext&, std::vector<ROWOWScriptValue> const& arguments)
+    engine->RegisterCommand("donpcevent", [this, getRunPlane](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
-        // donpcevent "<NPC>::<label>": run with no player at the next world update; 1 when there's such an event
-        return ROWOWScriptValue::FromNumber(DoNpcEvent(GetTextArgument(arguments, 0)) == true ? 1 : 0);
+        // donpcevent "<NPC>::<label>": run with no player at the next world update; 1 when there's such an event.  On the calling run's plane
+        // (MW-DEV4 T1261, I2)
+        return ROWOWScriptValue::FromNumber(DoNpcEvent(GetTextArgument(arguments, 0), getRunPlane(context)) == true ? 1 : 0);
     });
-    auto startNpcTimer = [this, getNpc](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments, bool isFromZero)
+    auto startNpcTimer = [this, getNpc, getRunPlane](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments, bool isFromZero)
     {
         // initnpctimer and startnpctimer{ "<NPC>"{,<attach>}} or { <attach>}: the attach flag gives the timer the run's player, whose
         // labels then run with it attached (the timer stops if it leaves)
@@ -961,7 +964,7 @@ void ROWOWMod::RegisterNpcScriptCommands()
         int64 attachFlag = GetArgument(arguments, isNamed == true ? 1 : 0, 0);
         if (attachFlag != 0 && context.AttachedPlayer != nullptr)
             SetNpcTimerPlayer(npc, context.AttachedPlayer->GetGUID());
-        NpcTimerStart(npc, isFromZero);
+        NpcTimerStart(npc, isFromZero, getRunPlane(context)); // (MW-DEV4 T1261, I1: the timer's plane from now on, the last start winning)
     };
     engine->RegisterCommand("initnpctimer", [startNpcTimer](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
     {
@@ -1032,6 +1035,14 @@ void ROWOWMod::RegisterNpcScriptCommands()
         Map* map = nullptr;
         if (player != nullptr)
             map = DataMapId(player->GetMapId()) == DataMapId(mapID) ? player->GetMap() : nullptr; // (A name is data and "this" is the true id: an astral twin is its map)
+        else if (context.Plane == MAP_PLANE_ASTRAL)
+        {
+            // MW-DEV4 T1261 (gap G4, E2): a run with no player on a twin's plane spawns on the twin's Map.  Map 0 (an unknown name) would be the
+            // Eastern Kingdoms' twin (review S2)
+            if (mapID == 0)
+                return;
+            map = sMapMgr->FindBaseNonInstanceMap(MapWorlds::GetMapOfPlane(mapID, MAP_PLANE_ASTRAL));
+        }
         else
             map = sMapMgr->FindBaseNonInstanceMap(mapID);
         if (map == nullptr && (mapID == 0 || player != nullptr || IsROMap(mapID) == false))
@@ -1070,6 +1081,10 @@ void ROWOWMod::RegisterNpcScriptCommands()
         };
         if (map == nullptr)
         {
+            // MW-DEV4 T1261 (gap G4, E3, risk R2): a twin's Map that isn't loaded has nobody on it: its monsters are dropped, not queued (the queue
+            // spawns on the physical map, and a later twin load would get stale ones)
+            if (player == nullptr && context.Plane == MAP_PLANE_ASTRAL)
+                return;
             // An RO map that isn't loaded (an OnInit's monster at startup) gets them once it is (the world update spawns them)
             std::lock_guard<std::mutex> lock(NpcStateMutex);
             for (int64 spawnIndex = 0; spawnIndex < std::min<int64>(amount, 1000); spawnIndex++)
@@ -1255,6 +1270,14 @@ void ROWOWMod::RegisterNpcScriptCommands()
         Map* map = nullptr;
         if (context.AttachedPlayer != nullptr)
             map = DataMapId(context.AttachedPlayer->GetMapId()) == DataMapId(mapID) ? context.AttachedPlayer->GetMap() : nullptr; // (A name is data and "this" is the true id: an astral twin is its map)
+        else if (context.Plane == MAP_PLANE_ASTRAL)
+        {
+            // MW-DEV4 T1261 (gap G4, E4): a run with no player on a twin's plane drops on the twin's Map (none when it isn't loaded).  Map 0 would
+            // be the Eastern Kingdoms' twin (review S2)
+            if (mapID == 0)
+                return ROWOWScriptValue::FromNumber(0);
+            map = sMapMgr->FindBaseNonInstanceMap(MapWorlds::GetMapOfPlane(mapID, MAP_PLANE_ASTRAL));
+        }
         else
             map = sMapMgr->FindBaseNonInstanceMap(mapID);
         auto itemTemplateIDIter = ItemTemplateIDsByItemID.find(itemID);
@@ -2372,7 +2395,10 @@ void ROWOWMod::RegisterNpcScriptCommands()
     });
     engine->RegisterCommand("detachrid", [](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const&)
     {
-        // detachrid: the run goes on with no player
+        // detachrid: the run goes on with no player.  MW-DEV4 T1261 (gap G4, I6): on the plane of the player it had, now (the attach-time stamp
+        // is stale if the player changed plane during the run, across a sleep2)
+        if (context.AttachedPlayer != nullptr)
+            context.Plane = MapWorlds::GetPlaneOfMap(context.AttachedPlayer->GetMapId());
         context.AttachedPlayer = nullptr;
         context.Identity = nullptr;
         context.CharacterVariables = nullptr;
@@ -2470,7 +2496,8 @@ void ROWOWMod::RegisterNpcScriptCommands()
         if (context.AttachedPlayer != nullptr)
             return context.AttachedPlayer->IsInWorld() == true && DataMapId(context.AttachedPlayer->GetMapId()) == DataMapId(mapID) ? context.AttachedPlayer->GetMap() :
                 nullptr; // (An NPC's map is data: on an astral twin, the twin's own creature of it)
-        return mapID != 0 ? sMapMgr->FindBaseNonInstanceMap(mapID) : nullptr;
+        // MW-DEV4 T1261 (gap G4, E5): with no player, the run's plane's Map (a twin's creature of the NPC is a shared spawn on the twin's Map)
+        return mapID != 0 ? sMapMgr->FindBaseNonInstanceMap(MapWorlds::GetMapOfPlane(mapID, context.Plane)) : nullptr;
     };
     auto getNpcUnit = [getRunMap](ROWOWScriptContext& context, ROWOWNpc const* npc) -> Unit*
     {
@@ -2945,6 +2972,6 @@ bool ROWOWMod::OnScriptMobDeath(Creature* creature, Unit* killer)
     if (killerPlayer != nullptr && killerPlayer->GetMap() == creature->GetMap() && IsInROForm(killerPlayer) == true)
         RunPlayerNpcEvent(killerPlayer, npc, uint32(labelIndex));
     else
-        QueueNpcEvent(npc, event.substr(separatorPosition + 2));
+        QueueNpcEvent(npc, event.substr(separatorPosition + 2), MapWorlds::GetPlaneOfMap(creature->GetMapId())); // (MW-DEV4 T1261 I8: the monster's map's plane)
     return true;
 }
