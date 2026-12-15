@@ -1047,9 +1047,10 @@ void ROWOWMod::RegisterNpcScriptCommands()
         int32 playerX = 0, playerY = 0;
         if (player != nullptr)
             GetUnitCell(player, playerX, playerY);
-        // "this" (or no name) with a player is the player's map; any other name the lookups don't know is no map (MW-DEV4 T1266, review N3: 0
-        // would be Eastern Kingdoms' Map, below)
-        bool isPlayersMap = player != nullptr && (mapName == "this" || mapName.empty() == true);
+        // "this" with a player is the player's map; any other name the lookups don't know is no map (MW-DEV4 T1266, review N3: 0 would be Eastern
+        // Kingdoms' Map, below).  Ruling R3 (Integrator 2026-12-15): an empty name is an unknown map too, as in rAthena (map_mapname2mapid -1:
+        // mob_once_spawn does nothing), so a script variable left empty (a failed instance_mapname) spawns nothing instead of filling the player's map
+        bool isPlayersMap = player != nullptr && mapName == "this";
         if (mapID == 0 && isPlayersMap == false)
         {
             LogUnknownMap(context, commandName, mapName);
