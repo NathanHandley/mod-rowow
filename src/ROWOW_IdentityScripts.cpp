@@ -2946,8 +2946,11 @@ public:
     static bool HandleRONpcEventCommand(ChatHandler* handler, Tail eventNameText)
     {
         std::string eventName(eventNameText); // NPC names can have spaces
-        // donpcevent "<NPC>::<label>", run at the next world update with no player
-        if (ROWOW->QueueNpcEvent(eventName) == false)
+        // donpcevent "<NPC>::<label>", run at the next world update with no player.  MW-DEV4 T1261 (gap G4, I9, ruling Q3): on the GM's own
+        // map's plane (the console, or a GM with no character: physical)
+        Player* gmPlayer = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
+        uint8 plane = gmPlayer != nullptr ? MapWorlds::GetPlaneOfMap(gmPlayer->GetMapId()) : uint8(MAP_PLANE_PHYSICAL);
+        if (ROWOW->QueueNpcEvent(eventName, plane) == false)
         {
             handler->SendErrorMessage("No such NPC event.");
             return false;
@@ -3011,10 +3014,11 @@ public:
             return false;
         }
         std::lock_guard<std::mutex> lock(ROWOW->NpcStateMutex);
-        handler->PSendSysMessage("{} (id {}): {} {},{} span {},{}; enabled {}, hidden {}, timer {} at {}, touching {} (astral {}), waiting room {}", npc->FullName,
-            npc->ID, npc->MapName, npc->X, npc->Y, npc->TriggerSpanX, npc->TriggerSpanY, npc->IsEnabled, npc->IsHidden, npc->Timer.IsRunning, npc->Timer.StoppedTick,
-            npc->TouchingPlayerGUIDs[MAP_PLANE_PHYSICAL].ToString(), npc->TouchingPlayerGUIDs[MAP_PLANE_ASTRAL].ToString(),
-            ROWOW->WaitingRoomsByNpcID.count(npc->ID) != 0 ? int64(ROWOW->WaitingRoomsByNpcID[npc->ID].Users.size()) : -1);
+        // (MW-DEV4 T1261: the timer's stored plane last, 0 physical or 1 astral)
+        handler->PSendSysMessage("{} (id {}): {} {},{} span {},{}; enabled {}, hidden {}, timer {} at {}, touching {} (astral {}), waiting room {}, timer plane {}",
+            npc->FullName, npc->ID, npc->MapName, npc->X, npc->Y, npc->TriggerSpanX, npc->TriggerSpanY, npc->IsEnabled, npc->IsHidden, npc->Timer.IsRunning,
+            npc->Timer.StoppedTick, npc->TouchingPlayerGUIDs[MAP_PLANE_PHYSICAL].ToString(), npc->TouchingPlayerGUIDs[MAP_PLANE_ASTRAL].ToString(),
+            ROWOW->WaitingRoomsByNpcID.count(npc->ID) != 0 ? int64(ROWOW->WaitingRoomsByNpcID[npc->ID].Users.size()) : -1, uint32(npc->Timer.Plane));
         // ... and your own side of the NPC events: the cell last checked for areas, the areas held, your run and queue
         if (Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr)
         {

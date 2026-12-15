@@ -667,11 +667,13 @@ ROWOWNpc const* ROWOWMod::GetCreatureNpc(Creature const* creature) const
     return npcIter == NpcsByCreatureSpawnID.end() ? nullptr : npcIter->second;
 }
 
-void ROWOWMod::SetupNpcRunContext(ROWOWScriptContext& context, Player* player, ROWOWNpc const* npc)
+void ROWOWMod::SetupNpcRunContext(ROWOWScriptContext& context, Player* player, ROWOWNpc const* npc, uint8 plane)
 {
     context.IsNpcRun = true;
     context.Npc = npc;
     context.AttachedPlayer = player;
+    // MW-DEV4 T1261 (gap G4, I6): the plane the run keeps once it has no player: the player's (run start, attachrid), else the given one
+    context.Plane = player != nullptr ? MapWorlds::GetPlaneOfMap(player->GetMapId()) : plane;
     if (player != nullptr)
     {
         context.RunMap = player->GetMap();
@@ -810,14 +812,14 @@ void ROWOWMod::NpcDialogClose(Player* player)
     EndNpcRun(player);
 }
 
-void ROWOWMod::RunNpcEvent(ROWOWNpc const* npc, uint32 instructionIndex, Player* player)
+void ROWOWMod::RunNpcEvent(ROWOWNpc const* npc, uint32 instructionIndex, Player* player, uint8 plane)
 {
     // npc_event_do: a label of the NPC's script, with the player attached or none.  A run with no player that sleeps waits in the world
     // update; a player's that waits for the dialog becomes its run when it has none
     if (npc == nullptr || npc->Script == nullptr || npc->Script->Error.empty() == false)
         return;
     std::unique_ptr<ROWOWScriptContext> context = std::make_unique<ROWOWScriptContext>();
-    SetupNpcRunContext(*context, player, npc);
+    SetupNpcRunContext(*context, player, npc, plane); // (T1261: plane is the run's while it has no player)
     context->InstructionIndex = instructionIndex;
     if (player != nullptr)
     {
@@ -881,6 +883,11 @@ void ROWOWMod::UpdatePlayerNpcScripts(Player* player, uint32 diff)
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->NpcRun != nullptr && identity->NpcRun->Wait == ROWOW_SCRIPT_WAIT_SLEEP && uint64(GameTime::GetGameTimeMS().count()) >= identity->NpcRun->SleepUntil)
     {
+        // MW-DEV4 T1261 (F4, I5b): a run that detachrid'd and slept wakes here, on its player's map thread, with no player.  It takes the plane of
+        // the player whose run it is, now (live: the player is on this thread's Map).  AnyPlayerOnAstralMaps may not run on a map thread, and a
+        // run that kept another plane would look up that plane's Map from this thread
+        if (identity->NpcRun->AttachedPlayer == nullptr)
+            identity->NpcRun->Plane = MapWorlds::GetPlaneOfMap(player->GetMapId());
         ROWOWSCRIPT->Resume(*identity->NpcRun);
         if (identity->NpcRun != nullptr && identity->NpcRun->IsStopped == true)
             EndNpcRun(player);
@@ -1122,7 +1129,7 @@ void ROWOWMod::SetNpcTimerPlayer(ROWOWNpc const* npc, ObjectGuid playerGUID)
     NpcsByID[npc->ID - 1]->TimerPlayerGUID = playerGUID;
 }
 
-void ROWOWMod::QueueNpcEvent(ROWOWNpc const* npc, std::string const& label)
+void ROWOWMod::QueueNpcEvent(ROWOWNpc const* npc, std::string const& label, uint8 plane)
 {
     if (npc == nullptr || npc->Script == nullptr)
         return;
@@ -1132,11 +1139,12 @@ void ROWOWMod::QueueNpcEvent(ROWOWNpc const* npc, std::string const& label)
     ROWOWNpcEvent npcEvent;
     npcEvent.NpcID = npc->ID;
     npcEvent.InstructionIndex = uint32(labelIndex);
+    npcEvent.Plane = plane; // (T1261: the plane its run with no player acts on)
     std::lock_guard<std::mutex> lock(NpcStateMutex);
     PendingNpcEvents.push_back(npcEvent);
 }
 
-bool ROWOWMod::DoNpcEvent(std::string const& eventName)
+bool ROWOWMod::DoNpcEvent(std::string const& eventName, uint8 plane)
 {
     // donpcevent (npc_event_do): rAthena runs the event at once, inside the run that asked, and the scripts count on that order (the
     // Wizard test's door stage disables the room before it, whose killmonsterall must go before the door's own monsters spawn).  In the
@@ -1144,7 +1152,7 @@ bool ROWOWMod::DoNpcEvent(std::string const& eventName)
     // maps), so it waits for the next world update, in order with the others
     static thread_local uint32 nestedEventDepth = 0;
     if (IsInNpcWorldUpdate == false || nestedEventDepth >= MAX_NESTED_NPC_EVENTS)
-        return QueueNpcEvent(eventName);
+        return QueueNpcEvent(eventName, plane);
     size_t separatorPosition = eventName.find("::");
     if (separatorPosition == std::string::npos)
         return false;
@@ -1165,12 +1173,12 @@ bool ROWOWMod::DoNpcEvent(std::string const& eventName)
     }
     nestedEventDepth++;
     for (auto const& npcEvent : events)
-        RunNpcEvent(npcEvent.first, npcEvent.second);
+        RunNpcEvent(npcEvent.first, npcEvent.second, nullptr, plane); // (T1261: the caller's plane, folded when the caller started or woke)
     nestedEventDepth--;
     return events.empty() == false;
 }
 
-bool ROWOWMod::QueueNpcEvent(std::string const& eventName)
+bool ROWOWMod::QueueNpcEvent(std::string const& eventName, uint8 plane)
 {
     // "<NPC>::<label>"; "::<label>" alone is that label of every NPC that has it (npc_event_doall)
     size_t separatorPosition = eventName.find("::");
@@ -1185,7 +1193,7 @@ bool ROWOWMod::QueueNpcEvent(std::string const& eventName)
         {
             if (npc->Script != nullptr && npc->Script->GetLabel(label) >= 0)
             {
-                QueueNpcEvent(npc.get(), label);
+                QueueNpcEvent(npc.get(), label, plane);
                 isFound = true;
             }
         }
@@ -1194,7 +1202,7 @@ bool ROWOWMod::QueueNpcEvent(std::string const& eventName)
     auto npcIter = NpcsByUniqueName.find(ToLower(npcName));
     if (npcIter == NpcsByUniqueName.end() || npcIter->second->Script == nullptr || npcIter->second->Script->GetLabel(label) < 0)
         return false;
-    QueueNpcEvent(npcIter->second, label);
+    QueueNpcEvent(npcIter->second, label, plane);
     return true;
 }
 
@@ -1218,7 +1226,7 @@ void ROWOWMod::SetNpcHidden(ROWOWNpc const* npc, bool isHidden)
     NpcVisibilityChangedIDs.insert(npc->ID);
 }
 
-void ROWOWMod::NpcTimerStart(ROWOWNpc const* npc, bool isFromZero)
+void ROWOWMod::NpcTimerStart(ROWOWNpc const* npc, bool isFromZero, std::optional<uint8> plane)
 {
     // npc_timerevent_start: from the tick it holds (or 0), the next label being the first past that tick
     if (npc == nullptr)
@@ -1226,6 +1234,15 @@ void ROWOWMod::NpcTimerStart(ROWOWNpc const* npc, bool isFromZero)
     std::lock_guard<std::mutex> lock(NpcStateMutex);
     ROWOWNpc* timerNpc = NpcsByID[npc->ID - 1].get();
     ROWOWNpcTimer& timer = timerNpc->Timer;
+    // MW-DEV4 T1261 (gap G4, I1): the starting run's plane, the last (re)start winning; none (setnpctimer) keeps the stored one, read under
+    // this lock so a concurrent initnpctimer between setnpctimer's lock and this one isn't overwritten (review N1)
+    if (plane.has_value() == true)
+    {
+        if (timer.IsRunning == true && timer.Plane != *plane)
+            LOG_DEBUG("module.ROWOW", "NpcTimerStart: NPC {} ({}): its running timer moves from plane {} to plane {} (restarted)", npc->UniqueName, npc->ID,
+                uint32(timer.Plane), uint32(*plane));
+        timer.Plane = *plane;
+    }
     uint64 now = GameTime::GetGameTimeMS().count();
     int64 tick = isFromZero == true ? 0 : (timer.IsRunning == true ? int64(now - timer.StartTime) : timer.StoppedTick);
     timer.StartTime = now - uint64(std::max<int64>(0, tick));
@@ -1262,7 +1279,7 @@ void ROWOWMod::NpcTimerSet(ROWOWNpc const* npc, int64 tick)
         timer.IsRunning = false;
     }
     if (isRunning == true)
-        NpcTimerStart(npc, false);
+        NpcTimerStart(npc, false, std::nullopt); // (T1261 I1a: the timer keeps its plane)
 }
 
 int64 ROWOWMod::NpcTimerGet(ROWOWNpc const* npc, int32 type)
@@ -1281,6 +1298,21 @@ int64 ROWOWMod::NpcTimerGet(ROWOWNpc const* npc, int32 type)
 }
 
 thread_local bool ROWOWMod::IsInNpcWorldUpdate = false;
+
+bool ROWOWMod::IsAnyRoTwinPlayer(std::optional<bool>& cache)
+{
+    // MW-DEV4 T1261 (ruling Q1 option (i)): any logged-in player on an RO astral twin map, or far-teleporting to one (GMs and characters out of the
+    // form count).  The world thread with the maps idle; it may be under NpcStateMutex (that lock, then the player registry's, already exists)
+    if (cache.has_value() == false)
+        cache = MapWorlds::AnyPlayerOnAstralMaps(ROWOW_MAP_WORLD);
+    return *cache;
+}
+
+uint8 ROWOWMod::FoldPlane(uint8 plane, std::optional<bool>& cache)
+{
+    // A physical plane is never changed, and costs no scan
+    return plane == MAP_PLANE_ASTRAL && IsAnyRoTwinPlayer(cache) == false ? uint8(MAP_PLANE_PHYSICAL) : plane;
+}
 
 void ROWOWMod::UpdateNpcScripts(uint32 diff)
 {
@@ -1302,9 +1334,17 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
     std::vector<std::pair<uint32, ObjectGuid>> killedMobs;
     std::vector<ROWOWPendingScriptMob> loadedMapMobs;
     std::vector<ROWOWNpcMapWarp> mapWarps;
+    // MW-DEV4 T1261 (gap G4, ruling Q1 option (i)): whether any RO twin map has a player, asked at most once (FoldPlane), and only when a stored
+    // plane is astral.  The queued events and the timers share one; the sleeping runs have their own, asked after this update's warps
+    std::optional<bool> twinPlayerCache;
     {
         std::lock_guard<std::mutex> lock(NpcStateMutex);
         dueEvents.swap(PendingNpcEvents);
+        // F2: a queued event with no player (a donpcevent from a map thread, a waiting room's trigger, a script monster's death, .ro npc event)
+        // keeps its twin plane only while an RO twin map has a player
+        for (ROWOWNpcEvent& npcEvent : dueEvents)
+            if (npcEvent.PlayerGUID.IsEmpty() == true)
+                npcEvent.Plane = FoldPlane(npcEvent.Plane, twinPlayerCache);
         mapWarps.swap(PendingNpcMapWarps);
         visibilityChangedIDs.swap(NpcVisibilityChangedIDs);
         announcements.swap(PendingNpcAnnouncements);
@@ -1335,10 +1375,21 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
             int64 tick = int64(now - timer.StartTime);
             while (timer.NextEventIndex < npc->TimerEvents.size() && npc->TimerEvents[timer.NextEventIndex].first <= tick)
             {
+                // F1 (T1261): an unattached timer's twin plane falls back to physical for good once no RO twin map has a player (an attached
+                // timer's labels run with its player, review N2)
+                if (npc->TimerPlayerGUID.IsEmpty() == true)
+                {
+                    uint8 foldedPlane = FoldPlane(timer.Plane, twinPlayerCache);
+                    if (foldedPlane != timer.Plane)
+                        LOG_DEBUG("module.ROWOW", "UpdateNpcScripts: NPC {} ({}): no RO twin map has a player, so its timer falls back from plane {} to plane {}",
+                            npc->UniqueName, npc->ID, uint32(timer.Plane), uint32(foldedPlane));
+                    timer.Plane = foldedPlane;
+                }
                 ROWOWNpcEvent npcEvent;
                 npcEvent.NpcID = npc->ID;
                 npcEvent.InstructionIndex = npc->TimerEvents[timer.NextEventIndex].second;
                 npcEvent.PlayerGUID = npc->TimerPlayerGUID;
+                npcEvent.Plane = timer.Plane; // (T1261 I1: the plane of the run that last started it, at scan time)
                 dueEvents.push_back(npcEvent);
                 timer.NextEventIndex++;
             }
@@ -1389,7 +1440,7 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
     {
         if (npcEvent.PlayerGUID.IsEmpty() == true)
         {
-            RunNpcEvent(GetNpc(npcEvent.NpcID), npcEvent.InstructionIndex);
+            RunNpcEvent(GetNpc(npcEvent.NpcID), npcEvent.InstructionIndex, nullptr, npcEvent.Plane); // (T1261: folded by F1/F2 above)
             continue;
         }
         Player* player = ObjectAccessor::FindPlayer(npcEvent.PlayerGUID);
@@ -1518,7 +1569,9 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
         MapUserCounts.swap(mapUserCounts);
     }
 
-    // Runs with no player waking from sleep
+    // Runs with no player waking from sleep.  F3 (MW-DEV4 T1261, ruling Q1 option (i)): a run's twin plane falls back to physical for good once no
+    // RO twin map has a player; its own cache, asked after this update's events and map warps
+    std::optional<bool> sleepingTwinPlayerCache;
     for (size_t runIndex = 0; runIndex < SleepingNpcRuns.size();)
     {
         ROWOWScriptContext& context = *SleepingNpcRuns[runIndex];
@@ -1527,6 +1580,7 @@ void ROWOWMod::UpdateNpcScripts(uint32 diff)
             runIndex++;
             continue;
         }
+        context.Plane = FoldPlane(context.Plane, sleepingTwinPlayerCache);
         ROWOWSCRIPT->Resume(context);
         if (context.IsStopped == false && context.Wait == ROWOW_SCRIPT_WAIT_SLEEP)
             runIndex++;

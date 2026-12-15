@@ -194,6 +194,9 @@ struct ROWOWScriptContext
     bool IsNpcRun = false;
     ROWOWNpc const* Npc = nullptr; // The NPC it runs for (rAthena's oid), null for a function's run
     Map const* RunMap = nullptr; // The map of the player it last had attached, kept through a detachrid: another player there may be attached (its thread)
+    // MW-DEV4 T1261 (gap G4): the run's plane when it has no player: the plane of the player it last had, or of the event that started it
+    // (an NPC timer's, a queued event's).  getRunPlane reads it only while AttachedPlayer is null
+    uint8 Plane = 0; // MAP_PLANE_PHYSICAL
     std::vector<ROWOWScriptFrame> Frames; // The first is the script the run started in
     ROWOWScriptVariables* CharacterVariables = nullptr; // The attached player's: name (saved), @name (until logout), #name and ##name (saved)
     ROWOWScriptVariables* PlayerVariables = nullptr;
