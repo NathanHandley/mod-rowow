@@ -565,6 +565,17 @@ namespace
             return false;
         }
 
+#ifdef MW_CLASS_HANDLER_SHARED_HOLD
+        // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3), mod-rowow's side of Lane Core's C4: RO items stay in Midgard, so the Shared carried bags
+        // hold one only where the place's world is Midgard.  Asked of the item's world (this handler for an RO item); placeWorld is the world of the
+        // character's place.  The core virtual MWClassWorldHandler::CanSharedInventoryHoldItem does not exist yet: Lane Core defines
+        // MW_CLASS_HANDLER_SHARED_HOLD with it, so this builds today without it
+        bool CanSharedInventoryHoldItem(Player const* /*player*/, ItemTemplate const* proto, uint8 placeWorld) const override
+        {
+            return proto == nullptr || proto->World != MW_WORLD_MIDGARD || placeWorld == MW_WORLD_MIDGARD;
+        }
+#endif
+
         // MW-DEV chunk W3b phase B (W2.7, PHASEB-PLAN 9): the legacy import's check, for an item the core found in no place of its own: a pending row (a
         // set waiting for its class) or an uncut identity's put away row holds it.  One blocking read; no module memory (the switch's map thread)
         bool IsItemHeldByModule(ObjectGuid::LowType characterGuid, ObjectGuid::LowType itemGuid, std::string& where) const override

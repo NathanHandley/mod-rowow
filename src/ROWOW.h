@@ -3125,6 +3125,10 @@ public:
     // a waiting room's) and routing to a Map stay on the true id
     static uint32 DataMapId(uint32 mapID) { return MapWorlds::GetDataMapId(mapID); }
     bool IsROMap(uint32 mapID) const { return MapGridsByMapID.find(DataMapId(mapID)) != MapGridsByMapID.end(); } // A twin of an RO map is one too
+    // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): "in Midgard" for the gates that keep RO items and zeny there is the character's map: an RO map
+    // (the maps this module registers as MW_WORLD_MIDGARD, MapWorlds::SetMapWorld), in the form or not.  Not the form flag, so the form-off hold on an RO
+    // map is in Midgard too
+    bool IsInMidgard(Player const* player) const; // ROWOW_Storage.cpp
 
     // The RO monster (mob_db Id) a creature is, or 0 when it isn't an RO monster (RO town NPCs aren't)
     uint32 GetROMobID(Creature const* creature) const;
@@ -5056,7 +5060,7 @@ public:
     InventoryResult StorageCanAddItem(Player* player, Item const* item, uint8 world); // storage_additem's checks, on a bank tab
     bool IsAdventurersBagRefusedInBank(Item const* item, uint8 world) const; // MW-DEV W3b (D586): an Adventurer's Bag, at world 0 (Character, Account tab)
     void SendAdventurersBagRefusal(Player* player) const; // MW-DEV W3b (D586, fix batch N1/N2): the refusal's text, once a second at most
-    void SendStorageRefusal(Player* player) const; // MW-DEV W4 (T253): the Ragnarok tab's "This item cannot be stored.", once a second at most
+    void SendStorageRefusal(Player* player, char const* text = "This item cannot be stored.") const; // MW-DEV W4 (T253): the Ragnarok tab's line, once a second at most (G4: another line may be given)
     uint32 StorageGetZeny(Player* player);              // In the form or out of it (MW-DEV chunk W4: GetZeny)
     std::string StorageCurrencyText(Player* player);    // The Ragnarok tab's corner
     int32 StorageGuildStorageOpen(Player* player); // storage_guild_storageopen: ROWOW_GSTORAGE_*; the guild bank window opens at the next world update
