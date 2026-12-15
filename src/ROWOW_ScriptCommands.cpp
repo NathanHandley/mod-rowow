@@ -86,11 +86,19 @@ namespace
 
     // MW-DEV4 T1266: a map name that isn't a converted RO map (rAthena's map_mapname2mapid < 0).  The name lookups answer 0 for it, and 0 is
     // core's Eastern Kingdoms (no RO map is ever 0), so a command that would act on a map does nothing, as rAthena's, and says so.  The run
-    // goes on.  There's no line of the command at run time: the NPC's own definition file and line stand in
+    // goes on.  There's no line of the command at run time: the NPC's own definition file and line stand in.  Most unknown names are RO maps
+    // this env didn't convert (real NPCs call them from OnInit and timers), so it is INFO, once per map name per server run (Integrator T1266)
+    std::mutex LoggedUnknownMapMutex;
+    std::set<std::string> LoggedUnknownMaps;
     void LogUnknownMap(ROWOWScriptContext const& context, char const* commandName, std::string const& mapName)
     {
+        {
+            std::lock_guard<std::mutex> lock(LoggedUnknownMapMutex);
+            if (LoggedUnknownMaps.insert(mapName).second == false)
+                return;
+        }
         ROWOWScript const* script = context.GetScript();
-        LOG_ERROR("module.ROWOW", "ROWOW script: {} on unknown map '{}' does nothing (NPC {}, {}:{}; script {}; {})", commandName, mapName,
+        LOG_INFO("module.ROWOW", "ROWOW script: {} on unknown map '{}' does nothing (NPC {}, {}:{}; script {}; {})", commandName, mapName,
             context.Npc != nullptr ? context.Npc->FullName : std::string("-"), context.Npc != nullptr ? context.Npc->SourceFile : std::string("-"),
             context.Npc != nullptr ? context.Npc->SourceLine : 0u, script != nullptr ? script->SourceName : std::string("?"),
             context.AttachedPlayer != nullptr ? "a player attached" : "no player");
