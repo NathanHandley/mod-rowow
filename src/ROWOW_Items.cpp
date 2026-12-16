@@ -1572,7 +1572,12 @@ bool ROWOWMod::PCCheckItem(Player* player, ROWOWIdentity& identity)
                 isChanged = true;
                 continue;
             }
-            if (PCIsEquip(player, identity, item) != ROWOW_EQUIP_ACK_OK)
+            // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): an item another class slot's choice wears is judged by THAT
+            // class's job, never the job in use: ClassMayWearROItem (the type, the gender and the job of its identity, lent or summarized; no level, as
+            // for gear already worn: atLoad).  The identity's own items by PCIsEquip as before
+            bool isWearable = IsOwnWornItem(player, identity, item) == true ? PCIsEquip(player, identity, item) == ROWOW_EQUIP_ACK_OK :
+                ClassMayWearROItem(player, GetWornItemClassID(player, item), item->GetTemplate(), nullptr, true);
+            if (isWearable == false)
                 itemsToTakeOff.emplace_back(itemGUIDIter->first, itemGUIDIter->second);
             ++itemGUIDIter;
         }
@@ -1581,8 +1586,9 @@ bool ROWOWMod::PCCheckItem(Player* player, ROWOWIdentity& identity)
             Item* item = GetWornItem(player, itemGUID);
             if (item == nullptr || GetIndexGUIDAt(identity.ItemGUIDsByEquipPosition, equipPosition) != itemGUID)
                 continue; // Off already (a bow's ammunition goes with it, a script took it off)
-            LOG_INFO("module.ROWOW", "ROWOWMod::PCCheckItem: {} (RO identity {}) can no longer wear item {} (entry {}, equip position {}): taken off the class's equipment to the bags, or by mail when they are full",
-                player->GetName(), identity.IdentityID, item->GetGUID().GetCounter(), item->GetEntry(), equipPosition);
+            // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): the wearing class slot is named; another class's item goes to its own container
+            LOG_INFO("module.ROWOW", "ROWOWMod::PCCheckItem: {} (RO identity {}) can no longer wear item {} (entry {}, equip position {}, class slot {}): taken off the class's equipment to the bags (another class slot's: to its own container), or by mail when they are full",
+                player->GetName(), identity.IdentityID, item->GetGUID().GetCounter(), item->GetEntry(), equipPosition, uint32(GetWornItemClassSlot(player, item)));
             PCUnequipItem(player, equipPosition, 2);
             isChanged = true;
         }

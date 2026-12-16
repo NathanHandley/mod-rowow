@@ -116,21 +116,30 @@ uint32 ROWOWMod::MailRebirthBelongings(Player* player)
     // The worn equipment, taken off where it's worn (its unequip scripts run) and straight out of world equipment into the mail, in this transaction
     // (an item worn in more than one position is one item).  MW-DEV4 chunk R8b-3 (review M2, R8b-PLAN 3.10): with the class's equipment the worn
     // items are the index's (stock slots, group 21's ammunition), collected before the take-offs empty it
+    // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): the rebirth is the identity's, so only its own class's worn items (its class slot's
+    // choices) are collected and mailed; an item another class slot's choice wears (the Secondary's) stays worn.  The own positions are collected
+    // first and taken off one by one (never a loop until the index is empty: the other classes' entries stay in it)
     std::set<uint8> wornSlots;
     std::set<ObjectGuid::LowType> wornGUIDs;
+    std::vector<std::pair<uint32, ObjectGuid::LowType>> ownPositions;
     for (auto const& wornItem : identity->ItemGUIDsByEquipPosition)
     {
+        if (IsWornIndexFromClass() == true && IsOwnWornItem(player, *identity, GetWornItem(player, wornItem.second)) == false)
+            continue;
         wornSlots.insert(GetWornSlot(wornItem.first));
         wornGUIDs.insert(wornItem.second);
+        ownPositions.emplace_back(wornItem.first, wornItem.second);
     }
-    while (identity->ItemGUIDsByEquipPosition.empty() == false)
+    for (auto const& [ownPosition, ownGUID] : ownPositions)
     {
         // MW-DEV4 R8b-4 fix 1 (review S1): 4 keeps the ammunition on when a bow comes off (no ammo_unequip take-off to the bags), so the ammunition
-        // gets its own in-place take-off here and reaches the mail below with the rest, in this transaction
-        uint32 equipPosition = identity->ItemGUIDsByEquipPosition.begin()->first;
-        if (equipPosition == 0 || PCUnequipItem(player, equipPosition, 1 | 4 | ROWOW_UNEQUIP_IN_PLACE) == false)
+        // gets its own in-place take-off here and reaches the mail below with the rest, in this transaction.  An entry a script already took off is skipped
+        auto wornIter = identity->ItemGUIDsByEquipPosition.find(ownPosition);
+        if (wornIter == identity->ItemGUIDsByEquipPosition.end() || wornIter->second != ownGUID)
+            continue;
+        if (ownPosition == 0 || PCUnequipItem(player, ownPosition, 1 | 4 | ROWOW_UNEQUIP_IN_PLACE) == false)
         {
-            identity->ItemGUIDsByEquipPosition.erase(identity->ItemGUIDsByEquipPosition.begin());
+            identity->ItemGUIDsByEquipPosition.erase(ownPosition);
             identity->IsEquipmentChanged = true;
         }
     }
@@ -153,7 +162,7 @@ uint32 ROWOWMod::MailRebirthBelongings(Player* player)
             // was stale), or no class slot: the take-off to the bags as before; refused (logged by TakeWornItemOffFromClass), it is still in effect:
             // the index is rebuilt (its EquipScript runs again after the UnEquipScript above)
             ROWOWForcedEquipScope forcedScope(player);
-            uint8 const classSlot = GetWornClassSlot(player, *identity);
+            uint8 const classSlot = GetWornItemClassSlot(player, item); // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): group 21's own class slot
             if (classSlot < MAX_MW_CLASS_SLOTS && player->GetClassContainerItemInEffect(ROWOW_EQUIP_GROUP_AMMO) == item &&
                 player->GetClassContainerItem(classSlot, ROWOW_EQUIP_GROUP_AMMO) == item)
             {

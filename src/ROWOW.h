@@ -2372,12 +2372,16 @@ struct ROWOWIdentity : public DataMap::Base
     uint8 HiddenLookMask = 0; // The visual slots whose items aren't drawn on the sprite (the equipment window's hide buttons, .ro hidelook; ROWOW_HIDDEN_LOOK_*)
     std::map<uint8, uint32> ActionsByButton; // The RO form's own action bars (packed action and type, as SMSG_ACTION_BUTTONS sends them)
     bool AreActionsChanged = false;
-    std::map<uint32, ObjectGuid::LowType> ItemGUIDsByEquipPosition; // The RO equipment worn, in world equipment's container (ROWOW_WorldEquipment.cpp): its index
+    // The RO equipment worn, in world equipment's container (ROWOW_WorldEquipment.cpp): its index.  MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16):
+    // with the class's equipment, the items worn by every group's choice (any class slot's); each entry's wearing class is its group's choice
+    // (GetWornItemClassSlot)
+    std::map<uint32, ObjectGuid::LowType> ItemGUIDsByEquipPosition;
     bool IsEquipmentChanged = false;
     // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.3): an RO item went on or came off a stock slot or a class container (OnPlayerEquip, OnPlayerUnequip mark it
     // only, never at a load); the next update rebuilds the index from the class's groups (R8b-3).  Never set while GetROClassEquipmentGroupMask() is 0
     bool IsWornIndexDirty = false;
-    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3): the class's chosen RO groups' items as of the last build (GetWornIndexSignature), so OnPlayerUpdate
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3): the chosen RO groups' items (MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): every group's choice
+    // and item, whichever class chose it) as of the last build (GetWornIndexSignature), so OnPlayerUpdate
     // rebuilds after a change no hook reported (a choice change, a seat change, a destroy, a sale, a mail); IsWornIndexBuilt: built once
     uint64 WornIndexSignature = 0;
     bool IsWornIndexBuilt = false;
@@ -3886,16 +3890,26 @@ public:
     static uint32 GetROEquipPositionOfGroup(uint8 group, uint32 locations);
     // The class slot (MW_CLASS_SLOT_*) seating the identity's Ragnarok class (ClassID), MAX_MW_CLASS_SLOTS for none
     static uint8 GetWornClassSlot(Player const* player, ROWOWIdentity const& identity);
-    // The index from the class's chosen groups (R8b-PLAN 3.2): each group whose choice is that class's slot gives its stock slot's item (group 21:
-    // the container item in effect).  Unchosen container items do not count.  Empty when the identity's class is not seated
+    // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): the wearing class of a worn item, by its group's choice (a stock slot's group, or
+    // group 21 for the ammunition in effect): its class slot (MAX_MW_CLASS_SLOTS for none), its Ragnarok class id (0 for none or another world's), and
+    // whether it is the identity's own class's (true too when the wearer can't be told)
+    static uint8 GetWornItemClassSlot(Player const* player, Item const* item);
+    static uint16 GetWornItemClassID(Player const* player, Item const* item);
+    static bool IsOwnWornItem(Player const* player, ROWOWIdentity const& identity, Item const* item);
+    // The index from the chosen groups (R8b-PLAN 3.2): each group with a choice gives its stock slot's item (group 21: the container item in effect).
+    // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): every group's choice counts, whichever class slot chose it (the Primary, the
+    // Secondary, the Bonus); a non-Ragnarok item is left out silently.  Unchosen container items do not count.  Empty when the identity's class is not seated
     void RebuildWornIndexFromClass(Player* player, ROWOWIdentity& identity) const;
-    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3, 3.5).  GetWornIndexSignature: the class slot and each RO group's worn item (choice that slot), memory only.
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3, 3.5).  GetWornIndexSignature: the class slot and each RO group's choice and worn item (MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16):
+    // any class's choice), memory only.
     // UpdateWornIndexFromClass: the rebuild with its consequences, by the change against the old index: in the form the removed items'
     // UnEquipScripts and the added ones' EquipScripts, Enchant Deadly Poison ended with the right weapon, the ammo off when a new weapon does not shoot
     // it or a bow came off (ammo_unequip), then RefreshROForm (+ PCCheckAllowSkill in the form, the Ragnarok page's slots out of it).  The module's
     // own paths keep the index in step, so the hooks' mark finds no change.  CheckWornIndexFromClass: OnPlayerUpdate's (memory only, never
     // GetIdentity): a mark or a changed signature runs the update; the first build is a baseline (no scripts).  TakeWornItemOffFromClass: a worn
     // item off (a stock slot: to the bags, the place asked or anywhere, else when forced by mail; group 21: the core's TakeOffClassEquipmentItem).
+    // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): forced, an item another class slot's choice wears goes to that class's own container
+    // (the core's SetEquipmentChoice to none), else as above.
     // GetWornItemOfSlot: the worn item whose index entry's slot (lowest position) is slot
     static uint64 GetWornIndexSignature(Player const* player, ROWOWIdentity const& identity);
     void UpdateWornIndexFromClass(Player* player, ROWOWIdentity& identity);
