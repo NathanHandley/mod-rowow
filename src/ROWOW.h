@@ -2635,6 +2635,7 @@ struct ROWOWLentReport
     uint32 BaseLevel = 1;
     uint32 BaseExp = 0;
     bool IsWaitLogged = false; // MW-DEV chunk R7a2 fix batch (R7a2-REVIEW N6): its WAITS_PRIMARY DEBUG line is written once, when the wait starts
+    bool IsLevelDropAllowed = false; // MW-DEV4 F1 follow-up: a deferred report of this identity may lower its record (ReportClassFacts' opt-out, kept)
 };
 // MW-DEV chunk 31-B23-F fix batch (B23F-REVIEW MUST-1, S-1, N-2): what a report of an identity's class facts did (ReportClassFacts, ReportClassProgress)
 enum ROWOWClassReportResult : uint8
@@ -2662,6 +2663,9 @@ struct ROWOWClassLinks : public DataMap::Base
     bool IsFormEntryPending = false;
     uint64 FormEntryRetryTick = 0;
     bool IsReportPending = false; // A report the core refused for now (a class switch pending): sent again at the next update
+    // MW-DEV4 F1 follow-up: the identities whose deferred report may lower the record (isLevelDropAllowed, ORed over the reports that merged into the
+    // one pending flag); taken by the pending block, or by the shed of a lent part into its kept entry (ROWOWLentReport::IsLevelDropAllowed)
+    std::set<ObjectGuid::LowType> ReportLevelDropIdentityIDs;
     // MW-DEV stage 10 chunk 10.5: the classes a change of roles or alignment closed (OnClassClosed), whose identity's worn set (W3b) the session
     // update mails (MailClosedClassIdentity) once the player is settled; and the saves asked for while the identity had something unsaved.  Memory
     // only: a logout drops them, and the next login (IsClosedCheckPending) or change of roles or alignment offers such a class again

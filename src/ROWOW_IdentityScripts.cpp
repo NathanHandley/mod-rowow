@@ -1876,7 +1876,7 @@ public:
             { "hpregen",  HandleROHPRegenCommand, SEC_PLAYER,    Console::No },
             { "spregen",  HandleROSPRegenCommand, SEC_PLAYER,    Console::No },
             { "hidelook", HandleROHideLookCommand, SEC_PLAYER,   Console::No },
-            { "looksnapshot", HandleROLookSnapshotCommand, SEC_GAMEMASTER, Console::No }, // MW-DEV4 chunk 18.16: the Midgard look snapshot, decoded
+            { "looksnapshot", HandleROLookSnapshotCommand, SEC_GAMEMASTER, Console::Yes }, // MW-DEV4 chunk 18.16: the Midgard look snapshot, decoded (F1 follow-up: the CLI too, with a name)
             { "enter",    HandleROEnterCommand,  SEC_PLAYER,     Console::No },
             { "content",  HandleROContentCommand, SEC_GAMEMASTER, Console::Yes },
             { "pendingmail", HandleROPendingMailCommand, SEC_ADMINISTRATOR, Console::Yes }, // MW-DEV4 O-295 (2): offline only, writes mail

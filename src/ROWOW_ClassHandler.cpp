@@ -1897,7 +1897,11 @@ ROWOWClassReportResult ROWOWMod::ReportClassFacts(Player* player, ObjectGuid::Lo
     if (player->IsClassSwitchPending() == true)
     {
         if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+        {
             links->IsReportPending = true;
+            if (isLevelDropAllowed == true) // MW-DEV4 F1 follow-up: the opt-out goes with the deferred report (ORed: any merged report that may lower)
+                links->ReportLevelDropIdentityIDs.insert(identityID);
+        }
         else
             LOG_WARN("module.ROWOW", "{} ({}): identity {}'s class progress waits for a class switch, but its links are not loaded: its record follows at its next load",
                 player->GetName(), player->GetGUID().GetCounter(), identityID);
@@ -1996,20 +2000,20 @@ void ROWOWMod::ReportShedLentParts(Player* player, ROWOWIdentity const& identity
         // newest, so it is the one reported.  Before the body's drift guard (the caller), so a lag the deferred report left is no ERROR there
         if (identity.IdentityID == report.IdentityID)
         {
-            ReportClassProgress(player, identity);
+            ReportClassProgress(player, identity, report.IsLevelDropAllowed); // MW-DEV4 F1 follow-up: a deferred drop's opt-out, kept by the shed
             continue;
         }
         // Lent again (attached or detached): its memory is the newest.  Should the rule hold it (its class now the seated Primary), the swap that
         // sheds it keeps its facts again
         if (identity.Lent != nullptr && identity.Lent->IdentityID == report.IdentityID)
         {
-            ReportClassProgress(player, *identity.Lent);
+            ReportClassProgress(player, *identity.Lent, report.IsLevelDropAllowed);
             continue;
         }
         // Not loaded: the kept facts.  (The map was swapped out empty above, and nothing in this loop sheds, so the put-back is the entry itself)
         MWClassRecordRow const* row = player->GetClassSet().loaded == true ? player->GetClassRecord(MW_WORLD_MIDGARD, classID) : nullptr;
         std::string const recordText = row != nullptr ? Acore::StringFormat("level {} xp {}", uint32(row->level), row->xp) : std::string("none");
-        ROWOWClassReportResult const result = ReportClassFacts(player, report.IdentityID, classID, report.BaseLevel, report.BaseExp);
+        ROWOWClassReportResult const result = ReportClassFacts(player, report.IdentityID, classID, report.BaseLevel, report.BaseExp, report.IsLevelDropAllowed);
         if (result == ROWOW_CLASS_REPORT_WAITS_PRIMARY || result == ROWOW_CLASS_REPORT_DEFERRED)
         {
             ROWOWLentReport& keptReport = links.LentReportsByClassID.emplace(classID, report).first->second;
@@ -2071,14 +2075,22 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     if (links->IsReportPending == true)
     {
         links->IsReportPending = false;
-        ReportClassProgress(player, *identity);
+        // MW-DEV4 F1 follow-up: each identity's deferred opt-out (a rebirth, a GM's level down during the switch still lowers the record).  Taken here; a
+        // report deferred again puts its own back (ReportClassFacts), and a lent part held by WAITS_PRIMARY keeps it for its shed's entry
+        std::set<ObjectGuid::LowType> levelDropIDs;
+        levelDropIDs.swap(links->ReportLevelDropIdentityIDs);
+        ReportClassProgress(player, *identity, levelDropIDs.count(identity->IdentityID) != 0);
         // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S2): the lent part's waiting report too (GainLentExp and its level-ups set the same flag).
         // A made part still on the body, attached or not: MW-DEV chunk 31-B23-F (TODO T547), a switch that ended the lend detached it (the core's
         // OnClassLentChanged) but its facts are still its own, and the drop that takes it off runs later in this update (its shed keeps them for
         // ReportShedLentParts too).  ReportClassProgress skips a record that already agrees, and (fix batch, B23F-REVIEW MUST-1, N-2) its rule for an
         // identity not in use skips a part whose class was relinked or is now the seated Primary (its swap sheds it, the facts kept)
         if (identity->Lent != nullptr && identity->Lent->Exists == true)
-            ReportClassProgress(player, *identity->Lent);
+        {
+            bool const isLentDrop = levelDropIDs.count(identity->Lent->IdentityID) != 0;
+            if (ReportClassProgress(player, *identity->Lent, isLentDrop) == ROWOW_CLASS_REPORT_WAITS_PRIMARY && isLentDrop == true)
+                links->ReportLevelDropIdentityIDs.insert(identity->Lent->IdentityID);
+        }
     }
     // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588, D666; PHASEB-PLAN 5 and 6): (1) the adoption (one attempt per world tick for the server),
     // (2) a new identity's start store, (3) the refill of the adopted classes' empty bag places.  Before the closed-class mail and the identity select

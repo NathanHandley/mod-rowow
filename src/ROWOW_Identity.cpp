@@ -4021,7 +4021,14 @@ void ROWOWMod::ShedLentPart(Player* player, ROWOWIdentity& body, char const* why
     // same class replaces the entry (newer facts).  Memory only
     if (body.Lent->Exists == true && body.Lent->ClassID != 0 && body.Lent->IdentityID != 0)
         if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
-            links->LentReportsByClassID[body.Lent->ClassID] = ROWOWLentReport{ body.Lent->IdentityID, body.Lent->BaseLevel, body.Lent->BaseExp };
+        {
+            // MW-DEV4 F1 follow-up: a deferred report's opt-out (a drop of its level) goes into the kept entry, ORed with an older entry of the same identity
+            ROWOWLentReport report{ body.Lent->IdentityID, body.Lent->BaseLevel, body.Lent->BaseExp };
+            auto oldIter = links->LentReportsByClassID.find(body.Lent->ClassID);
+            bool const wasDrop = oldIter != links->LentReportsByClassID.end() && oldIter->second.IdentityID == report.IdentityID && oldIter->second.IsLevelDropAllowed == true;
+            report.IsLevelDropAllowed = links->ReportLevelDropIdentityIDs.erase(report.IdentityID) != 0 || wasDrop == true;
+            links->LentReportsByClassID[body.Lent->ClassID] = report;
+        }
     body.Lent->IsLentDetached = true;
     body.LentSkillLevelsByID.clear();
     LOG_INFO("module.ROWOW", "{} ({}): the lent identity {} lends nothing from now on, for {}", player->GetName(), player->GetGUID().GetCounter(), body.Lent->IdentityID,
