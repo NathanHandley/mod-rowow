@@ -126,6 +126,35 @@ namespace
         return sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, classID));
     }
 
+    // MW-DEV4 F1 (the Integrator's first-visit ruling: a level is NEVER lowered): the one rule of the four sites that write a class record from an
+    // identity they link (LinkClassIdentity, the placement's fill, GM .ro placement link and swap).  A record of the class above the identity's level
+    // keeps its own level and xp: level and xp become the record's and true is returned (the caller still writes the record, so its refusal, undo and
+    // row stay; it logs KeptClassRecordWarn after its commit).  An equal or higher identity level: false, nothing changed
+    bool KeepHigherClassRecord(Player const* player, uint16 classID, uint8& level, uint32& xp)
+    {
+        MWClassRecordRow const* record = player->GetClassRecord(MW_WORLD_MIDGARD, classID);
+        if (record == nullptr || record->level <= level)
+            return false;
+        level = record->level;
+        xp = record->xp;
+        return true;
+    }
+
+    // Its WARN line: site nullptr for LinkClassIdentity (the brief's text exactly), else the site named at the end ("at the placement fill", ...)
+    void LogKeptClassRecord(Player const* player, uint16 classID, ObjectGuid::LowType identityID, uint8 identityLevel, uint8 recordLevel, char const* site)
+    {
+        LOG_WARN("module.ROWOW", "{} ({}): Ragnarok class {} {} linked to identity {} (level {}) below its class record's level {}: the record kept at {} (a level is never lowered{})",
+            player->GetName(), player->GetGUID().GetCounter(), classID, GetROClassName(classID), identityID, uint32(identityLevel), uint32(recordLevel), uint32(recordLevel),
+            site != nullptr ? Acore::StringFormat("; {}", site) : std::string());
+    }
+
+    // The GM commands' reply tail when the record was kept
+    std::string GetKeptClassRecordReplyText(uint8 identityLevel, uint8 recordLevel)
+    {
+        return Acore::StringFormat(" The class record was kept at level {} (the identity's base level {} is below it: a level is never lowered).", uint32(recordLevel),
+            uint32(identityLevel));
+    }
+
     // MW-DEV chunk R1: the owner's matrix order of a Ragnarok class (mw_class.list_order, research 15e 3.4), a class with none after the rest, then the
     // class ID.  The registry: any thread
     uint64 GetROClassListOrder(uint16 classID)
@@ -948,13 +977,7 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     // identity keeps its own level; the reports below the record (ReportClassFacts) and the load's drift guard leave the record until the identity
     // passes it.  An equal or higher identity level is linked as before
     uint8 const linkedLevel = level;
-    bool isRecordKept = false;
-    if (MWClassRecordRow const* record = player->GetClassRecord(MW_WORLD_MIDGARD, classID); record != nullptr && record->level > level)
-    {
-        level = record->level;
-        xp = record->xp;
-        isRecordKept = true;
-    }
+    bool const isRecordKept = KeepHigherClassRecord(player, classID, level, xp);
     int32 step = -1;
     uint16 memoClassID = 0;
     bool isMemoContradicted = false;
@@ -1003,8 +1026,7 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     if (identity.IdentityID == identityID)
         identity.ClassID = classID;
     if (isRecordKept == true)
-        LOG_WARN("module.ROWOW", "{} ({}): Ragnarok class {} {} linked to identity {} (level {}) below its class record's level {}: the record kept at {} (a level is never lowered)",
-            player->GetName(), guid, classID, GetROClassName(classID), identityID, uint32(linkedLevel), uint32(level), uint32(level));
+        LogKeptClassRecord(player, classID, identityID, linkedLevel, level, nullptr);
     LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} {}: linked to {} identity {} (record level {} xp {}; its placement row: outcome 2)", player->GetName(), guid,
         classID, GetROClassName(classID), why, source == ROWOW_CLASS_LINK_SOURCE_ADOPTED ? Acore::StringFormat("its {} {} ({})", identityID == identity.IdentityID ?
         "in use" : "waiting", GetROJobNameText(linkedFacts.JobID), linkedFacts.JobID) : std::string("a new"), identityID, uint32(level), xp);
@@ -1810,11 +1832,14 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
         if (member.Outcome == ROWOW_PLACEMENT_OUTCOME_PLACED)
         {
             MWClassId const cls(MW_WORLD_MIDGARD, member.ClassID);
-            uint8 const level = uint8(std::clamp<uint32>(member.Facts.BaseLevel, 1, 255));
+            uint8 const placedLevel = uint8(std::clamp<uint32>(member.Facts.BaseLevel, 1, 255));
+            uint8 level = placedLevel;
+            uint32 xp = member.Facts.BaseExp;
+            bool const isRecordKept = KeepHigherClassRecord(player, member.ClassID, level, xp); // MW-DEV4 F1: a level is never lowered
             trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})", guid, member.ClassID,
                 member.IdentityID, row.UpdatedAt, uint32(ROWOW_CLASS_LINK_SOURCE_PLACEMENT));
             // R1's fix batch (R1-REVIEW S3): a record the core refuses (it logged why) is no link: the transaction is dropped, no row, no line
-            if (player->SetClassProgress(cls, level, member.Facts.BaseExp, trans) == false)
+            if (player->SetClassProgress(cls, level, xp, trans) == false)
             {
                 LOG_ERROR("module.ROWOW", "{} ({}): placement: the core refused Ragnarok class {} {}'s record for {}, so its link was not committed and it stays waiting (the next "
                     "login tries again)", player->GetName(), guid, member.ClassID, GetROClassName(member.ClassID), describeText);
@@ -1839,6 +1864,12 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
             MarkROProgression(player); // MW-DEV chunk 35-R1b fix batch (REVIEW N-1, M8): the placement's link, a row's source (its own, not only the core's SetClassProgress mark)
             if (member.IdentityID == identity->IdentityID)
                 identity->ClassID = member.ClassID;
+            if (isRecordKept == true)
+            {
+                LogKeptClassRecord(player, member.ClassID, member.IdentityID, placedLevel, level, "at the placement fill");
+                if (isGMRun == true)
+                    gmLines.push_back(Acore::StringFormat("identity {}:{}", member.IdentityID, GetKeptClassRecordReplyText(placedLevel, level)));
+            }
         }
         else
         {
@@ -3340,7 +3371,11 @@ bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType ide
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})", guid, classID, identityID,
         row.UpdatedAt, uint32(ROWOW_CLASS_LINK_SOURCE_PLACEMENT));
-    if (player->SetClassProgress(cls, uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255)), facts.BaseExp, trans) == false) // (R1's fix batch, R1-REVIEW S3)
+    uint8 const linkedLevel = uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255));
+    uint8 level = linkedLevel;
+    uint32 xp = facts.BaseExp;
+    bool const isRecordKept = KeepHigherClassRecord(player, classID, level, xp); // MW-DEV4 F1: a level is never lowered
+    if (player->SetClassProgress(cls, level, xp, trans) == false) // (R1's fix batch, R1-REVIEW S3)
     {
         LOG_ERROR("module.ROWOW", "{} ({}): GM account {}'s .ro placement link of identity {} to Ragnarok class {} {}: the core refused the class record, so nothing was committed",
             player->GetName(), guid, accountID, identityID, classID, GetROClassName(classID));
@@ -3363,11 +3398,13 @@ bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType ide
     MarkROProgression(player); // MW-DEV chunk 35-R1b (M8)
     links->RequestAdoption(classID); // MW-DEV chunk W3b phase B: an adoption trigger
     links->IsWornMigrationPending = true; // MW-DEV4 chunk R8b-5: the linked identity's old world-1 set migrates in session
+    if (isRecordKept == true)
+        LogKeptClassRecord(player, classID, identityID, linkedLevel, level, "by GM placement link");
     LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement link: identity {} ({} {}, base {} exp {}) is Ragnarok class {} {}'s (record level {}; outcome 8)",
         player->GetName(), guid, accountID, identityID, facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.BaseExp, classID, GetROClassName(classID),
-        std::clamp<uint32>(facts.BaseLevel, 1, 255));
-    reply = Acore::StringFormat("Identity {} ({}, base {}) is now {}'s {} (outcome 8).", identityID, GetROJobNameText(facts.JobID), facts.BaseLevel, player->GetName(),
-        GetROClassName(classID));
+        uint32(level));
+    reply = Acore::StringFormat("Identity {} ({}, base {}) is now {}'s {} (outcome 8).{}", identityID, GetROJobNameText(facts.JobID), facts.BaseLevel, player->GetName(),
+        GetROClassName(classID), isRecordKept == true ? GetKeptClassRecordReplyText(linkedLevel, level) : std::string());
     return true;
 }
 
@@ -3572,7 +3609,13 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {} AND `class_id` = {} AND `identity` = {}", guid, classID, oldIdentityID);
     trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})", guid, classID, identityID, now,
         uint32(ROWOW_CLASS_LINK_SOURCE_PLACEMENT));
-    if (player->SetClassProgress(cls, uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255)), facts.BaseExp, trans) == false) // (R1's fix batch, R1-REVIEW S3)
+    // MW-DEV4 F1: a level is never lowered.  Only the class's record is written: the identity swapped out goes to no class (outcome 9, class 0), and
+    // its own next link (LinkClassIdentity, the fill, a GM link) keeps a higher record by this same rule
+    uint8 const linkedLevel = uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255));
+    uint8 level = linkedLevel;
+    uint32 xp = facts.BaseExp;
+    bool const isRecordKept = KeepHigherClassRecord(player, classID, level, xp);
+    if (player->SetClassProgress(cls, level, xp, trans) == false) // (R1's fix batch, R1-REVIEW S3)
     {
         LOG_ERROR("module.ROWOW", "{} ({}): GM account {}'s .ro placement swap of Ragnarok class {} {} (identity {} for {}): the core refused the class record, so nothing was "
             "committed", player->GetName(), guid, accountID, classID, GetROClassName(classID), identityID, oldIdentityID);
@@ -3598,11 +3641,13 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     links->ClosedClassIDsToMail.erase(classID);
     links->AdoptedClassIDs.erase(classID);
     links->RequestAdoption(classID); // The new identity's set is adopted by the session update (ROWS: the class is in no slot)
+    if (isRecordKept == true)
+        LogKeptClassRecord(player, classID, identityID, linkedLevel, level, "by GM placement swap");
     LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement swap: Ragnarok class {} {} is identity {}'s ({} {}, base {} exp {}; outcome 8) in place of identity {} (outcome 9; "
         "its class inventory's {} rows are its pending rows now); the new identity's set is adopted next", player->GetName(), guid, accountID, classID,
         GetROClassName(classID), identityID, facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.BaseExp, oldIdentityID, rowsToPending.PendingRows.size());
-    reply = Acore::StringFormat("{}'s {} is now identity {} ({}, base {}; outcome 8); identity {} waits (outcome 9).", player->GetName(), GetROClassName(classID), identityID,
-        GetROJobNameText(facts.JobID), facts.BaseLevel, oldIdentityID);
+    reply = Acore::StringFormat("{}'s {} is now identity {} ({}, base {}; outcome 8); identity {} waits (outcome 9).{}", player->GetName(), GetROClassName(classID), identityID,
+        GetROJobNameText(facts.JobID), facts.BaseLevel, oldIdentityID, isRecordKept == true ? GetKeptClassRecordReplyText(linkedLevel, level) : std::string());
     return true;
 }
 
