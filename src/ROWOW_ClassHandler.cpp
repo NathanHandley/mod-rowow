@@ -349,11 +349,13 @@ namespace
         {
             if (ROWOW->IsEnabled == false || cls.world != MW_WORLD_MIDGARD)
                 return;
+            bool const hadLink = ROWOW->GetClassLinks(player)->LinksByClassID.count(cls.id) != 0;
             ObjectGuid::LowType const identityID = ROWOW->LinkClassIdentity(player, *ROWOW->GetIdentity(player), cls.id, slot == MW_CLASS_SLOT_PRIMARY ?
                 "taken as the Primary" : "taken as the Secondary");
-            // MW-DEV4 round 32 (SECMAKE): a Secondary's new identity is made now, so its lent part (loaded by the session update, after this) is made
-            if (slot == MW_CLASS_SLOT_SECONDARY && identityID != 0)
-                ROWOW->MakeSecondaryLinkedIdentity(player, *ROWOW->GetIdentity(player), cls.id, identityID, "taken as the Secondary");
+            // MW-DEV4 round 32 (SECMAKE): a Secondary's link made just now: its new identity is made now (memory and an async commit only), so its lent
+            // part (loaded by the session update, after its flush) is made.  An older link not made is made at the lent load instead
+            if (slot == MW_CLASS_SLOT_SECONDARY && identityID != 0 && hadLink == false)
+                ROWOW->MakeSecondaryLinkedIdentity(player, *ROWOW->GetIdentity(player), cls.id, identityID, "taken as the Secondary", false);
             ROWOW->GetClassLinks(player)->IsIdentitySelectPending = true;
             ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M10): CanSpendROSkillsNow reads it
         }
@@ -994,18 +996,24 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     return identityID;
 }
 
-void ROWOWMod::MakeSecondaryLinkedIdentity(Player* player, ROWOWIdentity& body, uint16 classID, ObjectGuid::LowType identityID, char const* why)
+void ROWOWMod::MakeSecondaryLinkedIdentity(Player* player, ROWOWIdentity& body, uint16 classID, ObjectGuid::LowType identityID, char const* why, bool isAtLentLoad)
 {
     // MW-DEV4 round 32 (Lane RO, SECMAKE; the Integrator's ruling on Nathan's rule: the Secondary gets half the Primary's exp in every world, a fresh one
     // too).  The gap: a class taken as the Secondary with a new identity left it not made until its own first entry into Midgard, so its lent part
-    // loaded not made and GainLentExp held every share.  Now, right after the link (the class taken's thread: the player's map thread), the linked
-    // identity is made with a first entry's own rows (AppendLinkMadeIdentityRows), in one waited commit of its own.  Only for a link of source NEW (an
-    // adopted or placed identity is made already), never for the identity in use (its first entry makes it: rows written behind a loaded identity with
-    // Exists false would be overwritten by that entry's save), never for one made: its summary in memory, else its row (ReadIdentityFacts) after a flush,
-    // so a relink or a second take writes nothing.  Unlinking or clearing the Secondary leaves the row as a first entry's would stay (no delete here).
-    // The lent part attaches through the usual load (UpdateLentIdentity, the session update: OnClassActivated sets IsIdentitySelectPending; it flushes
-    // and reads the row: made).  A part already in memory for this ID, loaded not made, is detached and its load asked again (flags only, as
-    // OnClassLentChanged), so no stale "not made" part stays
+    // loaded not made and GainLentExp held every share.  Now the linked identity is made with a first entry's own rows (AppendLinkMadeIdentityRows) in
+    // one async transaction: no flush, read or wait here.
+    //   - OnClassActivated (the player's map thread) calls it for a link it has just made: source NEW there is a fresh ID (++LastIdentityID; an ID with a
+    //     marker or a pending set is never given out), so it has no row and is no reset identity: memory tests only.
+    //   - UpdateLentIdentity (isAtLentLoad: the world thread, the maps idle, after its flush) calls it when the part it loaded is not made (an older link,
+    //     a login with the Secondary seated): one marker read (IsIdentityCarriedSetCut) skips a reset identity, which its own first entry makes again
+    //     by the reset's rules (MakeNewIdentity: IsRemadeByReset).
+    // Only a link of source NEW (an adopted or placed identity is made already); never the identity in use (its first entry makes it: rows behind a
+    // loaded identity with Exists false would be overwritten by that entry's save); never one whose summary says made; once per ID per session
+    // (LinkMadeIdentityIDs).  Every INSERT is INSERT IGNORE.  Unlinking or clearing the Secondary leaves the row as a first entry's would stay.
+    // The rows' readers all flush first: the lent load (UpdateLentIdentity step 5, or the swap's own flush), the adoption (RunAdoption), the placement.
+    // The share credited before the lent load (CreditClassExperience, NOT_LOADED: E6's relative UPDATE, async) is queued after this commit on the same
+    // queue (CharacterDatabase.WorkerThreads 1), so it lands on the row.  A part in memory for this ID, loaded not made, is detached and its load asked
+    // again (flags only, as OnClassLentChanged), so no stale "not made" part stays
     if (IsEnabled == false || player == nullptr || identityID == 0 || IsLoginRefused(player) == true)
         return;
     ROWOWClassLinks* links = GetClassLinks(player);
@@ -1023,14 +1031,11 @@ void ROWOWMod::MakeSecondaryLinkedIdentity(Player* player, ROWOWIdentity& body, 
     if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"))
         if (summaries->IsLoaded == true && summaries->ByID.count(identityID) != 0)
             return;
-    FlushCharacterWrites(guid);
-    if (ReadIdentityFacts({ identityID }).count(identityID) != 0)
+    if (links->LinkMadeIdentityIDs.insert(identityID).second == false)
         return;
-    // A marker with no row is an identity reset (it keeps its marker, cart and family): its own first entry makes it again, by the reset's rules
-    // (MakeNewIdentity: IsRemadeByReset).  A new identity ID never has one (an ID with a marker is never given to a new identity)
-    if (IsIdentityCarriedSetCut(identityID) == true)
+    if (isAtLentLoad == true && IsIdentityCarriedSetCut(identityID) == true)
     {
-        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok Secondary {} {}: its identity {} has a carried-set marker and no row (reset), so it is not made at the link (its "
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok Secondary {} {}: its identity {} has a carried-set marker and no row (reset), so it is not made at the lent load (its "
             "first entry makes it again; {})", player->GetName(), guid, classID, GetROClassName(classID), identityID, why);
         return;
     }
@@ -1040,14 +1045,9 @@ void ROWOWMod::MakeSecondaryLinkedIdentity(Player* player, ROWOWIdentity& body, 
     made->ClassID = classID;
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     bool const isMarkerAppended = AppendLinkMadeIdentityRows(player, body, *made, trans);
-    if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
-    {
-        LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok Secondary {} {}: its new identity {} could not be made at the link (the commit failed), so it stays not made and its "
-            "lent part lends nothing until its first entry or the class is taken again ({})", player->GetName(), guid, classID, GetROClassName(classID), identityID, why);
-        return;
-    }
+    CharacterDatabase.CommitTransaction(trans);
     if (isMarkerAppended == true)
-        NoteCarriedSetCutMarkerWritten();
+        NoteCarriedSetCutMarkerWritten(); // As SaveIdentity: told at the append (a failed transaction is no loss)
     // Memory as a relog would read it: its summary (made), the progression mark, its class's adoption trigger (as MakeNewIdentity's)
     if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"); summaries != nullptr && summaries->IsLoaded == true)
         UpdateIdentitySummary(player, *made);

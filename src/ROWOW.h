@@ -2685,6 +2685,10 @@ struct ROWOWClassLinks : public DataMap::Base
     // Cleared when a load or drop finishes, or when nothing is wanted and nothing is loaded
     bool IsLentSelectPending = false;
     uint64 LentRetryTick = 0;
+    // MW-DEV4 round 32 (SECMAKE): the Secondary identities MakeSecondaryLinkedIdentity has made (or tried to) this session: once each, so a failed async
+    // commit is not retried every update (the class taken again or the next login tries again).  The map thread (a class taken) or the world thread
+    // (the lent load, the maps idle): never at once
+    std::set<ObjectGuid::LowType> LinkMadeIdentityIDs;
     // MW-DEV chunk 31-B23-F (TODO T547): IsLentCheckPending, a made lent part was loaded (LoadLentIdentity): its class record is compared with it by the
     // session update (CheckLentClassProgressAtLoad), as IsCheckPending does for the body.  LentReportsByClassID, by class ID: a made part that stopped
     // lending (ShedLentPart, both drops), whose record the session update brings to its facts (ReportShedLentParts).  Memory only; the world thread
@@ -3713,13 +3717,15 @@ public:
     // MW-DEV chunk R1: isInUseRowsLoaded false from the login's repair (SelectActiveClassIdentityAtLoad), which runs before the identity in use's rows
     // are loaded: its job, levels and memo are read from its rows then
     ObjectGuid::LowType LinkClassIdentity(Player* player, ROWOWIdentity& identity, uint16 classID, char const* why, bool isInUseRowsLoaded = true);
-    // MW-DEV4 round 32 (Lane RO, SECMAKE; the Integrator's ruling): a Ragnarok class taken as the Secondary whose link (source NEW) names an identity not
-    // made yet: that identity is made at once, with what a first entry writes to the identity's own rows (InitNewIdentity's values), so its lent part
-    // loads made and is credited (GainLentExp).  Never the identity in use, never one made (its summary, else its row after a flush: nothing written);
-    // no item.  The class taken's thread (the player's map thread, OnClassActivated, after LinkClassIdentity): one waited commit of its own
-    void MakeSecondaryLinkedIdentity(Player* player, ROWOWIdentity& body, uint16 classID, ObjectGuid::LowType identityID, char const* why);
-    // Its rows, beside SaveIdentity's (ROWOW_Identity.cpp): made is InitNewIdentity's, the body's shared zeny and head copied first.  INSERT IGNORE
-    // throughout.  True: the carried-set marker was appended (the caller tells NoteCarriedSetCutMarkerWritten after its commit)
+    // MW-DEV4 round 32 (Lane RO, SECMAKE; the Integrator's ruling): a Ragnarok Secondary's identity of a link of source NEW, not made yet, is made with
+    // what a first entry writes to the identity's own rows (InitNewIdentity's values, zeny 0), so its lent part loads made and is credited (GainLentExp).
+    // Two callers: OnClassActivated for a link it just made (the player's map thread: memory only, a fresh ID has no row), and UpdateLentIdentity when
+    // the part it loaded is not made (isAtLentLoad: the world thread, after its flush; one marker read so a reset identity is left to its first entry).
+    // Never the identity in use, never one whose summary says made, once per session per ID (ROWOWClassLinks::LinkMadeIdentityIDs); no item.  Its rows
+    // go in one async transaction (CommitTransaction): every reader of them flushes first (the lent load, the adoption, the placement)
+    void MakeSecondaryLinkedIdentity(Player* player, ROWOWIdentity& body, uint16 classID, ObjectGuid::LowType identityID, char const* why, bool isAtLentLoad);
+    // Its rows, beside SaveIdentity's (ROWOW_Identity.cpp): made is InitNewIdentity's, the body's head copied first, zeny 0.  INSERT IGNORE throughout.
+    // True: the carried-set marker was appended (the caller tells NoteCarriedSetCutMarkerWritten)
     bool AppendLinkMadeIdentityRows(Player* player, ROWOWIdentity const& body, ROWOWIdentity& made, CharacterDatabaseTransaction trans) const;
     // MW-DEV chunk 18.6 (18.6-PLAN 2.1, 2.2; the core's 18.4a create block, section 2 = MW_CREATE_SECTION_RAGNAROK: hair style, hair color).  The
     // world thread, the creation's session callback; startup data only, no lock, no read (ROWOW_Identity.cpp).

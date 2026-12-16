@@ -2929,14 +2929,15 @@ bool ROWOWMod::AppendLinkMadeIdentityRows(Player* player, ROWOWIdentity const& b
     // carried-set marker (outcome 4, so the row never exists without it) and its two action rows.  The first save's other identity tables get only
     // DELETEs of nothing for a new ID (skills, variables, statuses, cart, memo, tether, quests): none is written.  Not the character's rows
     // (mod_rowow_identity_character, the job history), no item, no start store.  Two columns differ, because this identity is not in the form: in_form 0
-    // and no return position.  The zeny and head are the body's shared ones, as a first entry's (its row's copy is read only while none is shared).
-    // INSERT IGNORE throughout: never over a row there (the caller read none)
+    // and no return position.  The head is the body's shared one, as a first entry's.  Zeny 0 (the lane review's rule): a link-made identity never
+    // mints zeny.  Shared zeny lives in the character's row, never read from an identity row; with none shared yet this row's 0 is what a later
+    // fallback could take, never StartZeny (the Primary's own first entry still gives StartZeny, InitNewIdentity on the body).  INSERT IGNORE
+    // throughout: never over a row there
     made.CharacterGUID = player->GetGUID().GetCounter();
-    made.IsZenyShared = body.IsZenyShared;
-    made.Zeny = body.IsInForm == true ? player->GetMoney() : body.Zeny;
     made.HairStyle = body.HairStyle;
     made.HairColor = body.HairColor;
     InitNewIdentity(made);
+    made.Zeny = 0;
     uint32 const guid = made.IdentityID;
     uint32 const now = uint32(GameTime::GetGameTime().count());
     ROWOWPosition const& savePoint = made.SavePoint;
@@ -3840,7 +3841,7 @@ bool ROWOWMod::LoadLentIdentity(Player* player, ROWOWIdentity& body, ObjectGuid:
     // exp and points; its skill rows; its own variables that the tree reads (35-R1b's set: never its account's, never LIKE).  Nothing else: no stats, HP,
     // SP, zeny, positions, look, options, gear, statuses, cart, memo, tether, quests, pet, followers, family or markers.  No row: not made, lends nothing
     // (no row is ever made for a lent part: 3.1).  MW-DEV4 round 32 (SECMAKE): a Secondary's NEW identity is made at its link instead
-    // (MakeSecondaryLinkedIdentity, before this load), so it loads made here; this load itself still makes nothing.
+    // (MakeSecondaryLinkedIdentity: at the link, before this load; or by UpdateLentIdentity after a load here found it not made); this load makes nothing.
     // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S1): every read is anchored, so a null result is a failed read and never "nothing there": the
     // row through a one-row LEFT JOIN (a null guid is "not made"), the skills and the variables through 35-R1b's LEFT JOIN from the identity's row
     // (IssueSkillViewRead, its S-4).  A failed read attaches nothing (a made part with a half-read tree would have its skills wiped by its next
@@ -4131,7 +4132,10 @@ void ROWOWMod::UpdateLentIdentity(Player* player, ROWOWIdentity& body, char cons
     {
         if (loadPoint != ROWOW_LENT_LOAD_SWAP)
             FlushCharacterWrites(player->GetGUID().GetCounter());
-        LoadLentIdentity(player, body, wantedID);
+        // MW-DEV4 round 32 (SECMAKE): a part loaded not made (a Secondary seated at login, linked before round 32, or by the login's repair) is made now;
+        // the next session update reloads it made (MakeSecondaryLinkedIdentity detaches it and asks the load again)
+        if (LoadLentIdentity(player, body, wantedID) == true && body.Lent != nullptr && body.Lent->IdentityID == wantedID && body.Lent->Exists == false)
+            MakeSecondaryLinkedIdentity(player, body, body.Lent->ClassID, wantedID, why != nullptr ? why : "the lent load", true);
     }
     MarkROProgression(player);
     // Step 7: one line
