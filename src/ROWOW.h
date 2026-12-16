@@ -2545,11 +2545,6 @@ struct ROWOWIdentity : public DataMap::Base
     bool AreCompanionsAwayForTeleport = false;
     uint32 CompanionsAwayMapID = 0;
     uint32 CompanionsAwayInstanceID = 0;
-    // The character window's Ragnarok page is open on the client (.ro view 1 until .ro view 0).  MW-DEV chunk W3b: the page no longer puts any carried
-    // set on the character (the swap is gone: a Ragnarok class's bags are its class inventory, picked in the bag selector); an identity coming
-    // into use on an open page is shown (UseClassIdentity; MW-DEV chunk R3: the save-slot picker is gone)
-    bool IsPageShown = false;
-    std::string PageAreaName; // The page's MAP: the area the identity is in in the RO world, found when the page asks for its bags (world thread)
     uint64 WorldTravelRequestTick = 0; // When the Ragnarok page's Enter button asked for the world travel spell (.ro enter): a busy test (IsWorldTravelRequested)
     // MW-DEV chunk R3 (R3-REVIEW N2): when EnterROForm last logged its refusal for the empty or an unlinked identity (0: never).  Once per
     // ROWOW_FORM_REFUSAL_LOG_TIME_IN_MS: a character with no seatable class is refused at every CompleteROFormChange.  A swap makes the object again,
@@ -3360,18 +3355,11 @@ private:
     mutable bool CarriedSetCutMarkersState = false;
 public:
 
-    // The character window's Ragnarok page (the RO_Identity addon), out of the form: the identity's look, equipment and bags, making a new identity, and
-    // the way into the RO world.  The page tells the client under the ROWOWPAGE prefix (see SendRagnarokPageToClient)
-    // The page is shown (.ro view 1): its values, equipment, cards and head (MW-DEV chunk R3: no save slot is picked any more).  MW-DEV chunk W3b: nothing is put on
-    // the character (the carried sets are gone), so the page is never refused for a set; it says "B" only for the empty identity (MW-DEV chunk R3:
-    // nothing is in use; R3-REBASE-CHECK N3), else "C"
-    void ShowRagnarokPage(Player* player);
-    void SendRagnarokPageToClient(Player* player);
-    void UpdatePageAreaName(ROWOWIdentity& identity) const; // The page's MAP line (world thread only)
-    // The page's character creation (.ro create): a new Novice, with its start items.  The hair is picked for the character's first identity only: with
+    // Making a new identity and the way into the RO world, out of the form: GM and debug commands since T786 row C removed the character window's
+    // Ragnarok page.  The character creation (.ro create): a new Novice, with its start items.  The hair is picked for the character's first identity only: with
     // one in another save slot the new one has their head, whatever is passed
     bool CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor);
-    void StartWorldTravel(Player* player); // The page's Enter button (.ro enter): the world travel spell's 8 second cast into the RO world
+    void StartWorldTravel(Player* player); // .ro enter: the world travel spell's 8 second cast into the RO world
     bool IsWorldTravelRequested(Player* player) const; // .ro enter's request, or a travel cast under way: a class or identity change waits (R4)
     void SendWorldTravelSpellsToClient(Player* player, bool isTravelSpellNew = false) const; // The book shows the travel spell in every world (R4), World Return only in the RO world
 

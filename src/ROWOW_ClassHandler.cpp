@@ -2297,9 +2297,7 @@ ROWOWIdentity* ROWOWMod::UseMidgardPrimaryIdentityAtArrival(Player* player)
             player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), primary.cls.id, GetROClassName(primary.cls.id), linkID);
         return identity;
     }
-    bool const wasPageShown = identity->IsPageShown;
     identity = SwapIdentityInUse(player, linkID);
-    identity->IsPageShown = wasPageShown;
     LOG_INFO("module.ROWOW", "{} ({}) arrives on map {}: the identity in use is {} ({}) for its Primary {} {}, in place of the empty identity (nothing saved)",
         player->GetName(), player->GetGUID().GetCounter(), player->GetMapId(), linkID, identity->Exists == true ? "made" : "not made yet: the form makes it",
         primary.cls.id, GetROClassName(primary.cls.id));
@@ -2329,17 +2327,12 @@ bool ROWOWMod::UseClassIdentity(Player* player, ObjectGuid::LowType identityID, 
         return true;
     if ((isMidgardEntry == true ? GetMidgardEntryBlockedText(player, *identity) : GetIdentityChangeBlockedText(player, *identity)) != nullptr)
         return false;
-    bool wasPageShown = identity->IsPageShown;
     ObjectGuid::LowType oldIdentityID = identity->IdentityID;
     identity = SwapIdentityInUse(player, identityID);
     LOG_INFO("module.ROWOW", "{} ({}): the identity in use is {} ({}) in place of {}, for {}", player->GetName(), player->GetGUID().GetCounter(), identityID,
         identityID == 0 ? "the empty identity" : (identity->Exists == true ? "made" : "not made yet"), oldIdentityID, GetActiveROClassID(player) != 0 ?
         Acore::StringFormat("its Ragnarok class {} {}", identity->ClassID, GetROClassName(identity->ClassID)) : std::string("no Ragnarok class is active"));
 
-    // The page (no area name here: that lookup is the world thread's page commands')
-    identity->IsPageShown = wasPageShown;
-    if (wasPageShown == true)
-        SendRagnarokPageToClient(player);
     SendROStatusToClient(player);
     // MW-DEV chunk N6 (F2DEP-REVIEW N6): a body whose status is not sent out of the form (the empty identity after an unseat, an unmade one, a worn set
     // not yet in use: SendROStatusToClient's own gate, CanSendROStatusOutOfForm) leaves the client's last ROWOWSTATUS standing, field 12 "1" keyed to the
@@ -2661,8 +2654,6 @@ bool ROWOWMod::MailClosedClassIdentity(Player* player, ROWOWIdentity& identity, 
     if (isInUse == true)
     {
         RebuildWornEquipment(player, identity);
-        if (identity.IsPageShown == true)
-            SendRagnarokPageToClient(player);
         RefreshWorldIdentityLook(player);
         // MW-DEV chunk R7a (design check S4): its worn items left; out of the form the status without them (nothing when its class is no longer the
         // active seat's, CanSendROStatusOutOfForm)
