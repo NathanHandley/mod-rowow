@@ -2471,12 +2471,34 @@ bool ROWOWMod::IsROCompanionPetCarrier(ItemTemplate const* itemTemplate) const
 bool ROWOWMod::IsSoldForZeny(uint32 itemTemplateID) const
 {
     // The RO items (mod_rowow_item), and the converter's RO companion carriers in the RO item range, which have no RO item row: their price is zeny
-    // (RO_ITEM_COMPANION_PET_SELL_PRICE_IN_ZENY, Nathan 2026-11-27), so they sell where RO items do
+    // (RO_ITEM_COMPANION_PET_SELL_PRICE_IN_ZENY, Nathan 2026-11-27), so they sell where RO items do.  MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): the
+    // same two tests as G4's gates, so the lists can't drift
+    return IsRagnarokWorldItem(itemTemplateID);
+}
+
+bool ROWOWMod::IsRagnarokWorldItem(uint32 itemTemplateID) const
+{
+    // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items).  An RO item (mod_rowow_item), or one of the converter's RO
+    // companion pet carriers ("Pet Carrier (<RO monster>)", in the RO item range with no RO item row).  Every G4 gate (RO items stay in Midgard) and C4's
+    // CanInventoryHoldWorldItem ask this.  Not the Adventurer's Bag (StartBagItemTemplateID: in the range, neither test), which the Ragnarok tab's bag
+    // slots hold; its own rules are IsAdventurersBagRefusedInBank and MayBagLeaveCarriedBagPlace
     if (IsROItemTemplate(itemTemplateID) == true)
         return true;
     if (MWWorlds::GetItemWorld(itemTemplateID) != MW_WORLD_MIDGARD)
         return false;
     return IsROCompanionPetCarrier(sObjectMgr->GetItemTemplate(itemTemplateID));
+}
+
+bool ROWOWMod::IsRagnarokWorldItem(ItemTemplate const* itemTemplate) const
+{
+    // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): the same test, for a template already at hand
+    if (itemTemplate == nullptr)
+        return false;
+    if (IsROItemTemplate(itemTemplate->ItemId) == true)
+        return true;
+    if (MWWorlds::GetItemWorld(itemTemplate->ItemId) != MW_WORLD_MIDGARD)
+        return false;
+    return IsROCompanionPetCarrier(itemTemplate);
 }
 
 void ROWOWMod::EnterROForm(Player* player)

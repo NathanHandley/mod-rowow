@@ -637,11 +637,20 @@ namespace
         // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3), mod-rowow's side of Lane Core's C4: RO items stay in Midgard, so no carried inventory
         // that isn't Midgard's own (the Shared bags, and the stock slots while a class set borrows them: inventory MW_CARRIED_INVENTORY_COUNT) holds
         // one out of Midgard.  Asked of the item's world (this handler for an RO item), never for the item's own world's inventory; placeWorld is the
-        // world of the character's place (at a border, the destination's).  The core virtual MWClassWorldHandler::CanInventoryHoldWorldItem does not
-        // exist yet: Lane Core defines MW_CLASS_HANDLER_WORLD_ITEM_HOLD with it, so this builds today without it
+        // world of the character's place (at a border, the destination's).  Lane Core's C4 defines MW_CLASS_HANDLER_WORLD_ITEM_HOLD with the core
+        // virtual MWClassWorldHandler::CanInventoryHoldWorldItem
+        // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): the core asks this for every item of Midgard's
+        // range (proto->World); held in Midgard is what IsRagnarokWorldItem calls an RO item, the test of every G4 gate, so the two can't drift.  The
+        // Adventurer's Bag (StartBagItemTemplateID) is in the range but neither an RO item nor a carrier: it stays held in Midgard as before this change
+        // (the Integrator: "fine as is"; it sits in the Ragnarok tab's bag slots anyway).  With the module disabled no RO item list is loaded, so the
+        // range test stays (as before)
         bool CanInventoryHoldWorldItem(Player const* /*player*/, ItemTemplate const* proto, uint8 /*inventory*/, uint8 placeWorld) const override
         {
-            return proto == nullptr || proto->World != MW_WORLD_MIDGARD || placeWorld == MW_WORLD_MIDGARD;
+            if (proto == nullptr || proto->World != MW_WORLD_MIDGARD || placeWorld == MW_WORLD_MIDGARD)
+                return true;
+            if (ROWOW->IsEnabled == false || (ROWOW->StartBagItemTemplateID != 0 && proto->ItemId == ROWOW->StartBagItemTemplateID))
+                return false;
+            return ROWOW->IsRagnarokWorldItem(proto) == false;
         }
 #endif
 

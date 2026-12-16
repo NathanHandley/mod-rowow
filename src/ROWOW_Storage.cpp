@@ -65,6 +65,11 @@ InventoryResult ROWOWMod::StorageCanAddItem(Player* player, Item const* item, ui
     // bank" text as well
     if (IsAdventurersBagRefusedInBank(item, world) == true)
         return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
+    // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): a Pet Carrier (IsRagnarokWorldItem, no RO
+    // item row) stays in Midgard too, so the Character and Account tabs (world 0) refuse it as they do an RO item below (the silent code,
+    // OnPlayerCanBankItem's line).  The Ragnarok tab's answer for it is unchanged (not an RO item: refused), so no tab takes a carrier from a player
+    if (IsROItemTemplate(item->GetEntry()) == false && world == WORLD_BANK_ACCOUNT && item->IsBag() == false && IsRagnarokWorldItem(item->GetEntry()) == true)
+        return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
     if (IsROItemTemplate(item->GetEntry()) == false)
         return world == WORLD_BANK_RAGNAROK ? EQUIP_ERR_WORLD_BANK_ITEM_NOT_ALLOWED : EQUIP_ERR_OK;
     if (GetIdentityEquipPosition(*GetIdentity(player), item->GetGUID().GetCounter()) != 0)
@@ -340,6 +345,8 @@ public:
             ROWOW->SendStorageRefusal(player);
         else if (world == WORLD_BANK_ACCOUNT && storageResult == InventoryResult(ROWOW_EQUIP_ERR_SILENT) && ROWOW->IsROItemTemplate(item->GetEntry()) == true)
             ROWOW->SendStorageRefusal(player, "Ragnarok Online items go only in the Ragnarok tab."); // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3)
+        else if (world == WORLD_BANK_ACCOUNT && storageResult == InventoryResult(ROWOW_EQUIP_ERR_SILENT) && ROWOW->IsRagnarokWorldItem(item->GetEntry()) == true)
+            ROWOW->SendStorageRefusal(player, "Ragnarok Online pet carriers stay in Midgard: no bank tab takes them."); // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items)
     }
 
     void OnPlayerCanBuyBankSlot(Player* player, bool& result) override
@@ -360,8 +367,10 @@ public:
 
     void OnPlayerCanGuildBankItem(Player* player, Item const* item, InventoryResult& result) override
     {
-        // storage_guild_additem's itemdb_canguildstore, and worn equipment stays out.  The world thread: the guild bank's packets
-        if (ROWOW->IsEnabled == false || ROWOW->IsROItemTemplate(item->GetEntry()) == false)
+        // storage_guild_additem's itemdb_canguildstore, and worn equipment stays out.  The world thread: the guild bank's packets.
+        // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): a Pet Carrier too (IsRagnarokWorldItem; no RO item row, so
+        // only the Midgard test below acts on it)
+        if (ROWOW->IsEnabled == false || ROWOW->IsRagnarokWorldItem(item->GetEntry()) == false)
             return;
         if (ROWOW->GetIdentityEquipPosition(*ROWOW->GetIdentity(player), item->GetGUID().GetCounter()) != 0)
             result = EQUIP_ERR_WORLD_BANK_ITEM_WORN;
