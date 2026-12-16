@@ -1012,7 +1012,7 @@ namespace
         void CastendNoDamageID(Unit* src, Unit* target, uint16 /*skillLevel*/, uint64 /*tick*/, int32& /*flag*/) const override
         {
             if (Player* sd = src->ToPlayer())
-                sd->ModifyMoney(int32(ROWOW->GetROStatus(target)->Level * 100)); // pc_getzeny: the form's money is its zeny
+                ROWOW->ModifyZeny(sd, int32(ROWOW->GetROStatus(target)->Level * 100), "Gold Digger"); // pc_getzeny (MW-DEV chunk W4, T227 b)
         }
     };
 
@@ -1145,13 +1145,13 @@ namespace
                     return;
                 }
                 soulChangeState->IsSoulChangeFlag = true;
-                ROWOW->StatusHeal(src, 0, src->GetMaxPower(POWER_MANA) * 3 / 100, 2, src, ROWOW->GetSkillSpellID(SkillID, skillLevel));
+                ROWOW->StatusHeal(src, 0, src->GetMaxPower(ROWOWMod::SPPower(src)) * 3 / 100, 2, src, ROWOW->GetSkillSpellID(SkillID, skillLevel));
                 return;
             }
-            uint32 sp1 = src->GetPower(POWER_MANA);
-            uint32 sp2 = target->GetPower(POWER_MANA);
+            uint32 sp1 = src->GetPower(ROWOWMod::SPPower(src));
+            uint32 sp2 = target->GetPower(ROWOWMod::SPPower(target));
             if (ROWOW->GetSCE(target, ROWOW_SC_NORECOVER_STATE) != nullptr)
-                sp1 = target->GetPower(POWER_MANA);
+                sp1 = target->GetPower(ROWOWMod::SPPower(target));
             ROWOW->StatusSetSP(src, sp2);
             ROWOW->StatusSetSP(target, sp1);
         }

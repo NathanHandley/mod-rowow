@@ -361,6 +361,54 @@ ROWOWStatusChange const* ROWOWMod::GetStatusChange(Unit const* unit) const
     return unit != nullptr ? const_cast<Unit*>(unit)->CustomData.Get<ROWOWStatusChange>("ROWOWStatusChange") : nullptr;
 }
 
+bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag)
+{
+    // MW-DEV chunk FLAG (ROWOW.h): RO's own state (IsSilenceSet, IsPacifySet), read from the unit's status block without making one (GetStatusChange
+    // is CustomData.Get; GetDefault would create it).  The state is only refreshed by UpdateStatusChangeOptions, so a dead unit holds nothing
+    if (unit == nullptr || unit->IsAlive() == false)
+        return false;
+    ROWOWStatusChange const* sc = ROWOW->GetStatusChange(unit);
+    if (sc == nullptr)
+        return false;
+    return ((flag & UNIT_FLAG_SILENCED) != 0 && sc->IsSilenceSet == true) || ((flag & UNIT_FLAG_PACIFIED) != 0 && sc->IsPacifySet == true);
+}
+
+bool ROWOWMod::IsUnitFlagHeldElsewhere(Unit const* unit, uint32 flag) const
+{
+    // MW-DEV chunk FLAG-S2 (FLAG-REVIEW S2): whether someone other than RO holds a unit flag now, so RO's status engine leaves it on when its own
+    // status ends.  First a real WoW aura of the matching type, with the core's own test (AuraEffect::HandleAuraModSilence / HandleAuraModPacify
+    // keep the flag while one is on) and the same one mod-everquest's Crouch uses: SILENCED while MOD_SILENCE or MOD_PACIFY_SILENCE is on,
+    // PACIFIED while MOD_PACIFY or MOD_PACIFY_SILENCE is on.  The core gates casting on the flag (Spell::CheckCasterAuras), so clearing it under a
+    // real Silence would let the unit cast through it.  Then the other modules (IsUnitFlagHeldByEverQuest).  Asked per bit; for any unit, dead
+    // or alive, as the core's handlers are.  This is not part of ROWOWHoldsUnitFlag, which reports RO's own state only
+    if (unit == nullptr)
+        return false;
+    if ((flag & UNIT_FLAG_SILENCED) != 0 && (unit->HasSilenceAura() == true || unit->HasPacifySilenceAura() == true))
+        return true;
+    if ((flag & UNIT_FLAG_PACIFIED) != 0 && (unit->HasPacifyAura() == true || unit->HasPacifySilenceAura() == true))
+        return true;
+    return IsUnitFlagHeldByEverQuest(unit, flag);
+}
+
+void ROWOWMod::ReassertUnitFlagsAfterAuraRemove(Unit* unit, Aura const* aura)
+{
+    // MW-DEV chunk FLAG-S2 fix batch (FLAG-S2-REVIEW S1): the core's aura handlers (AuraEffect::HandleAuraModSilence / HandleAuraModPacify) clear
+    // the flag when the last real silence or pacify aura ends, asking no module, and RO only writes it on a transition of its own state, so a bit
+    // RO still holds would stay off for the rest of the status.  Runs from Unit::_UnapplyAura's OnAuraRemove, after the effect handlers, and sets
+    // the bit again per bit while ROWOWHoldsUnitFlag says RO holds it (as Crouch does for its own).  ROWOWHoldsUnitFlag is false for a dead unit
+    // (setDeathState sets the death state before RemoveAllAurasOnDeath) and for one with no status block, so nothing is set at death or for a unit
+    // RO never touched.  Setting the flag removes no aura, so this can't run itself again
+    if (IsEnabled == false || unit == nullptr || aura == nullptr)
+        return;
+    bool isSilence = aura->HasEffectType(SPELL_AURA_MOD_SILENCE) == true;
+    bool isPacify = aura->HasEffectType(SPELL_AURA_MOD_PACIFY) == true;
+    bool isPacifySilence = aura->HasEffectType(SPELL_AURA_MOD_PACIFY_SILENCE) == true;
+    if ((isSilence == true || isPacifySilence == true) && ROWOWHoldsUnitFlag(unit, UNIT_FLAG_SILENCED) == true)
+        unit->SetUnitFlag(UNIT_FLAG_SILENCED);
+    if ((isPacify == true || isPacifySilence == true) && ROWOWHoldsUnitFlag(unit, UNIT_FLAG_PACIFIED) == true)
+        unit->SetUnitFlag(UNIT_FLAG_PACIFIED);
+}
+
 ROWOWStatusChangeEntry const* ROWOWMod::GetSCE(Unit const* unit, int32 type) const
 {
     ROWOWStatusChange const* sc = GetStatusChange(unit);
@@ -1188,7 +1236,7 @@ bool ROWOWMod::StatusChangeStartPostDelay(Unit* src, Unit* bl, int32 type, int32
             {
                 // Don't heal if already set.  Do not use percent_heal as this healing must override BERSERK's block.
                 StatusHeal(bl, battleStatus->MaxHP, 0, 1, bl, 0);
-                bl->SetPower(POWER_MANA, 0); // Damage all SP
+                bl->SetPower(SPPower(bl), 0); // Damage all SP
             }
             berserk->Val2 = int32(5 * battleStatus->MaxHP / 100);
             break;
@@ -1197,7 +1245,7 @@ bool ROWOWMod::StatusChangeStartPostDelay(Unit* src, Unit* bl, int32 type, int32
             bl->SetHealth(bl->GetMaxHealth()); // Recover Full HP
             break;
         case ROWOW_SC_MERC_SPUP:
-            bl->SetPower(POWER_MANA, bl->GetMaxPower(POWER_MANA)); // Recover Full SP
+            bl->SetPower(SPPower(bl), bl->GetMaxPower(SPPower(bl))); // Recover Full SP
             break;
         case ROWOW_SC_RUN:
             GetSkillUnitData(bl)->IsRunning = UnitRun(bl);
@@ -1750,7 +1798,7 @@ bool ROWOWMod::StatusChangeStartValues(Unit* src, Unit* bl, int32 type, int32& v
             break;
         case ROWOW_SC_COMA:
             // Coma. Sends a char to 1HP. If val2, do not zap sp
-            StatusZap(bl, bl->GetHealth() > 0 ? bl->GetHealth() - 1 : 0, val2 != 0 ? 0 : (bl->GetPower(POWER_MANA) > 0 ? bl->GetPower(POWER_MANA) - 1 : 0));
+            StatusZap(bl, bl->GetHealth() > 0 ? bl->GetHealth() - 1 : 0, val2 != 0 ? 0 : (bl->GetPower(SPPower(bl)) > 0 ? bl->GetPower(SPPower(bl)) - 1 : 0));
             return false;
         case ROWOW_SC_KAITE:
             val2 = 1 + val1 / 5; // Number of bounces: 1 + skill_lv/5
@@ -2255,7 +2303,7 @@ bool ROWOWMod::StatusChangeEnd(Unit* bl, int32 type, bool isTimer)
                 break;
             // "lose almost all their HP and SP" on natural expiration.
             bl->SetHealth(std::min<uint32>(10, bl->GetMaxHealth()));
-            bl->SetPower(POWER_MANA, std::min<uint32>(10, bl->GetMaxPower(POWER_MANA)));
+            bl->SetPower(SPPower(bl), std::min<uint32>(10, bl->GetMaxPower(SPPower(bl))));
             break;
         case ROWOW_SC_STOP:
             // NPC_STOP: the partner's ends with it
@@ -2598,13 +2646,13 @@ void ROWOWMod::StatusChangeTimer(Unit* bl, int32 type, uint64 tick)
             {
                 // Damage is every 10 seconds including 3%sp drain.
                 if (sce->Val3 == 1) // Target
-                    StatusZap(bl, 1, bl->GetMaxPower(POWER_MANA) * 3 / 100);
+                    StatusZap(bl, 1, bl->GetMaxPower(SPPower(bl)) * 3 / 100);
                 else
                 {
                     // Caster.  Assign here since status_get_sc_internval() contains the target interval.
                     interval = 1000;
-                    if (bl->GetPower(POWER_MANA) < bl->GetMaxPower(POWER_MANA))
-                        StatusHeal(bl, 0, bl->GetMaxPower(POWER_MANA) / 100, 1, bl, 0);
+                    if (bl->GetPower(SPPower(bl)) < bl->GetMaxPower(SPPower(bl)))
+                        StatusHeal(bl, 0, bl->GetMaxPower(SPPower(bl)) / 100, 1, bl, 0);
                 }
             }
             break;
@@ -2692,7 +2740,7 @@ void ROWOWMod::StatusChangeTimer(Unit* bl, int32 type, uint64 tick)
                 if (StatusCharge(bl, 0, sp) == false)
                     break;
                 // If no more SP left, the effect ends immediately
-                if (bl->GetPower(POWER_MANA) == 0)
+                if (bl->GetPower(SPPower(bl)) == 0)
                     break;
             }
             scTimerNext(1000 + tick);
@@ -2980,7 +3028,9 @@ void ROWOWMod::UpdateStatusChangeOptions(Unit* bl, ROWOWStatusChange& sc)
 {
     // What the client is told of the statuses' states (clif_changeoption's part): a unit that can't move is rooted, one that can't use skills
     // is silenced, one that can't attack is pacified (WoW's own states, set without an aura), and the hidden ones (Hiding, Cloaking, Chase
-    // Walk) are stealthed, so only detectors (and Ruwach and Sight, which end it) find them
+    // Walk) are stealthed, so only detectors (and Ruwach and Sight, which end it) find them.  MW-DEV chunk FLAG: RO's state goes false when its
+    // status ends, but the silence or pacify flag stays on while mod-everquest still holds it (Crouch), and Crouch leaves it on while RO holds it.
+    // MW-DEV chunk FLAG-S2: it also stays while a real WoW aura of the matching type is on (IsUnitFlagHeldElsewhere)
     bool isDead = bl->IsAlive() == false;
     Player* player = bl->ToPlayer();
     bool shouldRoot = (sc.Cant.Move == true || (player != nullptr && (PCCanMoveAt(player) == false || sc.FlinchEndTime > GetTick()))) && isDead == false;
@@ -2995,7 +3045,7 @@ void ROWOWMod::UpdateStatusChangeOptions(Unit* bl, ROWOWStatusChange& sc)
         sc.IsSilenceSet = shouldSilence;
         if (shouldSilence == true)
             bl->SetUnitFlag(UNIT_FLAG_SILENCED);
-        else
+        else if (IsUnitFlagHeldElsewhere(bl, UNIT_FLAG_SILENCED) == false)
             bl->RemoveUnitFlag(UNIT_FLAG_SILENCED);
     }
     bool shouldPacify = sc.Cant.Attack == true && isDead == false;
@@ -3007,7 +3057,7 @@ void ROWOWMod::UpdateStatusChangeOptions(Unit* bl, ROWOWStatusChange& sc)
             bl->SetUnitFlag(UNIT_FLAG_PACIFIED);
             bl->AttackStop();
         }
-        else
+        else if (IsUnitFlagHeldElsewhere(bl, UNIT_FLAG_PACIFIED) == false)
             bl->RemoveUnitFlag(UNIT_FLAG_PACIFIED);
     }
     bool shouldStealth = (sc.Option & (ROWOW_OPTION_HIDE | ROWOW_OPTION_CLOAK | ROWOW_OPTION_CHASEWALK)) != 0 && isDead == false;
@@ -3081,8 +3131,12 @@ void ROWOWMod::SendStatusChangesToClient(Unit* unit)
         sc->IsStealthSet = false;
         if (unit->HasUnitState(UNIT_STATE_ROOT) == true && sc->Cant.Move == false)
             unit->SetControlled(false, UNIT_STATE_ROOT); // (A room or a shop sets it again below)
-        unit->RemoveUnitFlag(UNIT_FLAG_SILENCED);
-        unit->RemoveUnitFlag(UNIT_FLAG_PACIFIED);
+        // MW-DEV chunk FLAG: only RO's leftovers go; a flag mod-everquest holds (Crouch) is not one, and stays.  MW-DEV chunk FLAG-S2: nor is one
+        // a real WoW aura holds, which the core never sets again on its own (a death-persistent one after a revive, a debuff kept through a form change)
+        if (IsUnitFlagHeldElsewhere(unit, UNIT_FLAG_SILENCED) == false)
+            unit->RemoveUnitFlag(UNIT_FLAG_SILENCED);
+        if (IsUnitFlagHeldElsewhere(unit, UNIT_FLAG_PACIFIED) == false)
+            unit->RemoveUnitFlag(UNIT_FLAG_PACIFIED);
         UpdateStatusChangeOptions(unit, *sc);
     }
 }
@@ -3276,8 +3330,8 @@ void ROWOWMod::StatusZap(Unit* bl, uint32 hp, uint32 sp)
     // status_zap: HP and SP lost without an attacker and without a number shown (the damage of poison, bleeding, stone).  It can kill
     if (bl->IsAlive() == false)
         return;
-    if (sp > 0 && bl->GetMaxPower(POWER_MANA) > 0)
-        bl->SetPower(POWER_MANA, bl->GetPower(POWER_MANA) > sp ? bl->GetPower(POWER_MANA) - sp : 0);
+    if (sp > 0 && bl->GetMaxPower(SPPower(bl)) > 0)
+        bl->SetPower(SPPower(bl), bl->GetPower(SPPower(bl)) > sp ? bl->GetPower(SPPower(bl)) - sp : 0);
     if (hp == 0)
         return;
     // Passive damage (status_damage's flag&1): it ends no status that ends when hit, and stops no cast
@@ -3292,11 +3346,11 @@ bool ROWOWMod::StatusCharge(Unit* bl, int64 hp, int64 sp)
     // status_charge: pays HP and SP, false when there isn't enough (HP can't be paid down to 0)
     if (hp > 0 && int64(bl->GetHealth()) <= hp)
         return false;
-    if (sp > 0 && int64(bl->GetPower(POWER_MANA)) < sp)
+    if (sp > 0 && int64(bl->GetPower(SPPower(bl))) < sp)
         return false;
     if (hp > 0)
         bl->SetHealth(bl->GetHealth() - uint32(hp));
     if (sp > 0)
-        bl->SetPower(POWER_MANA, bl->GetPower(POWER_MANA) - uint32(sp));
+        bl->SetPower(SPPower(bl), bl->GetPower(SPPower(bl)) - uint32(sp));
     return true;
 }

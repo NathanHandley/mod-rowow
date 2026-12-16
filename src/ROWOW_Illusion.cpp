@@ -367,7 +367,7 @@ void ROWOWMod::UpdateDruidForm(Player* player, uint32 diff)
     identity->DruidFormPowerTimer = 0;
     if (power == POWER_ENERGY)
         player->ModifyPower(POWER_ENERGY, 10);
-    else if (player->IsInCombat() == false && player->GetVictim() == nullptr) // An RO fight doesn't put the character in Warcraft's combat
+    else if (player->IsInCombat() == false && player->GetVictim() == nullptr) // Warcraft's combat (an RO melee by the character puts it there, 21AC-PROOF), or an RO victim
         player->ModifyPower(POWER_RAGE, -20); // Rage is kept tenfold
 }
 
@@ -422,8 +422,8 @@ void ROWOWMod::RefreshIllusionHeadgear(Player* player, ROWOWIllusion const* illu
         return;
 
     // The headgear auras wanted: one for each headgear worn, while in an RO illusion.  The RO form shows its RO headgear (upper, middle
-    // and lower, a costume over the one in its spot, and one covering several spots shown once, as its own spot), and otherwise the head,
-    // neck and shoulder items (the head unless the helm is hidden)
+    // and lower, a costume over the one in its spot, and one covering several spots shown once, as its own spot), and otherwise the RO headgear
+    // worn in the head, neck and shoulder slots (the head unless the helm is hidden), each in its own visual's spot
     uint32 wantedSpellIDs[3] = { 0, 0, 0 };
     if (illusion != nullptr && IsInROForm(player) == true)
     {
@@ -486,10 +486,7 @@ void ROWOWMod::RefreshIllusionHeadgear(Player* player, ROWOWIllusion const* illu
                     : (ROWOW_EQUIP_POSITION_HEAD_TOP | ROWOW_EQUIP_POSITION_HEAD_MID | ROWOW_EQUIP_POSITION_HEAD_LOW);
                 if ((itemGUIDByEquipPosition.first & headgearPositions) == 0 || IsLookHidden(player, itemGUIDByEquipPosition.first) == true)
                     continue;
-                Item* item = GetWornItem(player, itemGUIDByEquipPosition.second); // World equipment's, which stays on the character
-                for (ROWOWStowedItem const& stowedItem : identity->StowedItems)
-                    if (item == nullptr && stowedItem.StowedItem != nullptr && stowedItem.StowedItem->GetGUID().GetCounter() == itemGUIDByEquipPosition.second)
-                        item = stowedItem.StowedItem;
+                Item* item = GetWornItem(player, itemGUIDByEquipPosition.second); // World equipment's, which stays on the character (W3b: the only place looked)
                 if (item == nullptr)
                     continue;
                 if (isCostume == true)
@@ -517,20 +514,35 @@ void ROWOWMod::RefreshIllusionHeadgear(Player* player, ROWOWIllusion const* illu
     }
     else if (illusion != nullptr)
     {
-        uint8 headgearSlots[3] = { EQUIPMENT_SLOT_HEAD, EQUIPMENT_SLOT_NECK, EQUIPMENT_SLOT_SHOULDERS };
+        // Any other RO illusion: the RO headgear worn in the stock slots.  MW-DEV4 chunk R8b-4 (R8b-PLAN 3.5; research 20 D700 / 15e D653: Head = upper,
+        // Neck = middle, Shoulder = lower): since R8b a Ragnarok class's headgear is worn there (a headgear in its highest head position's group, a
+        // costume piece in its headgear's), so each item is shown in the spot of its own visual (upper, middle or lower; the form's rule), not the
+        // slot's, and only a headgear visual counts (the old test had no upper bound).  The head is skipped while the helm is hidden
+        // Fix 1 (review N4): the visual's spot only with the class's equipment (E1); the dark build keeps the slot's spot and the old test
+        bool const isByVisualSpot = IsWornIndexFromClass();
+        uint8 const headgearSlots[3] = { EQUIPMENT_SLOT_HEAD, EQUIPMENT_SLOT_NECK, EQUIPMENT_SLOT_SHOULDERS };
         for (uint8 i = 0; i < 3; ++i)
         {
-            if (headgearSlots[i] == EQUIPMENT_SLOT_HEAD && player->HasPlayerFlag(PLAYER_FLAGS_HIDE_HELM) == true)
+            uint8 const headgearSlot = headgearSlots[i];
+            if (headgearSlot == EQUIPMENT_SLOT_HEAD && player->HasPlayerFlag(PLAYER_FLAGS_HIDE_HELM) == true)
                 continue;
-            Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, headgearSlots[i]);
+            Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, headgearSlot);
             if (item == nullptr)
                 continue;
             auto itemVisualIter = ItemVisualsByItemID.find(item->GetEntry());
-            if (itemVisualIter == ItemVisualsByItemID.end() || itemVisualIter->second.VisualType < ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_TOP)
+            if (itemVisualIter == ItemVisualsByItemID.end() || itemVisualIter->second.VisualType < ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_TOP
+                || (isByVisualSpot == true && itemVisualIter->second.VisualType > ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_LOW))
                 continue;
             auto spellIter = HeadgearSpellIDsByKey.find(GetHeadgearKey(itemVisualIter->second.ViewID, itemVisualIter->second.VisualType, illusion->IsMale));
-            if (spellIter != HeadgearSpellIDsByKey.end())
-                wantedSpellIDs[i] = spellIter->second;
+            if (isByVisualSpot == false)
+            {
+                if (spellIter != HeadgearSpellIDsByKey.end())
+                    wantedSpellIDs[i] = spellIter->second;
+                continue;
+            }
+            uint8 const spotIndex = itemVisualIter->second.VisualType - ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_TOP;
+            if (spellIter != HeadgearSpellIDsByKey.end() && wantedSpellIDs[spotIndex] == 0)
+                wantedSpellIDs[spotIndex] = spellIter->second;
         }
     }
 
@@ -877,20 +889,20 @@ bool ROWOWMod::SetIdentityHair(Player* player, uint32 style, uint32 color)
 
 void ROWOWMod::SaveSharedHair(Player* player)
 {
-    // The head changed (.ro hair, a stylist's setlook): the character's row, which every save slot reads its head from, and the slots' own copies.
-    // Written now, not with the identity's save: the slot in use may have no identity to save.  With no identity in any slot there's no row yet (the
-    // first identity's save makes it, with this head unless its creation picks another), and style 0 (rAthena's allows it) can't be told from no head,
-    // so it stays the slot's own
+    // The head changed (.ro hair, a stylist's setlook): the character's row, which every identity reads its head from, and the identities' own copies
+    // (MW-DEV chunk R2, D534: every made identity's, in a save slot or not, and the identity in use's).  Written now, not with the identity's save: the
+    // one in use may have no identity to save.  With no made identity there's no row yet (the first identity's save makes it, with this head unless its
+    // creation picks another; MW-DEV R2's fix batch: or this write, SaveIdentityCharacterColumns), and style 0 (rAthena's allows it) can't be told from no head, so it stays the identity's own
     ROWOWIdentity* identity = GetIdentity(player);
-    if (HasAnyIdentity(*identity) == false || identity->HairStyle == 0)
+    if (HasAnyIdentity(player, *identity) == false || identity->HairStyle == 0)
         return;
     identity->IsHairShared = true;
-    CharacterDatabase.Execute("UPDATE `mod_rowow_identity_character` SET `hair_style` = {}, `hair_color` = {} WHERE `guid` = {}", identity->HairStyle, identity->HairColor,
-        identity->CharacterGUID);
-    std::string identityIDs;
-    for (ROWOWIdentitySlot const& identitySlot : identity->Slots)
-        if (identitySlot.IdentityID != 0)
-            identityIDs += fmt::format("{}{}", identityIDs.empty() == true ? "" : ",", identitySlot.IdentityID);
+    // MW-DEV chunk R2's fix batch (R2-REVIEW S1): an upsert, so a character whose only made identity is in no save slot and has no row yet keeps its head
+    SaveIdentityCharacterColumns(*identity, "`hair_style` = VALUES(`hair_style`), `hair_color` = VALUES(`hair_color`)");
+    std::string identityIDs = identity->IdentityID != 0 ? fmt::format("{}", identity->IdentityID) : std::string();
+    for (auto const& summaryPair : GetIdentitySummaries(player)->ByID)
+        if (summaryPair.first != identity->IdentityID)
+            identityIDs += fmt::format("{}{}", identityIDs.empty() == true ? "" : ",", summaryPair.first);
     if (identityIDs.empty() == false)
         CharacterDatabase.Execute("UPDATE `mod_rowow_identity` SET `hair_style` = {}, `hair_color` = {} WHERE `guid` IN ({})", identity->HairStyle, identity->HairColor, identityIDs);
 }

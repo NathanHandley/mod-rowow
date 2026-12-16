@@ -265,7 +265,8 @@ void ROWOWMod::UseReturnTether(Player* player)
             ChatHandler(player->GetSession()).SendNotification("The place your return tether led to can't be reached any more.");
             return;
         }
-        if (player->TeleportTo(origin.MapID, origin.X, origin.Y, origin.Z, origin.O) == true)
+        // The origin is where the player stood, its true map id (an astral twin's or the physical map's): TELE_TO_EXACT_MAP, back to that plane
+        if (player->TeleportTo(origin.MapID, origin.X, origin.Y, origin.Z, origin.O, TELE_TO_EXACT_MAP) == true)
             PlayTeleportLooks(player); // As a wing's teleport looks
     }
 }
@@ -451,7 +452,11 @@ public:
 
     void OnAuraRemove(Unit* unit, AuraApplication* aurApp, AuraRemoveMode mode) override
     {
-        if (ROWOW->ReturnTetherSpellID == 0 || unit == nullptr || unit->IsPlayer() == false || aurApp == nullptr || aurApp->GetBase()->GetId() != ROWOW->ReturnTetherSpellID)
+        if (unit == nullptr || aurApp == nullptr)
+            return;
+        // MW-DEV chunk FLAG-S2 fix batch: mod-rowow's one OnAuraRemove hook, so the status engine's re-assert rides on it (any unit, any aura)
+        ROWOW->ReassertUnitFlagsAfterAuraRemove(unit, aurApp->GetBase());
+        if (ROWOW->ReturnTetherSpellID == 0 || unit->IsPlayer() == false || aurApp->GetBase()->GetId() != ROWOW->ReturnTetherSpellID)
             return;
         ROWOW->OnReturnTetherAuraRemoved(unit->ToPlayer(), mode == AURA_REMOVE_BY_CANCEL, mode == AURA_REMOVE_BY_EXPIRE);
     }

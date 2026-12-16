@@ -936,7 +936,7 @@ void ROWOWMod::MobDeadMVP(Creature* md, Player* mvpSD, int32 count, ROWOWLootPri
         }
         mexp = std::clamp<int64>(mexp, 1, std::numeric_limits<uint32>::max());
         handler.PSendSysMessage("Congratulations! You are the MVP! Your reward EXP Points are {} !!", mexp); // clif_mvp_exp
-        PCGainExp(mvpSD, uint64(mexp), 0);
+        PCGainExp(mvpSD, uint64(mexp), 0, nullptr, ROWOW_EXP_SOURCE_MVP, md); // MW-DEV4 37-E6: the MVP shares (D1941); md is the report's victim only
     }
 
     // Order might be random depending on item_drop_mvp_mode config setting: only one item is given unless it's 2

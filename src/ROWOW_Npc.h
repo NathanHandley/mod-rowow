@@ -18,6 +18,7 @@
 #define ROWOW_NPC_H
 
 #include "Common.h"
+#include "MapWorlds.h"
 #include "ObjectGuid.h"
 
 #include "ROWOW_Script.h"
@@ -51,6 +52,10 @@ struct ROWOWNpcTimer
     uint64 StartTime = 0; // GameTime::GetGameTimeMS when it (last) started, less the tick it started from
     int64 StoppedTick = 0; // The tick it holds while stopped (stopnpctimer, setnpctimer)
     size_t NextEventIndex = 0; // The next of the NPC's OnTimer labels to go off
+    // MW-DEV4 T1261 (gap G4): the plane its unattached labels run on: the plane of the run that last started it (initnpctimer, startnpctimer;
+    // the last restart wins).  setnpctimer and stopnpctimer keep it; the world update folds an astral one to physical for good once no RO twin
+    // map has a player (ROWOWMod::FoldPlane)
+    uint8 Plane = MAP_PLANE_PHYSICAL;
 };
 
 // An NPC (rAthena's npc_data): a script NPC placed on a map or floating ("-"), a duplicate of one (sharing its script and NPC variables),
@@ -81,7 +86,10 @@ struct ROWOWNpc
     bool IsHidden = false; // hideonnpc
     ROWOWNpcTimer Timer;
     ObjectGuid TimerPlayerGUID; // The player its timer's labels run with (attachnpctimer, initnpctimer's attach flag), empty for none
-    ObjectGuid TouchingPlayerGUID; // touching_id: the one player its OnTouch_ ran for, until that player leaves the area
+    // touching_id: the one player its OnTouch_ ran for, until that player leaves the area.  One per plane (MapPlane, the toucher's map's; MW-DEV4
+    // RO-GRID-G, gap G1/N3): an astral twin's creature of the NPC is another NPC on the ground, so a twin's toucher doesn't hold the physical map's
+    // area, nor the reverse.  The NPC's script state (IsEnabled, IsHidden, its timer, its variables, its waiting room) stays one for both planes
+    ObjectGuid TouchingPlayerGUIDs[MAX_MAP_PLANES];
 
     bool IsClassless() const { return Sprite == "-1" || Sprite == "FAKE_NPC"; } // class_ < 0: clicked from anywhere (npc_checknear)
     bool IsInArea(uint32 mapID, int32 x, int32 y) const // On its OnTouch area
@@ -98,6 +106,10 @@ struct ROWOWNpcEvent
     uint32 InstructionIndex = 0;
     ObjectGuid PlayerGUID;
     bool IsTouch = false; // An OnTouch label: it runs only if the player is still on the NPC's area (npc_event_dequeue)
+    uint32 TouchMapID = 0; // An OnTouch label's true map (either plane; MW-DEV4 RO-GRID-G, review S1): one queued on the other plane never runs
+    // MW-DEV4 T1261 (gap G4): the plane a run with no player acts on (a queued donpcevent's caller's, a timer's, a waiting room's front user's,
+    // a script monster's map's); physical for a clock event.  Folded to physical at the dispatch once no RO twin map has a player
+    uint8 Plane = MAP_PLANE_PHYSICAL;
 };
 
 // A monster a script spawned on a map that isn't loaded yet (an OnInit's monster at startup): it spawns once the map is (world update)
@@ -117,6 +129,8 @@ struct ROWOWPendingScriptMob
 struct ROWOWNpcAnnouncement
 {
     uint32 MapID = 0; // A map key (GetMapKey: a part of a stitched map is its players only), 0 for everyone in the RO form
+    uint8 Plane = MAP_PLANE_PHYSICAL; // The plane of the map it goes to (MapPlane: the run's; MW-DEV4 RO-GRID-G, gap G1).  MapID stays the data key:
+                                      // the true map is GetMapOfPlane(GetMapIDOfMapKey(MapID), Plane)
     int32 CellX = -1; // bc_area: its source's cell, -1 for the whole map
     int32 CellY = -1;
     std::string Text;
@@ -126,13 +140,15 @@ struct ROWOWNpcAnnouncement
 struct ROWOWScriptMob
 {
     uint32 MapID = 0; // A map key (GetMapKey: a part of a stitched map is a map of its own)
+    uint32 TrueMapID = 0; // The WoW map it is on (an astral twin's own id): its plane, and the Map a killmonster despawns it on
     std::string Event;
 };
 
-// A killmonster for the world update: the script monsters of a map with that event, or all of them
+// A killmonster for the world update: the script monsters of a map with that event, or all of them, on the plane of the run that killed
 struct ROWOWScriptMobKill
 {
     uint32 MapID = 0; // A map key
+    uint8 Plane = 0; // A MapPlane (MapWorlds.h): the attached player's, physical with none
     std::string Event;
     bool IsAll = false;
 };
@@ -141,7 +157,7 @@ struct ROWOWScriptMobKill
 // whole map), go to the destination cell (or a random cell of the destination box, DestX2/DestY2 -1 for none)
 struct ROWOWNpcMapWarp
 {
-    uint32 MapID = 0;
+    uint32 MapID = 0; // The true map (an astral twin's own id: the run's plane; MW-DEV4 RO-GRID-G, gap G1)
     int32 X1 = -1;
     int32 Y1 = -1;
     int32 X2 = -1;

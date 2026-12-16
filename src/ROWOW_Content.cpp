@@ -250,24 +250,52 @@ void ROWOWMod::SendRagnarokContentMissingMessage(Player* player) const
         ChatHandler(player->GetSession()).SendSysMessage("You don't have the Ragnarok Online content installed, so you can't go to Midgard. Turn it on in the launcher to play there.");
 }
 
-bool ROWOWMod::GetContentWayOut(Player* player, uint32& mapIDOut, float& xOut, float& yOut, float& zOut, float& oOut)
+bool ROWOWMod::GetContentWayOut(Player* player, uint32& mapIDOut, float& xOut, float& yOut, float& zOut, float& oOut, bool& isExactOut)
 {
     // Where a character without the content is put when it's in the RO world: its identity's return point (where it came in from), else its home,
-    // else where its race and class start.  Before the identity is loaded (a login, OnPlayerLoadFromDB) the return point is read from its rows
+    // else where its race and class start.  Before the identity's rows are loaded (a login, OnPlayerLoadFromDB) the return point is read from its rows.
+    // MW-DEV chunk R2 (R2-PLAN B5, R2-DESIGN-CHECK N4): memory only once the rows are loaded (AreRowsLoaded, R1 batch 2; was IsLoaded, which GetIdentity
+    // sets before them: in that window the rows are read now, where an unset return point sent it home before, a deliberate change)
+    // MW-DEV chunk R3 (R3-PLAN N9; R3-DESIGN-CHECK S10): with the empty identity in use (no Ragnarok class active, D531), its own return point when this
+    // trip wrote one (OnPlayerBeforeTeleport), else the old pick's (the record's identity, as the old rule had it in use), from its summary: memory
+    // only, as this runs on the map thread (OnPlayerUpdate).  The rows are read only before the identity's are loaded, as before
+    isExactOut = false;
     ROWOWPosition returnPosition;
     ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-    if (identity != nullptr && identity->IsLoaded == true)
+    if (identity != nullptr && identity->AreRowsLoaded == true)
+    {
         returnPosition = identity->ReturnPosition;
+        if (identity->IdentityID == 0 && returnPosition.IsSet == false)
+            if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"))
+                if (auto summaryIter = summaries->ByID.find(summaries->GetRecordedPickIdentityID()); summaryIter != summaries->ByID.end())
+                    returnPosition = summaryIter->second.ReturnPosition;
+    }
     else
     {
+        // The identity the load will put in use: with a Ragnarok class active, that class's link (MW-DEV stage 10 chunk 10.3: SelectActiveClassIdentityAtLoad);
+        // else (MW-DEV chunk R3: the empty identity, whose way out is) the old pick as recorded (mod_rowow_identity_character.slot and its slot row: a
+        // read-only record; slot 1's identity is the character's own GUID, and a pick whose row is missing is slot 1's, as the record normalises it).
+        // The same answer as before R3 (the slot read first, the link over it), one read fewer with a class
         ObjectGuid::LowType guid = player->GetGUID().GetCounter();
-        uint32 identityID = guid; // Slot 1's identity is the character's own GUID
-        if (QueryResult result = CharacterDatabase.Query("SELECT `slot` FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid))
+        uint32 identityID = guid;
+        bool isLinked = false;
+        if (uint16 classID = GetActiveROClassID(player); classID != 0)
         {
-            uint8 slot = result->Fetch()[0].Get<uint8>();
-            if (slot > 1)
-                if (QueryResult slotResult = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {} AND `slot` = {}", guid, slot))
-                    identityID = slotResult->Fetch()[0].Get<uint32>();
+            if (QueryResult linkResult = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_class_identity` WHERE `guid` = {} AND `class_id` = {}", guid, classID))
+            {
+                identityID = linkResult->Fetch()[0].Get<uint32>();
+                isLinked = true;
+            }
+        }
+        if (isLinked == false)
+        {
+            if (QueryResult result = CharacterDatabase.Query("SELECT `slot` FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid))
+            {
+                uint8 slot = result->Fetch()[0].Get<uint8>();
+                if (slot > 1)
+                    if (QueryResult slotResult = CharacterDatabase.Query("SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {} AND `slot` = {}", guid, slot))
+                        identityID = slotResult->Fetch()[0].Get<uint32>();
+            }
         }
         if (QueryResult result = CharacterDatabase.Query("SELECT `return_map`, `return_x`, `return_y`, `return_z`, `return_o` FROM `mod_rowow_identity` WHERE `guid` = {}", identityID))
         {
@@ -288,6 +316,7 @@ bool ROWOWMod::GetContentWayOut(Player* player, uint32& mapIDOut, float& xOut, f
         yOut = returnPosition.Y;
         zOut = returnPosition.Z;
         oOut = returnPosition.O;
+        isExactOut = true; // A stored place (a true id); home and the start point are data
         return true;
     }
     if (IsWayOutUsable(player->m_homebindMapId, player->m_homebindX, player->m_homebindY, player->m_homebindZ) == true)
@@ -333,12 +362,17 @@ void ROWOWMod::ApplyContentAtLogin(Player* player)
     float y = 0.0f;
     float z = 0.0f;
     float o = 0.0f;
-    if (GetContentWayOut(player, mapID, x, y, z, o) == false)
+    bool isExact = false;
+    if (GetContentWayOut(player, mapID, x, y, z, o, isExact) == false)
     {
         LOG_ERROR("module.ROWOW", "ROWOWMod::ApplyContentAtLogin found no way out of the RO world for {} (GUID {}), whose client has no Ragnarok Online content: left on map {}",
             player->GetName(), player->GetGUID().GetCounter(), player->GetMapId());
         return;
     }
+    // No teleport here, so no resolver (Player::ResolveTravelMap): a stored astral spot this character may not stand on (its plane closed, no
+    // access, a guarded client) is its physical map's.  A physical id stays (the way out is placed as stored, as before)
+    if (MapWorlds::IsAstralMap(mapID) == true && player->CanEnterAstralMap(mapID) == false)
+        mapID = DataMapId(mapID);
     Map* map = sMapMgr->CreateMap(mapID, player);
     if (map == nullptr)
         return;
@@ -414,10 +448,11 @@ void ROWOWMod::ApplyContentChange(Player* player)
         float y = 0.0f;
         float z = 0.0f;
         float o = 0.0f;
-        if (GetContentWayOut(player, mapID, x, y, z, o) == true)
+        bool isExact = false;
+        if (GetContentWayOut(player, mapID, x, y, z, o, isExact) == true)
         {
             ChatHandler(player->GetSession()).SendSysMessage("Your client is treated as having no Ragnarok Online content, so you are taken out of Midgard.");
-            player->TeleportTo(mapID, x, y, z, o);
+            player->TeleportTo(mapID, x, y, z, o, isExact == true ? TELE_TO_EXACT_MAP : 0); // A stored true id is its own plane (A1b)
         }
     }
 }
@@ -486,7 +521,8 @@ bool ROWOWMod::HandleContentCommand(ChatHandler* handler, std::string const& mod
 class ROWOW_ContentAccountScript : public AccountScript
 {
 public:
-    ROWOW_ContentAccountScript() : AccountScript("ROWOW_ContentAccountScript", { ACCOUNTHOOK_CAN_ACCOUNT_LOGIN_WITH_CLIENT_DATA_VERSION }) {}
+    ROWOW_ContentAccountScript() : AccountScript("ROWOW_ContentAccountScript", { ACCOUNTHOOK_CAN_ACCOUNT_LOGIN_WITH_CLIENT_DATA_VERSION,
+        ACCOUNTHOOK_ON_BEFORE_ACCOUNT_DELETE }) {}
 
     bool CanAccountLoginWithClientDataVersion(uint32 accountId, AccountTypes /*security*/, uint32 clientDataVersion, uint32& /*expectedClientDataVersion*/) override
     {
@@ -494,6 +530,34 @@ public:
         if (ROWOW->IsEnabled == true)
             ROWOW->RecordClientContent(accountId, clientDataVersion);
         return true;
+    }
+
+    // MW-DEV chunk RO-H1b (TODO T383; mod-everquest's 7a1): an account delete removes the account's own NPC script variables (#name and ##name,
+    // mod_rowow_account_variable).  The core calls this before it kicks and deletes the account's characters; the kick logs out without SaveToDB
+    // (LogoutPlayer(false)).  Every in-world character of the account is covered: its copy in memory is emptied and its identity marked
+    // IsAccountDeleted, so a save still reached before it goes (SaveGoldToDB, from a logout hook's item or zeny change, even after a logout script
+    // set a new # variable) writes none of the account's rows back.  Its Ragnarok bank is the core's account_bank, which DeleteAccount deletes itself.
+    // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW S2, Q1, Q2): the world thread (.account delete: a chat command, PROCESS_THREADUNSAFE, or the console's
+    // World::ProcessCliCommands), maps idle, the same place the core's own kick touches these players.  Both sessions: a character whose socket
+    // closed in combat (or whose account logged in again) is held by the offline session, still in the world, and FindSession misses it
+    void OnBeforeAccountDelete(uint32 accountId) override
+    {
+        if (ROWOW->IsEnabled == false)
+            return;
+
+        CharacterDatabase.Execute("DELETE FROM `mod_rowow_account_variable` WHERE `account` = {}", accountId);
+        for (WorldSession* session : { sWorldSessionMgr->FindSession(accountId), sWorldSessionMgr->FindOfflineSession(accountId) })
+        {
+            Player* player = session != nullptr ? session->GetPlayer() : nullptr;
+            ROWOWIdentity* identity = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+            if (identity == nullptr)
+                continue;
+            identity->AccountVariables.Clear();
+            identity->IsAccountDeleted = true;
+        }
+        // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW Q2): the client report and .ro content override go too (an account ID can come back)
+        std::lock_guard<std::mutex> lock(AccountContentMutex);
+        AccountContentByAccountID.erase(accountId);
     }
 };
 
@@ -533,10 +597,11 @@ public:
         float y = 0.0f;
         float z = 0.0f;
         float o = 0.0f;
-        if (ROWOW->IsROMap(player->GetMapId()) == true && ROWOW->GetContentWayOut(player, mapID, x, y, z, o) == true)
+        bool isExact = false;
+        if (ROWOW->IsROMap(player->GetMapId()) == true && ROWOW->GetContentWayOut(player, mapID, x, y, z, o, isExact) == true)
         {
             ChatHandler(player->GetSession()).SendSysMessage("You don't have the Ragnarok Online content installed, so you are taken out of Midgard. Turn it on in the launcher to play there.");
-            player->TeleportTo(mapID, x, y, z, o);
+            player->TeleportTo(mapID, x, y, z, o, isExact == true ? TELE_TO_EXACT_MAP : 0); // A stored true id is its own plane (A1b)
         }
     }
 
@@ -613,8 +678,9 @@ private:
         uint32 nativeDisplayID = player->GetNativeDisplayId();
         if (nativeDisplayID != 0 && ROWOW->IsRagnarokDisplay(nativeDisplayID) == false)
             return nativeDisplayID;
+        // MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): the WoW body is Azeroth's (world 0), so the native gender, not ROWOWGetOwnGender (Midgard's)
         if (PlayerInfo const* info = sObjectMgr->GetPlayerInfo(player->getRace(true), player->getClass()))
-            return ROWOWGetOwnGender(player) == GENDER_FEMALE ? info->displayId_f : info->displayId_m;
+            return player->GetNativeGender() == GENDER_FEMALE ? info->displayId_f : info->displayId_m;
         return CreatureModel::DefaultInvisibleModel.CreatureDisplayID;
     }
 

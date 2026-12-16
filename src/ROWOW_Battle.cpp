@@ -23,6 +23,7 @@
 #include "Log.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
+#include "MWAstralVeils.h"
 #include "ScriptMgr.h"
 #include "SpellMgr.h"
 #include "Unit.h"
@@ -796,8 +797,8 @@ uint8 ROWOWMod::BattleWeaponAttack(Unit* src, Unit* target, ROWOWDamage& wdOut)
             // battle_damage's coma attack (status_damage flag 16): the swing leaves 1 HP and 1 SP
             if (target->GetHealth() > 1)
                 Unit::DealDamage(delayedSrc, target, target->GetHealth() - 1, nullptr, DIRECT_DAMAGE, SPELL_SCHOOL_MASK_NORMAL, nullptr, false);
-            if (target->GetMaxPower(POWER_MANA) > 0)
-                target->SetPower(POWER_MANA, 1);
+            if (target->GetMaxPower(SPPower(target)) > 0)
+                target->SetPower(SPPower(target), 1);
         }
         if (target->IsAlive() == true)
             SkillAdditionalEffect(delayedSrc, target, 0, 0, attackType, dmgLv, effectTick);
@@ -874,6 +875,15 @@ void ROWOWMod::BattleConsumeAmmo(Player* sd, uint16 skillID, uint16 skillLevel)
         count = skillCount > 0 ? uint32(skillCount) : 1;
     }
     bool isLastAmmo = ammoItem->GetCount() <= count;
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.5, R8a-5 W6): the worn ammunition is group 21's stack in its class container: the core uses it up (at 0 it
+    // destroys the stack and brings what is in effect up to date); the index follows at once (the last one: as below, RefreshROForm)
+    if (IsWornIndexFromClass() == true && ammoItem->IsEquipped() == false)
+    {
+        sd->ConsumeClassContainerItemInEffect(ROWOW_EQUIP_GROUP_AMMO, count);
+        if (isLastAmmo == true)
+            UpdateWornIndexFromClass(sd, *GetIdentity(sd));
+        return;
+    }
     sd->DestroyItemCount(ammoItem, count, true);
     if (isLastAmmo == true)
     {
@@ -1360,7 +1370,7 @@ ROWOWDamage ROWOWMod::BattleCalcMagicAttack(Unit* src, Unit* target, uint16 skil
                 ad.Damage = int64(target->GetHealth()) * (skillLevel <= 5 ? 100 / (2 * (6 - skillLevel)) : 50) / 100;
                 break;
             case ROWOW_SKILL_PF_SOULBURN:
-                ad.Damage = int64(target->GetPower(POWER_MANA)) * 2;
+                ad.Damage = int64(target->GetPower(SPPower(target))) * 2;
                 break;
             case ROWOW_SKILL_NPC_EARTHQUAKE:
                 if ((mflag & ROWOW_NPC_EARTHQUAKE_FLAG) != 0)
@@ -1704,9 +1714,10 @@ ROWOWDamage ROWOWMod::BattleCalcMiscAttack(Unit* src, Unit* target, uint16 skill
     // Throwing Zeny pays what it deals
     if (skillID == ROWOW_SKILL_NJ_ZENYNAGE && sd != nullptr)
     {
-        if (md.Damage > int64(sd->GetMoney()))
-            md.Damage = sd->GetMoney();
-        sd->ModifyMoney(-int32(md.Damage));
+        // (MW-DEV chunk W4, T227 b: the zeny accessors)
+        if (md.Damage > int64(GetZeny(sd)))
+            md.Damage = GetZeny(sd);
+        ModifyZeny(sd, -int64(int32(md.Damage)), "Throwing Zeny");
     }
 
     md.Damage = BattleCalcDamage(src, target, md, md.Damage, skillID, skillLevel);
@@ -2930,8 +2941,8 @@ int64 ROWOWMod::BattleCalcDamage(Unit* src, Unit* target, ROWOWDamage& d, int64 
             damage /= sce->Val2;
         if (tsc->HasSCE(ROWOW_SC_ENERGYCOAT) == true && (flag & ROWOW_BF_WEAPON) != 0 && skillID != ROWOW_SKILL_WS_CARTTERMINATION)
         {
-            int64 maxSP = std::max<int64>(1, target->GetMaxPower(POWER_MANA));
-            int32 per = int32(100 * int64(target->GetPower(POWER_MANA)) / maxSP - 1); // 100% should be counted as the 80~99% interval
+            int64 maxSP = std::max<int64>(1, target->GetMaxPower(SPPower(target)));
+            int32 per = int32(100 * int64(target->GetPower(SPPower(target))) / maxSP - 1); // 100% should be counted as the 80~99% interval
             per /= 20; // Uses 20% SP intervals.
             // SP Cost: 1% + 0.5% per every 20% SP
             if (StatusCharge(target, 0, (10 + 5 * per) * maxSP / 1000) == false)
@@ -3214,7 +3225,7 @@ void ROWOWMod::BattleDrain(Player* sd, Unit* /*tbl*/, int64 rdamage, int64 ldama
         return;
     // status_heal with flag 1 (shown only with show_hp_sp_drain): a negative part is taken (status_damage), as Zipper Bear's SP per hit
     if (thp > 0 && sd->IsAlive() == true)
-        sd->ModifyHealth(int32(std::min<int64>(thp, int64(sd->GetMaxHealth() - sd->GetHealth()))));
+        sd->ModifyHealth(int32(std::min<int64>(MWAstralVeils::Healing(sd, uint32(thp)), int64(sd->GetMaxHealth() - sd->GetHealth()))));
     if (tsp > 0)
         StatusHeal(sd, 0, tsp, 1, sd, 0);
     if (thp < 0 || tsp < 0)

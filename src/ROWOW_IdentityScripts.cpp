@@ -18,21 +18,30 @@
 #include "CommandScript.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
+#include "GameTime.h"
 #include "GossipDef.h"
 #include "Item.h"
 #include "Log.h"
+#include "MWClasses.h"
+#include "MWExperience.h"
+#include "MWMetaMgr.h"
+#include "MWModuleGuardians.h"
+#include "MWWorlds.h"
 #include "Mail.h"
 #include "MailScript.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
+#include "PlayerDump.h"
+#include "RBAC.h"
 #include "ScriptMgr.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "SpellScript.h"
 #include "SpellScriptLoader.h"
+#include "StringConvert.h"
 #include "Tokenize.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -48,50 +57,18 @@ using namespace Acore::ChatCommands;
 
 namespace
 {
+    // MW-DEV stage 10 chunk 10.2 (research 15 R9): how long after a form ended an empty action button from the client is taken as its answer to
+    // that form's bar
+    constexpr uint32 ROWOW_FORM_END_ACTION_GUARD_IN_MS = 3000;
+
     void SendNotInROFormMessage(Player* player)
     {
         ChatHandler(player->GetSession()).SendSysMessage("You can't do that as your Ragnarok Online self.");
     }
 
-    bool IsSpellRefusedWithWorldwalker(Player const* player, SpellInfo const* spellInfo)
-    {
-        // Midgard Worldwalker opens the character's own (Azeroth and Norrath) spells in the RO world, but not the ones that would break its rules: a
-        // stance or shapeshift form other than a Druid's (Nathan 2026-11-28; ROWOWMod::IsDruidFormSpell, never a flight form: no one flies in the RO
-        // world), a teleport, a leap, blink or charge (RO has its own ways to travel, and its maps their own rules for them: noteleport, nowarp, noreturn,
-        // nomemo), a resurrection (an RO death is RO's), and anything at all where the map allows no skills (noskill)
-        if (spellInfo->HasAura(SPELL_AURA_MOD_SHAPESHIFT) == true && ROWOW->IsDruidFormSpell(spellInfo) == false)
-            return true;
-        if (ROWOW->HasMapFlag(player, "noskill") == true)
-            return true;
-        for (uint8 effectIndex = 0; effectIndex < MAX_SPELL_EFFECTS; effectIndex++)
-        {
-            switch (spellInfo->Effects[effectIndex].Effect)
-            {
-                case SPELL_EFFECT_TELEPORT_UNITS:
-                case SPELL_EFFECT_TELEPORT_UNITS_FACE_CASTER:
-                case SPELL_EFFECT_BIND:
-                case SPELL_EFFECT_STUCK:
-                case SPELL_EFFECT_SUMMON_PLAYER:
-                case SPELL_EFFECT_LEAP:
-                case SPELL_EFFECT_LEAP_BACK:
-                case SPELL_EFFECT_JUMP:
-                case SPELL_EFFECT_JUMP_DEST:
-                case SPELL_EFFECT_CHARGE:
-                case SPELL_EFFECT_CHARGE_DEST:
-                case SPELL_EFFECT_PULL_TOWARDS:
-                case SPELL_EFFECT_PULL_TOWARDS_DEST:
-                case SPELL_EFFECT_RESURRECT:
-                case SPELL_EFFECT_RESURRECT_NEW:
-                case SPELL_EFFECT_SELF_RESURRECT:
-                    return true;
-                default:
-                    break;
-            }
-        }
-        return false;
-    }
-
-    bool IsAuctionSaleRestricted(Player* player, WorldPacket const& packet)
+    // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): the line for the refusal, or nullptr.  An RO item is put up for auction only in Midgard
+    // (IsInMidgard; in the form every auction is refused already), then auction_register's NoAuction
+    char const* GetAuctionSaleRefusal(Player* player, WorldPacket const& packet)
     {
         // CMSG_AUCTION_SELL_ITEM: the auctioneer, the item count, then each item's GUID and count.  A short packet throws as the handler's
         // own read would, and the session update drops it
@@ -105,73 +82,203 @@ namespace
             uint32 count = 0;
             packetCopy >> itemGUID >> count;
             Item* item = player->GetItemByGuid(itemGUID);
+            if (item != nullptr && ROWOW->IsROItemTemplate(item->GetEntry()) == true && ROWOW->IsInMidgard(player) == false)
+                return "Ragnarok Online items can be put up for auction only in Midgard.";
             if (item != nullptr && ROWOW->ItemDBIsRestricted(item, &ROWOWItem::IsNoAuction) == true)
-                return true;
+                return "This item cannot be auctioned.";
         }
-        return false;
+        return nullptr;
     }
 
-    // RO mail (Nathan 2026-11-13: free, zeny or items attached): a mail sent in the form carries MAIL_CHECK_MASK_MW_ZENY (ROWOW_IdentityMailScript), so
-    // its money is zeny, and comes out only in the form; any other mail's money is the character's own, and comes out only out of it.  An RO item
-    // comes out only in the form (into its carried set), anything else only out of it, and a cash-on-delivery mail's items not in the form (its
-    // zeny would pay the sender's money).  True when it's refused, which the client is told so its mail window lets go
-    bool IsMailTakeRefused(Player* player, WorldPacket const& packet)
+    // RO mail (Nathan 2026-11-13: zeny or items attached; the stock postage, paid in zeny in the form, since research 19 D663): a mail sent in the
+    // form carries MAIL_CHECK_MASK_MW_ZENY (ROWOW_IdentityMailScript), so its money is zeny; any other mail's money is gold, the character's own.
+    // MW-DEV chunk W4 (research 19 D584, D585 as amended by the Integrator, RO-QUEUE row 5 I-1..I-4; W4-PLAN section 3 with Revision 1,
+    // W4-DESIGN-CHECK M1, S1, S3b, N3, N4; Lane Core's LC-1..LC-3): a mail's money lands in the right purse, and an item of any world comes out in any
+    // world.  The refusals send the module's line and the silent mail result (TODO T253: no "Internal mail database error.")
+    void SendMailTakeRefusal(Player* player, uint32 mailID, MailResponseType action, char const* text)
     {
-        if (packet.GetOpcode() != CMSG_MAIL_TAKE_MONEY && packet.GetOpcode() != CMSG_MAIL_TAKE_ITEM)
+        ChatHandler(player->GetSession()).SendNotification(text);
+        player->SendMailResult(mailID, action, MailResponseResult(ROWOW_MAIL_RESULT_SILENT));
+    }
+
+    std::string GetCopperText(uint32 copper)
+    {
+        // "1g 23s 45c", the parts that are not 0
+        std::string text;
+        uint32 const gold = copper / 10000;
+        uint32 const silver = (copper / 100) % 100;
+        uint32 const rest = copper % 100;
+        if (gold != 0)
+            text += Acore::StringFormat("{}g", gold);
+        if (silver != 0)
+            text += Acore::StringFormat("{}{}s", text.empty() == true ? "" : " ", silver);
+        if (rest != 0 || text.empty() == true)
+            text += Acore::StringFormat("{}{}c", text.empty() == true ? "" : " ", rest);
+        return text;
+    }
+
+    // CMSG_MAIL_TAKE_MONEY across the purses: a gold mail in the form goes to the character's own money (Player::ModifyGameFormOwnMoney, saved by
+    // SaveGoldToDB), a zeny mail out of any form to the character's zeny row (ROWOWMod::CreditMailZeny).  The stock handler knows only the money field,
+    // so the module takes these itself and the packet is swallowed (true).  False: not this module's (the stock handler answers, exactly as before).
+    // Mail opcodes are PROCESS_THREADUNSAFE: the world thread, with the maps idle, so nothing else of this player runs between the checks and the commit.
+    // Money safety (W4-PLAN 3.2): every refusal is decided before anything changes; ONE transaction holds the row lock first, the purse's absolute value
+    // and the mail's money 0; the in-memory mail is changed only after the transaction is built (LC-1); every later save writes both again (the mail is
+    // MAIL_STATE_CHANGED; SaveGoldToDB writes the own money, SaveIdentity the zeny), so a failed commit is healed with both sides together
+    bool HandleMailTakeMoney(Player* player, WorldSession* session, WorldPacket const& packet)
+    {
+        WorldPacket packetCopy(packet);
+        ObjectGuid mailboxGUID;
+        uint32 mailID = 0;
+        packetCopy >> mailboxGUID >> mailID; // A short packet throws, as the handler's own read would
+        Mail* mail = player->GetMail(mailID); // The player's own mails only
+        // The stock handler's own answers (no mail, deleted, not delivered yet), and money 0 (a repeated take too: ModifyMoney(0) moves nothing)
+        if (mail == nullptr || mail->money == 0 || mail->state == MAIL_STATE_DELETED || mail->deliver_time > GameTime::GetGameTime().count())
+            return false;
+        bool const isZeny = (mail->checked & MAIL_CHECK_MASK_MW_ZENY) != 0;
+        bool const isInForm = ROWOW->IsInROForm(player);
+        // The stock handler's guard, repeated: no mailbox in reach, nothing is answered (a forged take moves nothing; the stock handler is silent too)
+        if (session->CanOpenMailBox(mailboxGUID) == false)
+            return true;
+        uint8 const formWorld = player->GetGameFormWorld();
+        // The module's form flag and the core's form world agree, or no purse is guessed (R5).  Fix batch (W4-REVIEW S4): for every take with money, the
+        // same side too, before the stock handler is let run (its ModifyMoney pays into the money field the flag names)
+        if (isInForm != (formWorld == MW_WORLD_MIDGARD))
+        {
+            LOG_ERROR("module.ROWOW", "HandleMailTakeMoney: player {} ({}) mail {}: the Ragnarok form flag is {} but the core's form world is {}; nothing taken",
+                player->GetName(), player->GetGUID().GetCounter(), mailID, isInForm == true ? "on" : "off", uint32(formWorld));
+            SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, "Try again in a moment.");
+            return true;
+        }
+        // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): zeny is received only in Midgard (by the map, IsInMidgard), so a zeny mail waits in the box
+        // out of it.  In Midgard the purses are as W4 left them (in the form the money field, out of it the zeny row)
+        if (isZeny == true && ROWOW->IsInMidgard(player) == false)
+        {
+            SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, "Zeny can be taken from the mail only in Midgard.");
+            return true;
+        }
+        if (isZeny == isInForm)
+            return false; // The purse in the money field: the stock handler
+        // Zeny in another world's form (W4-DESIGN-CHECK S1): that form's money field is not the zeny, and its module may not be the one to answer (the
+        // hook's order is the modules' names).  Refused here, never left to the stock handler, which would pay the zeny into that form's money
+        if (isInForm == false && formWorld != MW_CLASS_WORLD_NONE)
+        {
+            SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, "That zeny can't be taken in this form.");
+            return true;
+        }
+        // A character refused at login is kicked before it is in the world (N4): a guard.  Refused, not left to the stock handler (zeny into gold)
+        if (ROWOW->IsLoginRefused(player) == true)
+        {
+            LOG_ERROR("module.ROWOW", "HandleMailTakeMoney: player {} ({}) mail {}: the character was refused at login; nothing taken", player->GetName(),
+                player->GetGUID().GetCounter(), mailID);
+            SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, "Try again in a moment.");
+            return true;
+        }
+
+        uint32 const amount = mail->money;
+        uint64 purseBefore = 0;
+        uint64 purseAfter = 0;
+        ROWOWIdentity* identity = nullptr;
+        uint32 zeny = 0;
+        if (isInForm == true)
+        {
+            // Gold in the form: the character's own money.  The cap first (the writer answers only with a bool), then the writer (the trial cap); never
+            // ModifyMoney, which is the zeny here
+            purseBefore = player->GetCharacterOwnMoney();
+            if (purseBefore + amount >= uint64(MAX_MONEY_AMOUNT) || player->ModifyGameFormOwnMoney(int32(amount)) == false)
+            {
+                SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, "That's more money than you can hold.");
+                return true;
+            }
+            purseAfter = player->GetCharacterOwnMoney();
+        }
+        else
+        {
+            // Zeny out of any form: the character's zeny row (D585 as amended, I-1), whatever identity is in use (the empty identity too).  Nothing changes
+            // on a refusal (M1: not shared yet with an identity made; the cap)
+            identity = ROWOW->GetIdentity(player);
+            purseBefore = ROWOW->GetOutOfFormZeny(player, *identity); // (fix batch S1: the base the credit works from)
+            if (char const* refusal = ROWOW->GetZenyAfterChange(player, *identity, int64(amount), zeny))
+            {
+                SendMailTakeRefusal(player, mailID, MAIL_MONEY_TAKEN, refusal);
+                return true;
+            }
+            purseAfter = zeny;
+        }
+
+        // One transaction: the row lock first (LC-2, as every W2/W3b transaction), the purse, the mail's row with money 0 (what _SaveMail writes for a
+        // changed mail; LC-1)
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        player->AppendCarriedRowLock(trans);
+        if (isInForm == true)
+            player->SaveGoldToDB(trans); // characters.money = the own money (_ApplyGameFormOwnValues); the module's SaveIdentity writes the zeny = the money field
+        else
+            ROWOW->CreditMailZeny(player, *identity, zeny, trans);
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_UPD_MAIL);
+        stmt->SetData(0, uint8(mail->HasItems() == true ? 1 : 0));
+        stmt->SetData(1, uint32(mail->expire_time));
+        stmt->SetData(2, uint32(mail->deliver_time));
+        stmt->SetData(3, uint32(0));
+        stmt->SetData(4, mail->COD);
+        stmt->SetData(5, uint8(mail->checked));
+        stmt->SetData(6, mail->messageID);
+        trans->Append(stmt);
+        // The in-memory mail as the stock handler leaves it, once the transaction holds its row
+        mail->money = 0;
+        mail->state = MAIL_STATE_CHANGED;
+        player->m_mailsUpdated = true;
+        player->SendMailResult(mailID, MAIL_MONEY_TAKEN, MAIL_OK); // The client clears the mail's money
+        CharacterDatabase.CommitTransaction(trans); // Not waited for, as the stock handler's
+        // TODO (research 21 3.3, item 21.1): once MarkCurrenciesChanged is on this branch, call it after a zeny credit here (CreditMailZeny)
+
+        // The money frame shows the other purse, so one line says where it went (I-4), and one log line per reroute (S3b)
+        if (isInForm == true)
+            ChatHandler(session).PSendSysMessage("{} went to your own money.", GetCopperText(amount));
+        else
+            ChatHandler(session).PSendSysMessage("{} zeny went to your Ragnarok Online purse.", amount);
+        LOG_INFO("module.ROWOW", "HandleMailTakeMoney: player {} ({}) took mail {}'s {} {} into {}: {} -> {}", player->GetName(), player->GetGUID().GetCounter(),
+            mailID, amount, isZeny == true ? "zeny" : "copper", isInForm == true ? "the character's own money" : "the character's zeny row", purseBefore, purseAfter);
+        if (session->HasPermission(rbac::RBAC_PERM_LOG_GM_TRADE))
+            LOG_GM(session->GetAccountId(), "GM {} (Account: {}) took mail money: {} from mailbox", player->GetName(), session->GetAccountId(), amount);
+        return true;
+    }
+
+    // CMSG_MAIL_TAKE_MONEY and CMSG_MAIL_TAKE_ITEM.  True when this module answered it (the packet is swallowed)
+    bool HandleMailTake(Player* player, WorldSession* session, WorldPacket const& packet)
+    {
+        if (packet.GetOpcode() == CMSG_MAIL_TAKE_MONEY)
+            return HandleMailTakeMoney(player, session, packet);
+        if (packet.GetOpcode() != CMSG_MAIL_TAKE_ITEM)
             return false;
         WorldPacket packetCopy(packet);
         ObjectGuid mailboxGUID;
         uint32 mailID = 0;
         uint32 itemGUIDLow = 0;
-        packetCopy >> mailboxGUID >> mailID;
-        if (packet.GetOpcode() == CMSG_MAIL_TAKE_ITEM)
-            packetCopy >> itemGUIDLow;
+        packetCopy >> mailboxGUID >> mailID >> itemGUIDLow;
+        // Fix batch (W4-REVIEW N5): no mailbox in reach, the stock handler's silence, not the RM3 line
+        if (session->CanOpenMailBox(mailboxGUID) == false)
+            return false;
         Mail* mail = player->GetMail(mailID);
         if (mail == nullptr)
             return false; // The handler answers it
-        bool isInForm = ROWOW->IsInROForm(player);
-        char const* refusal = nullptr;
-        if (packet.GetOpcode() == CMSG_MAIL_TAKE_MONEY)
-        {
-            bool isZeny = (mail->checked & MAIL_CHECK_MASK_MW_ZENY) != 0;
-            if (isZeny == true && isInForm == false)
-                refusal = "That's zeny: it can only be taken in the Ragnarok Online world.";
-            else if (isZeny == false && isInForm == true)
-                refusal = "That money can't be taken as your Ragnarok Online self.";
-            if (refusal != nullptr)
-            {
-                ChatHandler(player->GetSession()).SendNotification(refusal);
-                player->SendMailResult(mailID, MAIL_MONEY_TAKEN, MAIL_ERR_INTERNAL_ERROR);
-                return true;
-            }
-            return false;
-        }
         uint32 itemTemplateID = 0;
         for (MailItemInfo const& mailItem : mail->items)
             if (mailItem.item_guid == itemGUIDLow)
                 itemTemplateID = mailItem.item_template;
         if (itemTemplateID == 0)
             return false; // The handler answers it
-        bool isROItem = ROWOW->IsROItemTemplate(itemTemplateID);
-        if (isROItem == true && isInForm == false)
-            refusal = "Ragnarok Online items can only be taken from the mail in the Ragnarok Online world.";
-        else if (isROItem == false && isInForm == true)
-            refusal = "You can't take that as your Ragnarok Online self.";
-        else if (isInForm == true && mail->COD != 0)
-            refusal = "Cash on delivery can't be paid in zeny.";
-        if (refusal == nullptr)
+        // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): RM1 back, by the map (IsInMidgard), not the form.  An RO item comes out of the mail only in
+        // Midgard; out of it the mail keeps it (10.5's closed-class mail and the core's "Kept in Midgard" overflow mail wait in the box too)
+        if (ROWOW->IsROItemTemplate(itemTemplateID) == true && ROWOW->IsInMidgard(player) == false)
+        {
+            SendMailTakeRefusal(player, mailID, MAIL_ITEM_TAKEN, "Ragnarok Online items can be taken from the mail only in Midgard.");
+            return true;
+        }
+        // (research 19 D584, RM1, RM2 removed): an item of any world comes out in any world, where any stored item goes (the selected inventory, else the
+        // overflow).  Only RM3 stays: a cash-on-delivery mail's items not in the form (its zeny would pay the sender's money)
+        if (ROWOW->IsInROForm(player) == false || mail->COD == 0)
             return false;
-        ChatHandler(player->GetSession()).SendNotification(refusal);
-        player->SendMailResult(mailID, MAIL_ITEM_TAKEN, MAIL_ERR_INTERNAL_ERROR);
+        SendMailTakeRefusal(player, mailID, MAIL_ITEM_TAKEN, "Cash on delivery can't be paid in zeny.");
         return true;
-    }
-
-    // A place in a carried set: the bag slots and the backpack, or any slot of a bag (NULL_SLOT for anywhere in it)
-    bool IsCarriedSetPosition(uint8 bag, uint8 slot)
-    {
-        if (bag == INVENTORY_SLOT_BAG_0)
-            return slot >= INVENTORY_SLOT_BAG_START && slot < INVENTORY_SLOT_ITEM_END;
-        return bag >= INVENTORY_SLOT_BAG_START && bag < INVENTORY_SLOT_BAG_END;
     }
 
     // An item move's two places, read from its packet as the handler reads them.  False for a packet that moves no item, or one whose item is gone.  A
@@ -182,12 +289,19 @@ namespace
         uint8 SourceSlot = 0;
         uint8 DestinationBag = NULL_BAG;
         uint8 DestinationSlot = NULL_SLOT; // None for a destroy, an equip slot found by the core, a bank place, or anywhere in a bag
-        bool HasCarriedDestination = true;
-        bool HasRagnarokTabDestination = false; // Somewhere in the bank's Ragnarok tab the core finds
     };
 
     bool ReadItemMove(Player* player, WorldPacket const& packet, ROWOWItemMove& move)
     {
+        // (Fix batch N4: every packet of every player passes here twice, so the opcode is tested before the packet is copied)
+        switch (packet.GetOpcode())
+        {
+            case CMSG_SWAP_INV_ITEM: case CMSG_SWAP_ITEM: case CMSG_SPLIT_ITEM: case CMSG_AUTOSTORE_BAG_ITEM: case CMSG_AUTOEQUIP_ITEM:
+            case CMSG_AUTOEQUIP_ITEM_SLOT: case CMSG_DESTROYITEM: case CMSG_AUTOBANK_ITEM: case CMSG_AUTOSTORE_BANK_ITEM:
+                break;
+            default:
+                return false;
+        }
         WorldPacket packetCopy(packet);
         switch (packet.GetOpcode())
         {
@@ -195,28 +309,19 @@ namespace
                 move.SourceBag = INVENTORY_SLOT_BAG_0;
                 move.DestinationBag = INVENTORY_SLOT_BAG_0;
                 packetCopy >> move.DestinationSlot >> move.SourceSlot;
-                move.HasCarriedDestination = IsCarriedSetPosition(move.DestinationBag, move.DestinationSlot);
                 return true;
             case CMSG_SWAP_ITEM:
                 packetCopy >> move.DestinationBag >> move.DestinationSlot >> move.SourceBag >> move.SourceSlot;
-                move.HasCarriedDestination = IsCarriedSetPosition(move.DestinationBag, move.DestinationSlot);
                 return true;
             case CMSG_SPLIT_ITEM:
                 packetCopy >> move.SourceBag >> move.SourceSlot >> move.DestinationBag >> move.DestinationSlot;
-                move.HasCarriedDestination = IsCarriedSetPosition(move.DestinationBag, move.DestinationSlot);
                 return true;
             case CMSG_AUTOSTORE_BAG_ITEM:
                 packetCopy >> move.SourceBag >> move.SourceSlot >> move.DestinationBag;
-                move.HasCarriedDestination = IsCarriedSetPosition(move.DestinationBag, NULL_SLOT);
                 return true;
             case CMSG_AUTOEQUIP_ITEM:
-            {
-                // Only a bag goes from the set into the set's bag slots; anything else would go on the character's worn gear
                 packetCopy >> move.SourceBag >> move.SourceSlot;
-                Item* item = player->GetItemByPos(move.SourceBag, move.SourceSlot);
-                move.HasCarriedDestination = item != nullptr && item->ToBag() != nullptr;
                 return true;
-            }
             case CMSG_AUTOEQUIP_ITEM_SLOT:
             {
                 ObjectGuid itemGUID;
@@ -227,27 +332,12 @@ namespace
                 move.SourceBag = item->GetBagSlot();
                 move.SourceSlot = item->GetSlot();
                 move.DestinationBag = INVENTORY_SLOT_BAG_0;
-                move.HasCarriedDestination = IsCarriedSetPosition(move.DestinationBag, move.DestinationSlot);
                 return true;
             }
             case CMSG_DESTROYITEM:
-                packetCopy >> move.SourceBag >> move.SourceSlot;
-                return true;
-            case CMSG_AUTOBANK_ITEM:
-            {
-                // Into the bank tab its byte names (none for the character's own bank), as HandleAutoBankItemOpcode reads it
-                packetCopy >> move.SourceBag >> move.SourceSlot;
-                uint8 accountBank = 0;
-                if (packetCopy.rpos() < packetCopy.size())
-                    packetCopy >> accountBank;
-                move.HasCarriedDestination = false;
-                move.HasRagnarokTabDestination = accountBank == WORLD_BANK_RAGNAROK + 1;
-                return true;
-            }
+            case CMSG_AUTOBANK_ITEM: // (Into the bank tab its byte names: somewhere the core finds)
             case CMSG_AUTOSTORE_BANK_ITEM:
-                // From the bank into the bags, or from the bags into the character's own bank
                 packetCopy >> move.SourceBag >> move.SourceSlot;
-                move.HasCarriedDestination = Player::IsBankPos(move.SourceBag, move.SourceSlot);
                 return true;
             default:
                 return false;
@@ -276,17 +366,209 @@ namespace
             ROWOW->IsStorageBagMoveRefused(player, move.SourceBag, move.SourceSlot, move.DestinationBag, move.DestinationSlot) == false)
             return false;
         ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags stay in the Ragnarok tab's bag slots.");
-        player->SendEquipError(EQUIP_ERR_NONE, player->GetItemByPos(move.SourceBag, move.SourceSlot), nullptr);
+        // MW-DEV chunk T430 (W4 Q2): the silent code, as EQUIP_ERR_NONE (59) shows "cannot be disenchanted" on this client; the notification is the line
+        player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), player->GetItemByPos(move.SourceBag, move.SourceSlot), nullptr);
         return true;
     }
 
-    // An item move with the form's carried set on the character: the Adventurer's Bags stay in the bag slots (IsStartBagMoveRefused), and on the
-    // Ragnarok page (out of the form) things move only within the set and between it and the bank's Ragnarok tab, the account's RO storage that every
-    // identity shares (Nathan 2026-11-09): nothing between the set and the character's own things (its worn gear, keyring, bank and Account tab).  The
-    // tab's own rule (StorageCanAddItem) keeps anything but RO items out of it, so only RO items cross.  True when it's refused, which the client is told
-    // so it lets go of the item
-    bool IsItemMoveRefused(Player* player, WorldPacket const& packet)
+    // MW-DEV4 chunk O-337 fix 1, the two-hander ruling (Integrator T1200, option (b); review S1): a two-hander's active place is both hands, so an
+    // Off Hand holding another class's active item (or an item of no class, choice 0) counts as occupied, as an occupied Main Hand does: the
+    // two-hander stays stored in the RO class's place 15 with the core's line, no choice changes and nothing moves.  An empty Off Hand, or one
+    // holding the RO class's own item (group 16 the RO class's choice: by the invariant the stock item is the chosen class's), lets it be made
+    // active, and SetEquipmentChoice's AutoUnequipOffhandIfNeed then takes that item off (SHARED.md point 4).  Option (a), the core's rule 2
+    // parity (any Off Hand item taken off on activation): set this to true, the one line to change
+    constexpr bool IsAnotherClassOffHandTakenByTwoHander = false;
+
+    // True when an RO two-hander (ARMS) may not be made group 15's active item because of what is worn in Off Hand (the ruling above)
+    bool IsOffHandOccupiedForTwoHander(Player* player, uint8 classSlot)
     {
+        if (player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND) == nullptr || IsAnotherClassOffHandTakenByTwoHander == true)
+            return false;
+        return player->GetEquipmentChoice(EQUIPMENT_SLOT_OFFHAND) != uint8(classSlot + 1);
+    }
+
+    // MW-DEV4 chunk O-337 (Nathan, 2026-12-12: an RO item is never in a stock slot of another class; one place per class per group, a choice per
+    // group): after the hand router's PCEquipItem placed item.  PCEquipItem wears it in the stock slot when the RO class is the group's choice,
+    // else stores it in the RO class's container place (WearClassEquipmentItem).  A stored one: with the stock slot empty (and, for a two-hander,
+    // the Off Hand free by the ruling above) the RO class becomes the group's choice and the item is worn there (SetEquipmentChoice: the core's own
+    // rule 2 tail, PlayerClassEquipment.cpp PlaceUnnamedEquipItem, "an empty stock slot is always filled"); otherwise it stays stored with the
+    // core's line for that case, and the choice is unchanged.  What can refuse the change here: disarm, unique-equipped, the RO hook, a covering
+    // handler, a two-hander's Off Hand item with no place, or SetEquipmentChoice's own gate (a class switch, dead, not in the world); a hook
+    // refusal sends its own line before the core's, as in the core's tail.  A stun, a cast or the weapon timer never get here: PCEquipItem's
+    // WearClassEquipmentItem refuses them first (the core's _CanPutClassItemIn), so the item is not stored and "You can't put this item on." is
+    // sent.  A one-hand or two-hand RO weapon is group 15's (GetROEquipGroupOfLocations).  Not done here, unlike the core's rule 2: an item of no
+    // class (choice 0) in stock 15 is not replaced; the new one is stored (review N2).  Nothing is saved here: the item and choice rows go out at
+    // the next save; SetEquipmentChoice sends SMSG_MW_EQUIPMENT itself
+    void FinishRoutedHandWeapon(Player* player, Item* item, int32 requestedPosition)
+    {
+        // Review N3: read before UpdateWornIndexFromClass, which runs RO equip scripts in the form
+        ObjectGuid::LowType const itemGuid = item->GetGUID().GetCounter();
+        uint32 const itemEntry = item->GetEntry();
+        uint8 const group = ROWOWMod::GetROEquipGroupOfLocations(uint32(requestedPosition));
+        ROWOWIdentity* identity = ROWOW->GetIdentity(player);
+        uint8 const classSlot = identity != nullptr ? ROWOWMod::GetWornClassSlot(player, *identity) : uint8(MAX_MW_CLASS_SLOTS);
+        std::string outcome;
+        if (group >= EQUIPMENT_SLOT_END || classSlot >= MAX_MW_CLASS_SLOTS)
+            outcome = Acore::StringFormat("placed in group {} (no stock group, or the RO class is not seated now)", uint32(group));
+        else if (player->GetItemByPos(INVENTORY_SLOT_BAG_0, group) == item)
+            outcome = Acore::StringFormat("worn in stock slot {} as the RO class's (its choice there)", uint32(group));
+        else if (player->GetClassContainerItem(classSlot, group) != item)
+            outcome = Acore::StringFormat("placed, but in neither stock slot {} nor the RO class's place {}", uint32(group), uint32(group));
+        else
+        {
+            uint8 const oldChoice = player->GetEquipmentChoice(group);
+            bool const isStockOccupied = player->GetItemByPos(INVENTORY_SLOT_BAG_0, group) != nullptr;
+            bool const isOffHandOccupied = isStockOccupied == false && requestedPosition == ROWOW_EQUIP_POSITION_ARMS &&
+                IsOffHandOccupiedForTwoHander(player, classSlot);
+            InventoryResult choiceResult = EQUIP_ERR_ITEMS_CANT_BE_SWAPPED;
+            if (isStockOccupied == false && isOffHandOccupied == false)
+            {
+                // The same judgement as PCEquipItem's own wear (its forced scope: the NPC run and PCCantAct were judged for this packet already)
+                std::string reason;
+                {
+                    ROWOWForcedEquipScope forcedScope(player);
+                    choiceResult = player->SetEquipmentChoice(group, uint8(classSlot + 1), &reason);
+                }
+                player->ClearClassRefusalText(); // as the core's rule 2 tail: the result is not sent, so no kept text outlives it
+                if (choiceResult == EQUIP_ERR_OK)
+                {
+                    if (player->GetItemByPos(INVENTORY_SLOT_BAG_0, group) != item)
+                    {
+                        // Review N4 (not expected: SetEquipmentChoice equips the chosen class's container item): the choice has changed, so no
+                        // "not the active one" line
+                        LOG_ERROR("module.ROWOW", "{} ({}): hand router: item {} (entry {}): group {} made the RO class's choice (was choice {}), but the "
+                            "item is not in stock slot {}, position {}", player->GetName(), player->GetGUID().GetCounter(), itemGuid, itemEntry,
+                            uint32(group), uint32(oldChoice), uint32(group), requestedPosition);
+                        return;
+                    }
+                    ROWOW->UpdateWornIndexFromClass(player, *identity);
+                    LOG_INFO("module.ROWOW", "{} ({}): hand router: item {} (entry {}) worn in stock slot {} as the RO class's: stored in its place, then made "
+                        "the group's choice (was choice {}; the stock slot was empty), position {}", player->GetName(), player->GetGUID().GetCounter(),
+                        itemGuid, itemEntry, uint32(group), uint32(oldChoice), requestedPosition);
+                    return;
+                }
+                LOG_DEBUG("module.ROWOW", "{} ({}): hand router: the choice of group {} for class slot {} was refused ({}: {})", player->GetName(),
+                    player->GetGUID().GetCounter(), uint32(group), uint32(classSlot), uint32(choiceResult), reason);
+            }
+            // A copy of the core's line, PlayerClassEquipment.cpp:2812 (core 9f8ec7e36, Player::PlaceUnnamedEquipItem's rule 2 tail; also :3530): the
+            // core's group name table (EquipGroupNames) is its own, so the name is a literal; the group is always 15 here, "main hand" (review S2:
+            // caseso337.sh W9q compares this line with the core's own, from /equipslot 16)
+            ItemTemplate const* proto = item->GetTemplate();
+            ChatHandler(player->GetSession()).PSendSysMessage("{} is now in your {}'s {} slot, which is not the active one.", proto->Name1,
+                sMWClassMgr->GetClassName(player->GetClassSet().slots[classSlot].cls), "main hand");
+            std::string why;
+            if (isStockOccupied == true)
+                why = "the stock slot holds another item";
+            else if (isOffHandOccupied == true)
+                why = Acore::StringFormat("a two-hander, and the off hand holds another class's item (choice {} there)",
+                    uint32(player->GetEquipmentChoice(EQUIPMENT_SLOT_OFFHAND)));
+            else
+                why = Acore::StringFormat("the choice change was refused: InventoryResult {}", uint32(choiceResult));
+            outcome = Acore::StringFormat("stored in the RO class's place {}, not worn (choice {}; {}; the core's line sent)", uint32(group), uint32(oldChoice),
+                why);
+        }
+        // The proof that the router ran (caseso337.sh W9, W9c, W9d, W9e, W9g, W9k read the 'hand router: item' prefix)
+        LOG_INFO("module.ROWOW", "{} ({}): hand router: item {} (entry {}) {}, position {}", player->GetName(), player->GetGUID().GetCounter(),
+            itemGuid, itemEntry, outcome, requestedPosition);
+    }
+
+    // MW-DEV4 chunk R8b-6 (design check M1, S6): the hand router.  With the filter's quiet refusal gone (IsCarriedItemMoveRefused, R8b-6 D1), a
+    // right-click, /equip and /equipslot of RO gear go to the core's own auto-equip (PlaceUnnamedEquipItem, then CanEquipItem with the RO hook), the
+    // same judge as a drag.  Two cases keep RO's own hand choice (pc_equipitem: PCEquipItem, the class's group through WearClassEquipmentItem), in the
+    // form and out of it (the seated Ragnarok class's identity, IsROGearWearable):
+    // - a two-hander (Locations ARMS) auto-equipped with no slot named (a right-click, a drop on Off Hand) or to Off Hand or Main Hand by slot: Main
+    //   Hand, the Off Hand item to the bags (R8b-3 fix 2 + fix 3, plan P3; that branch was in the form only, and is this one now: S6, one path);
+    // - a right-hand-only weapon (a dagger, 1h sword or 1h axe of a job without HAND_L, PCEquipPoint) auto-equipped with no slot named, unless the
+    //   core wears it in the stock Main Hand (below): the core takes a free Off Hand first (FindEquipSlot
+    //   offers it under Dual Wield or a seated Assassin line), or the RO class's Off Hand place when the RO class is not group 15's choice, where the
+    //   hook refuses it, so it goes to the RO class's group 15 here (the stock slot or its container place), a worn one to the bags (RO's swap, as
+    //   .ro wear did: M1, fix 1).  A job with HAND_L (an Assassin, or Lefthand Mastery) is left to the core, which fills the free Off Hand.
+    // From a bag place only.  The NPC run's test first (the forced scope skips it in the hook).  Refusals send their own lines, then the silent code
+    // (the item unlocked on the client).  What a placed item's place means: FinishRoutedHandWeapon (MW-DEV4 chunk O-337).  True when this answered
+    // the packet
+    bool RouteAutoEquippedHandWeapon(Player* player, Item* item, ROWOWItem const& roItem, uint8 destinationSlot)
+    {
+        if (ROWOWMod::IsWornIndexFromClass() == false || Player::IsInventoryPos(item->GetBagSlot(), item->GetSlot()) == false ||
+            ROWOW->IsROGearWearable(player) == false)
+            return false;
+        int32 requestedPosition = 0;
+        if ((roItem.Locations & ROWOW_EQUIP_POSITION_ARMS) == ROWOW_EQUIP_POSITION_ARMS)
+        {
+            // Fix 1 (review N4): Main Hand named too (/equipslot 16), so the Off Hand item goes to the bags here as well, not by the stock swap
+            if (destinationSlot != EQUIPMENT_SLOT_OFFHAND && destinationSlot != EQUIPMENT_SLOT_MAINHAND && destinationSlot != NULL_SLOT)
+                return false;
+            requestedPosition = ROWOW_EQUIP_POSITION_ARMS;
+        }
+        else if (roItem.IsWeapon == true && roItem.Locations == ROWOW_EQUIP_POSITION_HAND_R && destinationSlot == NULL_SLOT)
+        {
+            ROWOWIdentity const& identity = *ROWOW->GetIdentity(player);
+            if ((ROWOW->PCEquipPoint(player, identity, roItem) & ROWOW_EQUIP_POSITION_HAND_L) != 0)
+                return false;
+            // Fix 1 (review M1): the RO class's own Main Hand place and the choices, read where they are, not by the worn index (which counts only
+            // the groups whose choice is the RO class, and is rebuilt only at the next player update).  Left to the core only where its
+            // PlaceUnnamedEquipItem wears it in the stock Main Hand for the RO class: the stock Main Hand empty, and either the RO class is group
+            // 15's choice (rule 1, W1), or it holds no container item at 15 and rule 1 can't take 16 (group 16 not its choice, or Off Hand not
+            // offered for the item: FindEquipSlot; else rule 1 takes 16, where the hook refuses it), so rule 2 takes the free 15 and makes the RO
+            // class its choice (W1u, an unprimed group 15; fix 1c: a Swordman with a guard worn, 16 chosen, 15 not).  Otherwise here, in the
+            // form and out of it: an occupied place is a swap, and a place of a class that is not the choice is its container place
+            // (WearClassEquipmentItem).  This narrows the review's "otherwise always route", which would put a first knife into the container
+            // place, unworn, where the core wears it
+            uint8 const classSlot = ROWOWMod::GetWornClassSlot(player, identity);
+            if (classSlot >= MAX_MW_CLASS_SLOTS)
+                return false;
+            if (player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND) == nullptr &&
+                (player->GetEquipmentChoice(EQUIPMENT_SLOT_MAINHAND) == classSlot + 1 ||
+                    (player->GetClassContainerItem(classSlot, EQUIPMENT_SLOT_MAINHAND) == nullptr &&
+                        (player->GetEquipmentChoice(EQUIPMENT_SLOT_OFFHAND) != classSlot + 1 ||
+                            player->FindEquipSlot(item->GetTemplate(), EQUIPMENT_SLOT_OFFHAND, true) != EQUIPMENT_SLOT_OFFHAND))))
+                return false;
+            requestedPosition = ROWOW_EQUIP_POSITION_HAND_R;
+        }
+        else
+            return false;
+        if (ROWOW->IsItemUseBlockedByNpc(player) == true)
+        {
+            ChatHandler(player->GetSession()).SendSysMessage("You can't put this item on.");
+            player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr);
+            return true;
+        }
+        InventoryResult result = EQUIP_ERR_OK;
+        if (ROWOW->PCEquipItem(player, item, requestedPosition, &result) == true)
+        {
+            FinishRoutedHandWeapon(player, item, requestedPosition);
+            return true;
+        }
+        LOG_INFO("module.ROWOW", "{} ({}): hand router: a hand weapon (entry {}, position {}) auto-equipped by the client was not worn (InventoryResult {})", player->GetName(),
+            player->GetGUID().GetCounter(), item->GetEntry(), requestedPosition, uint32(result));
+        if (result != InventoryResult(ROWOW_EQUIP_ERR_SILENT))
+            ChatHandler(player->GetSession()).SendSysMessage("You can't put this item on.");
+        player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr); // the item unlocked on the client
+        return true;
+    }
+
+    // MW-DEV chunk W3b (research 19 option B): an item move of any character, in the form or out of it (the carried sets are gone, and with them the
+    // Ragnarok page's own bags and its move rules).  WoW's own equip of RO equipment goes to the core (MW-DEV4 chunk R8b-6: RB4's quiet refusal is
+    // gone), and an Adventurer's Bag at a bag place of a selected Midgard class inventory only changes places with another bag place (RB3
+    // re-expressed, D586: IsStartBagMoveRefused).  True when it's refused, which the client is told so it lets go of the item
+    bool IsCarriedItemMoveRefused(Player* player, WorldPacket const& packet)
+    {
+        // Fix batch S4 (older than W3b: the sale was never a move here): an empty Adventurer's Bag at a bag place of a selected Midgard class inventory is
+        // not sold either (the core refuses only a bag with something in it; a sold one would leave its place and come back from the buyback loose)
+        if (packet.GetOpcode() == CMSG_SELL_ITEM)
+        {
+            WorldPacket packetCopy(packet);
+            ObjectGuid vendorGUID;
+            ObjectGuid itemGUID;
+            packetCopy >> vendorGUID >> itemGUID;
+            Item* item = player->GetItemByGuid(itemGUID);
+            if (item == nullptr || ROWOW->StartBagItemTemplateID == 0 || item->GetEntry() != ROWOW->StartBagItemTemplateID ||
+                item->GetBagSlot() != INVENTORY_SLOT_BAG_0 || item->GetSlot() < INVENTORY_SLOT_BAG_START || item->GetSlot() >= INVENTORY_SLOT_BAG_END ||
+                ROWOW->IsMidgardClassInventorySelected(player) == false)
+                return false;
+            ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags can't be taken off.");
+            player->SendSellError(SELL_ERR_CANT_SELL_ITEM, nullptr, itemGUID, 0);
+            return true;
+        }
         ROWOWItemMove move;
         if (ReadItemMove(player, packet, move) == false)
             return false;
@@ -295,107 +577,36 @@ namespace
         if ((packet.GetOpcode() == CMSG_SWAP_ITEM || packet.GetOpcode() == CMSG_AUTOSTORE_BAG_ITEM) &&
             (Player::IsWorldContainerAddress(move.SourceBag) == true || (move.DestinationBag != NULL_BAG && Player::IsWorldContainerAddress(move.DestinationBag) == true)))
             return false;
-        // WoW's own equip of RO equipment (a macro's /equip or /equipslot, which RO_Identity's EquipItemByName hook wears with .ro wear): WoW can't
-        // wear it, so the packet is let go quietly (the item unlocked, no "This item cannot be equipped.")
+        // WoW's own equip of RO equipment (a right-click, a macro's /equip or /equipslot, a NULL_SLOT drop).  MW-DEV4 chunk R8b-6 (R8b-PLAN 2, D1):
+        // let through to the core (RB4's quiet refusal and RO_Identity's .ro wear after it are gone): HandleAutoEquipItemOpcode places it by the
+        // class rules (PlaceUnnamedEquipItem) and CanEquipItem asks the RO hook, whose refusals send their lines and the silent code; _SLOT goes by
+        // SwapIntoStockSlotByClassRules.  Out of the form that wears it in a seated Ragnarok class's group, as a drag does (P11; O-324's default)
         if (packet.GetOpcode() == CMSG_AUTOEQUIP_ITEM || packet.GetOpcode() == CMSG_AUTOEQUIP_ITEM_SLOT)
         {
             Item* item = player->GetItemByPos(move.SourceBag, move.SourceSlot);
             ROWOWItem const* roItem = ROWOW->GetROItem(item);
             if (roItem != nullptr && roItem->Locations != 0)
             {
-                player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
-                return true;
+                // MW-DEV chunk T430 follow-up (Integrator, T456 Q1; T461; O-275 answered by Nathan, T480): out of the form with no Ragnarok class
+                // to wear it (IsROGearWearable: design check S7, O-324's default), the one line, and the silent code (59 shows "cannot be
+                // disenchanted" on this client)
+                if (ROWOW->IsInROForm(player) == false && ROWOW->IsROGearWearable(player) == false)
+                {
+                    ChatHandler(player->GetSession()).SendNotification("Wear it as your Ragnarok Online identity.");
+                    player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr);
+                    return true;
+                }
+                // Design check M1, S6: a two-hander, and a right-hand-only weapon with Main Hand worn, take RO's hand choice
+                if (RouteAutoEquippedHandWeapon(player, item, *roItem, move.DestinationSlot) == true)
+                    return true;
             }
         }
-        uint8 sourceBag = move.SourceBag;
-        uint8 sourceSlot = move.SourceSlot;
-        bool isSourceAllowed = IsCarriedSetPosition(sourceBag, sourceSlot) == true || ROWOW->StorageIsRagnarokTabPosition(player, sourceBag, sourceSlot) == true;
-        bool isDestinationAllowed = move.HasCarriedDestination == true || move.HasRagnarokTabDestination == true ||
-            (move.DestinationBag != NULL_BAG && ROWOW->StorageIsRagnarokTabPosition(player, move.DestinationBag, move.DestinationSlot) == true);
-        bool isBankMove = Player::IsBankPos(sourceBag, sourceSlot) == true || (move.DestinationBag != NULL_BAG && Player::IsBankPos(move.DestinationBag, move.DestinationSlot) == true) ||
-            packet.GetOpcode() == CMSG_AUTOBANK_ITEM || packet.GetOpcode() == CMSG_AUTOSTORE_BANK_ITEM;
-        char const* refusal = nullptr;
-        if (ROWOW->IsStartBagMoveRefused(player, sourceBag, sourceSlot, move.DestinationBag, move.DestinationSlot) == true)
-            refusal = "The Adventurer's Bags can't be taken off.";
-        else if (ROWOW->IsInROForm(player) == false && (isSourceAllowed == false || isDestinationAllowed == false))
-            refusal = isBankMove == true ? "Your Ragnarok Online character's bags only reach the bank's Ragnarok tab." : "Only your Ragnarok Online character's things move here.";
-        else if (ROWOW->IsInROForm(player) == false && packet.GetOpcode() == CMSG_DESTROYITEM && player->GetItemByPos(sourceBag, sourceSlot) != nullptr &&
-            ROWOW->GetIdentityEquipPosition(*ROWOW->GetIdentity(player), player->GetItemByPos(sourceBag, sourceSlot)->GetGUID().GetCounter()) != 0)
-            refusal = "Take it off before destroying it."; // The form's own check is CanPacketReceive's, after this
-        if (refusal == nullptr)
+        if (ROWOW->IsStartBagMoveRefused(player, move.SourceBag, move.SourceSlot, move.DestinationBag, move.DestinationSlot) == false)
             return false;
-        ChatHandler(player->GetSession()).SendNotification(refusal);
-        Item* item = player->GetItemByPos(sourceBag, sourceSlot);
-        player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+        ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags can't be taken off.");
+        // MW-DEV chunk T430 (W4 Q2): the silent code, as EQUIP_ERR_NONE (59) shows "cannot be disenchanted" on this client; the notification is the line
+        player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), player->GetItemByPos(move.SourceBag, move.SourceSlot), nullptr);
         return true;
-    }
-
-    // On the Ragnarok page (the form's carried set on the character, out of the form), what the character's own things are for: a vendor, the mail, a
-    // trade, loot, a quest, casting or using an item, fighting.  These put the character's own set back first, then go on as they would.  A banker
-    // doesn't: the set stays out beside the bank, for its Ragnarok tab (IsItemMoveRefused keeps it to that tab).  What else a banker's gossip offers
-    // ends it by its own packet (a sale, a purchase, a trainer's spell)
-    bool IsViewingEndedBy(Player* player, WorldPacket const& packet)
-    {
-        switch (packet.GetOpcode())
-        {
-            case CMSG_GOSSIP_HELLO:
-            {
-                WorldPacket packetCopy(packet);
-                ObjectGuid npcGUID;
-                packetCopy >> npcGUID;
-                Creature* npc = ObjectAccessor::GetCreature(*player, npcGUID);
-                return npc == nullptr || npc->HasNpcFlag(UNIT_NPC_FLAG_BANKER) == false;
-            }
-            case CMSG_LIST_INVENTORY:
-            case CMSG_SELL_ITEM:
-            case CMSG_BUY_ITEM:
-            case CMSG_BUY_ITEM_IN_SLOT:
-            case CMSG_BUYBACK_ITEM:
-            case CMSG_REPAIR_ITEM:
-            case CMSG_INITIATE_TRADE:
-            case CMSG_BEGIN_TRADE:
-            case CMSG_SET_TRADE_ITEM:
-            case CMSG_LOOT:
-            case CMSG_AUTOSTORE_LOOT_ITEM:
-            case CMSG_LOOT_ROLL:
-            case CMSG_GAMEOBJ_USE:
-            case CMSG_GAMEOBJ_REPORT_USE:
-            case CMSG_GET_MAIL_LIST:
-            case CMSG_SEND_MAIL:
-            case CMSG_MAIL_TAKE_ITEM:
-            case CMSG_MAIL_CREATE_TEXT_ITEM:
-            case MSG_AUCTION_HELLO:
-            case CMSG_AUCTION_SELL_ITEM:
-            case CMSG_QUESTGIVER_HELLO:
-            case CMSG_QUESTGIVER_ACCEPT_QUEST:
-            case CMSG_QUESTGIVER_COMPLETE_QUEST:
-            case CMSG_QUESTGIVER_REQUEST_REWARD:
-            case CMSG_QUESTGIVER_CHOOSE_REWARD:
-            case CMSG_GUILD_BANKER_ACTIVATE:
-            case CMSG_GUILD_BANK_SWAP_ITEMS:
-            case CMSG_TRAINER_LIST:
-            case CMSG_TRAINER_BUY_SPELL:
-            case CMSG_PETITION_SHOWLIST:
-            case CMSG_PETITION_BUY:
-            case CMSG_BINDER_ACTIVATE:
-            case CMSG_SPIRIT_HEALER_ACTIVATE:
-            case CMSG_ACTIVATETAXI:
-            case CMSG_ACTIVATETAXIEXPRESS:
-            case CMSG_USE_ITEM:
-            case CMSG_OPEN_ITEM:
-            case CMSG_WRAP_ITEM:
-            case CMSG_SOCKET_GEMS:
-            case CMSG_ITEM_REFUND:
-            case CMSG_SET_AMMO:
-            case CMSG_EQUIPMENT_SET_USE:
-            case CMSG_CAST_SPELL:
-            case CMSG_ATTACKSWING:
-            case CMSG_REPOP_REQUEST:
-            case CMSG_RECLAIM_CORPSE:
-                return true;
-            default:
-                return false;
-        }
     }
 }
 
@@ -404,6 +615,20 @@ class ROWOW_IdentityPlayerScript : public PlayerScript
 public:
     ROWOW_IdentityPlayerScript() : PlayerScript("ROWOW_IdentityPlayerScript") {}
 
+    // MW-DEV chunk 18.6 (18.6-PLAN 2.1; the core's 18.4a): a creation with the core create block, after the core's checks, before Player::Create.  The
+    // world thread.  The module's own sections (section 2, world 1's entries) checked; false refuses the creation, the core logs the reason once
+    bool CanCreateCharacterWithSections(WorldSession* /*session*/, CharacterCreateInfo const& info, std::string& reason) override
+    {
+        return ROWOW->CheckCreateSections(info.GetMWCreate(), info.GetName(), reason);
+    }
+
+    // MW-DEV chunk 18.6 (18.6-PLAN 2.2): right after the new character's SaveToDB, before the creation's transaction commits (only with the block):
+    // the module's three rows of a character created with a Ragnarok class, in that transaction
+    void OnPlayerCreateSave(Player* newChar, CharacterDatabaseTransaction trans) override
+    {
+        ROWOW->AppendCreateRows(newChar, trans);
+    }
+
     void OnPlayerSendInitialPacketsBeforeAddToMap(Player* player, WorldPacket& /*data*/) override
     {
         // Arriving on a map (by the world travel spell, any other teleport, or logging in), just after the client was sent the
@@ -411,12 +636,32 @@ public:
         // into its identity, and arriving anywhere else turns it back.  The rest follows in OnPlayerMapChanged, once it's in the world
         if (ROWOW->IsEnabled == false || player == nullptr)
             return;
+        // MW-DEV chunk W3b (plan 5.3, review S4; fix batch S0): FIRST, before the identity is loaded (IsLoginRefused decides from the database before any
+        // identity row is read) and before any form, look or start item: a character with an identity the carried-set cut could not mark in state 2 (its
+        // own bags are only in that identity's old put away rows, which nothing reads any more) or in an unknown state is kicked from here.  A Game Master
+        // repairs the data (.ro carried list names the skip) and the next start cuts it.  Its rows stay exactly as they were (SaveIdentity writes none)
+        if (ROWOW->IsLoginRefused(player) == true)
+        {
+            ROWOW->KickRefusedLogin(player);
+            return;
+        }
         ROWOWIdentity* identity = ROWOW->GetIdentity(player);
         bool isROMap = ROWOW->IsROMap(player->GetMapId());
+        // MW-DEV chunk R3 (R3-PLAN C5 a; research 15e D541): into Midgard out of the form, the Primary's identity comes into use first (from the empty
+        // identity: nothing saved, no item moved), so the form below plays it.  After W3b's refusal above, before EnterROForm.  Otherwise EnterROForm
+        // refuses and the session update swaps (C5 b)
+        if (isROMap == true && identity->IsInForm == false)
+            identity = ROWOW->UseMidgardPrimaryIdentityAtArrival(player);
         if (isROMap == true && identity->IsInForm == true)
             ROWOW->SendROFormClientSpellsAndActions(player, *identity); // From one RO map to another: the form's again
         else if (isROMap == true)
+        {
+            // MW-DEV chunk 31-B23 (B23-PLAN 5.1 L1, C4; design check S2): the lent part before the form's spells and buttons, only when the form is being
+            // entered here (the core's login load is silent: GetWantedLentID reads IsClassLent).  An arrival already in the form leaves a waiting change
+            // to the session update, which regrants and sends (L3).  A World Travel arrival read it inside the swap above (L2); this then has nothing to do
+            ROWOW->UpdateLentIdentity(player, *identity, "the arrival", ROWOW_LENT_LOAD_ARRIVAL);
             ROWOW->EnterROForm(player);
+        }
         else if (identity->IsInForm == true)
             ROWOW->LeaveROForm(player);
         ROWOW->SendWorldTravelSpellsToClient(player); // The client was just sent every spell, the travel spells too
@@ -428,7 +673,7 @@ public:
 
     void OnPlayerMapChanged(Player* player) override
     {
-        if (ROWOW->IsEnabled == false || player == nullptr)
+        if (ROWOW->IsEnabled == false || player == nullptr || ROWOW->IsLoginRefused(player) == true) // (W3b fix batch S0)
             return;
         ROWOW->CompleteROFormChange(player);
         if (ROWOW->IsInROForm(player) == true)
@@ -446,10 +691,25 @@ public:
 
     void OnPlayerUpdate(Player* player, uint32 p_time) override
     {
-        // The carried sets changed (UpdateCarriedSet): saved now with the inventory, not at the next autosave
+        // MW-DEV chunk W3b (fix batch S0): a character refused at login does nothing more in the updates before its kick's logout
+        if (ROWOW->IsLoginRefused(player) == true)
+            return;
         ROWOWIdentity* stowingIdentity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-        if (stowingIdentity != nullptr && stowingIdentity->Exists == true && stowingIdentity->AreStowedItemsChanged == true && player->IsBeingTeleported() == false)
-            player->SaveToDB(false, false);
+        // MW-DEV stage 10 chunk 10.11's fix batch (N4): the pet and followers put away for a far teleport that was refused after the hook come back, once
+        // no teleport is under way or waiting (a delayed one keeps its far flag until its re-entry at the end of an update, which clears it when
+        // refused) and the character is still on that map
+        if (stowingIdentity != nullptr && stowingIdentity->AreCompanionsAwayForTeleport == true && player->IsBeingTeleported() == false)
+        {
+            stowingIdentity->AreCompanionsAwayForTeleport = false;
+            if (player->GetMapId() == stowingIdentity->CompanionsAwayMapID && player->GetInstanceId() == stowingIdentity->CompanionsAwayInstanceID &&
+                ROWOW->IsEnabled == true && ROWOW->IsInROForm(player) == true)
+            {
+                ROWOW->PetArrive(player);
+                ROWOW->FollowerArrive(player);
+                LOG_INFO("module.ROWOW", "OnPlayerUpdate: {} on map {}: the teleport did not happen; its pet and followers came back ({})", player->GetName(), player->GetMapId(),
+                    ROWOW->GetCompanionsText(player));
+            }
+        }
 
         ROWOW->UpdateNaturalRegen(player, p_time);
         ROWOW->UpdateDruidForm(player, p_time);
@@ -492,6 +752,16 @@ public:
 
     void OnPlayerLogout(Player* player) override
     {
+        if (ROWOW->IsEnabled == true)
+            ROWOW->ClearFormEntryPending(player, "logout"); // MW-DEV chunk R3 (R3-DESIGN-CHECK S5): memory only
+        // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): a start store still waiting at the logout (in the form or not: a .ro create off the RO world
+        // too) has its unworn items mailed, no bag (the next login's refill gives them).  A mail, not W2.3 (never asked from a logout hook)
+        // (T532, reviewed in RO-GCD-refusal's proof, GCD-PROOF F-1: no guard for a logout without the save.  Both ways an identity is made, .ro create and
+        // the first arrival, save it right after its start items, so the next login never makes it again and this mail is its store's only delivery: skipping
+        // it would lose the unworn items.  A double give needs GM .mwdebug nosavelogout marked BEFORE the identity is made (its save then writes nothing))
+        if (ROWOW->IsEnabled == true && ROWOW->IsLoginRefused(player) == false)
+            if (ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"); identity != nullptr && identity->IsStartStorePending == true)
+                ROWOW->MailStartStoreItems(player, *identity, "the character logged out first");
         // unit_remove_map's skill_clear_unitgroup and vending_closevending (no autotrade), its pet going with it, and party_send_logout
         if (ROWOW->IsEnabled == false || ROWOW->IsInROForm(player) == false)
             return;
@@ -502,6 +772,16 @@ public:
         ROWOW->PetLeaveMap(player);
         ROWOW->FollowerLeaveMap(player, false);
         ROWOW->PartyRemoveMember(player);
+    }
+
+    // MW-DEV4 RO-QUEUE 21a (21a-PLAN 4; E:\MW\SHARED.md section 11 "Module guardians"): a press on the stock pet bar or frame for a module guardian of world 1
+    // (the homunculus, summon properties 6991) is mod-rowow's, always answered (ROWOWMod::HomPetCommand); another world's is its module's.  This script has
+    // no hook list, so PLAYERHOOK_ON_BEFORE_PET_COMMAND is on with the rest
+    bool OnPlayerBeforePetCommand(Player* player, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target, Position const* /*dest*/) override
+    {
+        if (player == nullptr || pet == nullptr || MWModuleGuardians::GetWorld(pet) != MW_WORLD_MIDGARD)
+            return false;
+        return ROWOW->HomPetCommand(player, pet, flag, actionOrSpell, target);
     }
 
     bool OnPlayerCanRegenerate(Player* player) override
@@ -522,24 +802,9 @@ public:
         return ROWOW->IsInROForm(player) == false;
     }
 
-    void OnPlayerBeforeLogout(Player* player) override
-    {
-        // The Ragnarok page's bags are put away before the logout's save: the character is saved with its own
-        if (ROWOW->IsEnabled == true)
-            ROWOW->StopViewingROSet(player);
-    }
-
-    void OnPlayerEnterCombat(Player* player, Unit* /*enemy*/) override
-    {
-        // The character fights with its own bags, not the Ragnarok page's.  The player's map thread, which the bags are the player's own on
-        if (ROWOW->IsEnabled == true)
-            ROWOW->StopViewingROSet(player);
-    }
-
+    // (MW-DEV chunk W3b: the logout, combat and death no longer put the Ragnarok page's bags away: the carried sets are gone)
     void OnPlayerJustDied(Player* player) override
     {
-        if (ROWOW->IsEnabled == true)
-            ROWOW->StopViewingROSet(player);
         // RO's restart window has no countdown: with the release timer shown, the client's death window would close by itself
         if (ROWOW->IsEnabled == false || ROWOW->IsInROForm(player) == false)
             return;
@@ -551,17 +816,33 @@ public:
         if (ROWOW->IsEnabled == false)
             return;
 
-        // Every character has the world travel spells (new ones start with the first), which the spell book shows only in the RO world (World Return).
-        // Added without learnSpell's learn packet: the client puts a spell it's told was learned on an empty action bar button (up to level 10), and
-        // these are never the character's own buttons (the form's bars are its identity's, and the way in is the Ragnarok page).  The client is told
-        // quietly after, by SendWorldTravelSpellsToClient
+        // MW-DEV chunk W3b (plan 5.3, review S4; fix batch S0): a character refused at login (IsLoginRefused, decided at its first identity load, before
+        // the arrival) was kicked at its arrival; nothing more is done for it here (no placement, link, adoption, start item or login event)
+        if (ROWOW->IsLoginRefused(player) == true)
+        {
+            ROWOW->KickRefusedLogin(player); // (Kicked already: a no-op)
+            return;
+        }
+
+        // Every character has the world travel spells (new ones start with the first).  The travel spell is in the spell book in every world (R4,
+        // research 15e W.4, D643); World Return and Order only in the RO world.  Added without learnSpell's learn packet: the client puts a spell it's
+        // told was learned on an empty action bar button (up to level 10), and World Return and Order are never the character's own buttons (the form's
+        // bars are its identity's).  The client is told quietly after, by SendWorldTravelSpellsToClient
         bool isTravelSpellOnButtons = false;
+        bool isTravelSpellNew = false; // Added on this login (a new character): the client's initial spell list lacked it
         for (uint32 spellID : { uint32(ROWOW_SPELL_WORLD_TRAVEL), uint32(ROWOW_SPELL_WORLD_RETURN), uint32(ROWOW_SPELL_FOLLOWER_ORDER) })
         {
             if (player->HasSpell(spellID) == false && sSpellMgr->GetSpellInfo(spellID) != nullptr && sScriptMgr->OnPlayerCanLearnSpell(player, spellID) == true)
                 if (player->addSpell(spellID, SPEC_MASK_ALL, true) == true)
+                {
                     sScriptMgr->OnPlayerLearnSpell(player, spellID);
-            // One the client placed before (characters made before this) comes off the character's own buttons
+                    if (spellID == ROWOW_SPELL_WORLD_TRAVEL)
+                        isTravelSpellNew = true;
+                }
+            // One the client placed before (characters made before this) comes off the character's own buttons; the travel spell stays where the
+            // player put it (R4: it is cast from the book or a button in every world)
+            if (spellID == ROWOW_SPELL_WORLD_TRAVEL)
+                continue;
             for (uint8 button = 0; button < MAX_ACTION_BUTTONS; ++button)
             {
                 ActionButton const* actionButton = player->GetActionButton(button);
@@ -574,10 +855,26 @@ public:
         }
         if (isTravelSpellOnButtons == true && ROWOW->IsInROForm(player) == false)
             player->SendActionButtons(1); // (In the form the client has the identity's buttons)
-        ROWOW->SendWorldTravelSpellsToClient(player);
+        ROWOW->SendWorldTravelSpellsToClient(player, isTravelSpellNew);
 
-        // The Midgard achievements of a character whose identities (any save slot's) are already past their levels
+        // The Midgard achievements of a character whose identities (any of them, MW-DEV R2) are already past their levels
         ROWOW->CheckMidgardAchievements(player);
+
+        // MW-DEV chunk R1 (research 15e sections 3 and 4; in the 10.3 fill's place): the placement links the character's waiting identities to classes by
+        // depth and list order (held; ROWOW_ClassHandler.cpp RunIdentityPlacement), before the border's arrival repair (the player's first
+        // update); and the identity in use is looked at again by the next update.  MW-DEV chunk W3b phase B (G17, G10, PHASEB-PLAN 5.2 and 6): every
+        // linked class is an adoption trigger (the session update adopts what is not adopted yet, one attempt per world tick, and reads the adopted
+        // ones' markers for the refill), and the refill of the adopted classes' empty bag places follows
+        ROWOW->RunIdentityPlacement(player);
+        ROWOWClassLinks* links = ROWOW->GetClassLinks(player);
+        links->IsIdentitySelectPending = true;
+        ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
+        for (auto const& linkPair : links->LinksByClassID)
+            links->RequestAdoption(linkPair.first);
+        links->IsRefillPending = true;
+        // MW-DEV4 chunk R8b-5 (D763): the worn-gear migration looks at the linked identities' old world-1 sets once the player is settled
+        links->IsWornMigrationPending = true;
+        links->IsWornMigrationBagLineSent = false;
 
         // The pet loads after the character is placed on the map, so it's put away again here
         if (ROWOW->IsInROForm(player) == true)
@@ -593,13 +890,163 @@ public:
         // (in account storage, with another character, in a mail or the guild bank): it goes only with no such egg.  Fame's lists had the character's name
         if (ROWOW->IsEnabled == false)
             return;
-        // A pet's OwnerGUID is the identity that last hatched it (any of the character's save slots'), before the slots' rows go
-        trans->Append("DELETE `pet` FROM `mod_rowow_pet` `pet` WHERE (`pet`.`OwnerGUID` = {} OR `pet`.`OwnerGUID` IN (SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {})) AND "
+        // A pet's OwnerGUID is the identity that last hatched it (any of the character's identities), before the identities' rows go.  MW-DEV chunk R2
+        // (R2-PLAN B2): the identities are GetCharacterIdentityIDs' (the GUID, the save slot rows, the links, the placement rows: the set the subqueries
+        // here read before; no cut markers), read as the transaction is built, as DeleteCharacterIdentityRows does
+        std::string ownerIDs;
+        for (ObjectGuid::LowType identityID : ROWOW->GetCharacterIdentityIDs(guid, false))
+            ownerIDs += Acore::StringFormat("{}{}", ownerIDs.empty() == true ? "" : ",", identityID);
+        trans->Append("DELETE `pet` FROM `mod_rowow_pet` `pet` WHERE `pet`.`OwnerGUID` IN ({}) AND "
             "NOT EXISTS (SELECT 1 FROM `item_instance` `egg` WHERE (`egg`.`owner_guid` <> {} OR `egg`.`guid` IN (SELECT `item` FROM `account_bank_item`)) AND "
             "SUBSTRING_INDEX(SUBSTRING_INDEX(`egg`.`enchantments`, ' ', {}), ' ', -1) COLLATE utf8mb4_bin = CAST(`pet`.`PetID` + {} AS CHAR) COLLATE utf8mb4_bin)",
-            guid, guid, guid, uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1, ROWOW_ITEM_PET_ENCHANTMENT_START);
+            ownerIDs, guid, uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1, ROWOW_ITEM_PET_ENCHANTMENT_START);
         ROWOW->DeleteCharacterIdentityRows(guid, trans);
         ROWOW->LoadFameLists(guid);
+    }
+
+    // MergedWorlds (MW-DEV4 O-295 item 3; Nathan "Fix 1 now, queue 2 and 3", ruling T757: .pdump carries everything): a .pdump load's new ids for
+    // mod-rowow's own id spaces (the core's GUID_TYPE_MODULE_ID columns; asked once per kind and old id).  "rowow_identity": slot 1's identity is the
+    // character guid, so the dumped character's guid becomes the loaded one's (the core's contract: its character-keyed rows take that guid); any other
+    // identity takes the next ID of the counter every slot, class link and creation takes (++LastIdentityID, atomic; in a standby rollover window it
+    // already starts ROWOW_ROLLOVER_ID_BLOCK above the old release's, LoadLastIdentityID).  "rowow_pet": the next pet ID, as a tamed egg's
+    // (++LastPetID, atomic).  An ID given to a load that then stops is only skipped, as a creation's that does not commit.  With the module off the
+    // pet counter was never read (LoadPetData returns first), so no ID is given and the core stops the load.  The thread of the load command.
+    // O-295 T817 (core af7b9e692, Rev 3; Integrator T817: traded-egg adoption): an identity outside the dump's own set (inDumpSet false) is a foreign
+    // owner: a traded egg's pet still names the seller's identity that last hatched it.  It is adopted to slot 1 (newCharGuid), so the pet's
+    // OwnerGUID never names another character's identity here; every foreign identity maps to that one ID
+    bool OnPlayerDumpAllocateModuleId(std::string const& kind, std::string const& /*table*/, std::string const& /*column*/, uint32 oldId, uint32 oldCharGuid,
+        uint32 newCharGuid, bool inDumpSet, uint32& newId) override
+    {
+        if (kind == "rowow_identity")
+        {
+            if (ROWOW->IsEnabled == false)
+                return false;
+            newId = oldId == oldCharGuid || inDumpSet == false ? newCharGuid : ++ROWOW->LastIdentityID;
+            return true;
+        }
+        if (kind == "rowow_pet")
+        {
+            if (ROWOW->IsEnabled == false)
+                return false;
+            newId = ++ROWOW->LastPetID;
+            return true;
+        }
+        return false; // Not ours
+    }
+
+    // MergedWorlds (MW-DEV4 O-295 item 3; Nathan "Fix 1 now, queue 2 and 3", T757): a .pdump load's rows are in trans; an egg names its pet in an
+    // enchantment (ROWOW_ITEM_PET_ENCHANTMENT_SLOT, ROWOW_ITEM_PET_ENCHANTMENT_START + PetID, GetEggPetID), which the core can't read.
+    // The egg takes its pet's new PetID (the "rowow_pet" map); an egg whose pet was not in the dump is cleared (0, an empty egg) so it can never name
+    // another character's pet here.  The hook gives the id maps, not the rows, so the new text is computed by SQL in trans, after the rows' INSERTs:
+    // in item_instance (the dump's items, by their new guids: bags, bank, mail) and in mod_rowow_identity_cart (the loaded identities' carts).
+    // Both tables' enchantments are space-separated decimal tokens: item_instance has 3 per slot (id duration charges, Item::SaveToDB, a trailing
+    // space), so the id is token slot*3+1; the cart has 1 per slot (SaveIdentityCart, no trailing space), so it's token slot+1.  One
+    // UPDATE per table and batch with one CASE (a new PetID can equal another old one in the same dump, so one UPDATE per pet would rewrite twice).
+    // Only tokens past START are touched (10 digits, compared as text: no CAST, so a strict sql_mode has nothing to warn about)
+    void OnPlayerDumpLoaded(uint32 newCharGuid, PlayerDumpIdMaps const& maps, CharacterDatabaseTransaction trans) override
+    {
+        if (ROWOW->IsEnabled == false)
+            return;
+        std::string petCases;
+        uint32 petCount = 0;
+        std::string identityIDs = std::to_string(newCharGuid);
+        for (auto const& [key, newID] : maps.ModuleIds)
+        {
+            if (key.first == "rowow_pet")
+            {
+                petCases += Acore::StringFormat(" WHEN '{}' THEN '{}'", ROWOW_ITEM_PET_ENCHANTMENT_START + key.second, ROWOW_ITEM_PET_ENCHANTMENT_START + newID);
+                ++petCount;
+            }
+            else if (key.first == "rowow_identity" && newID != newCharGuid)
+                identityIDs += Acore::StringFormat(",{}", newID);
+        }
+        static_assert(ROWOW_ITEM_PET_ENCHANTMENT_START >= 1000000000u, "An egg's token is compared as 10 digits of text");
+        auto appendEggUpdate = [&](char const* table, uint32 tokenNumber, std::string const& guids)
+        {
+            std::string const token = Acore::StringFormat("SUBSTRING_INDEX(SUBSTRING_INDEX(`enchantments`, ' ', {}), ' ', -1)", tokenNumber);
+            std::string const newToken = petCases.empty() == true ? std::string("'0'") : Acore::StringFormat("CASE {}{} ELSE '0' END", token, petCases);
+            trans->Append(Acore::StringFormat("UPDATE `{}` SET `enchantments` = CONCAT(SUBSTRING_INDEX(`enchantments`, ' ', {}), ' ', {}, "
+                "SUBSTRING(`enchantments`, CHAR_LENGTH(SUBSTRING_INDEX(`enchantments`, ' ', {})) + 1)) WHERE `guid` IN ({}) AND "
+                "CHAR_LENGTH(`enchantments`) - CHAR_LENGTH(REPLACE(`enchantments`, ' ', '')) >= {} AND CHAR_LENGTH({}) = 10 AND {} > '{}'",
+                table, tokenNumber - 1, newToken, tokenNumber, guids, tokenNumber - 1, token, token, ROWOW_ITEM_PET_ENCHANTMENT_START));
+        };
+        uint32 const itemTokenNumber = uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1;
+        std::string itemGuids;
+        uint32 batchCount = 0;
+        for (auto const& itemPair : maps.Items)
+        {
+            itemGuids += Acore::StringFormat("{}{}", itemGuids.empty() == true ? "" : ",", itemPair.second);
+            if (++batchCount == 1000)
+            {
+                appendEggUpdate("item_instance", itemTokenNumber, itemGuids);
+                itemGuids.clear();
+                batchCount = 0;
+            }
+        }
+        if (itemGuids.empty() == false)
+            appendEggUpdate("item_instance", itemTokenNumber, itemGuids);
+        appendEggUpdate("mod_rowow_identity_cart", uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) + 1, identityIDs); // A base table (ROWOW_Cart.cpp reads it unguarded)
+        // MW-DEV4 chunk R8b-5 (Lane Core's answer, O-295): the old worn sets' set_keys (identity ids) take the new ids
+        ROWOW->AppendWornMigrationDumpRemap(newCharGuid, maps, trans);
+        LOG_INFO("module.ROWOW", "ROWOW .pdump load of character {} (was {}): the eggs of {} pets take their new pet IDs, in {} items and the carts of "
+            "identities {}; an egg whose pet is not in the dump is emptied", newCharGuid, maps.OldCharGuid, petCount, maps.Items.size(), identityIDs);
+    }
+
+    // MergedWorlds (MW-DEV4 O-295 T817; Nathan "Fix 1 now, queue 2 and 3"; Integrator T817: traded-egg adoption; core af7b9e692, Rev 3): a .pdump
+    // write's "rowow_pet" ids, which no core source finds: mod_rowow_pet is keyed by PetID, and a pet's OwnerGUID is the identity that last hatched it
+    // (a traded egg's pet still names the seller's).  So the pets are the character's eggs' (GetEggPetID's rule on the stored text: the enchantment
+    // past ROWOW_ITEM_PET_ENCHANTMENT_START): its item_instance rows (owner_guid; 3 tokens per slot, Item::SaveToDB) and its identities' carts
+    // (1 token per slot, SaveIdentityCart), plus the hatched pet that's out (IsIncubate 0, owned by one of its identities: hatching destroys the
+    // egg, ROWOW_Pet.cpp PetSelectEgg).  "rowow_identity" is complete here (ModuleIdKinds order).  The thread of the write command: synchronous reads.
+    // Not gated on IsEnabled: the dump carries the rows either way (the load refuses with the module off)
+    void OnPlayerDumpCollectModuleIds(std::string const& kind, uint32 charGuid, PlayerDumpIdSets const& collected, std::set<uint32>& ids) override
+    {
+        if (kind != "rowow_pet")
+            return;
+        // The egg's PetID in an enchantments text, 0 for none: tokenIndex is 0-based (item_instance slot*3, the cart slot)
+        auto addEggPetID = [&ids](std::string const& enchantments, size_t tokenIndex)
+        {
+            std::vector<std::string_view> tokens = Acore::Tokenize(enchantments, ' ', false);
+            if (tokenIndex >= tokens.size())
+                return;
+            Optional<uint32> enchantment = Acore::StringTo<uint32>(tokens[tokenIndex]);
+            if (enchantment.has_value() == true && *enchantment > ROWOW_ITEM_PET_ENCHANTMENT_START)
+                ids.insert(*enchantment - ROWOW_ITEM_PET_ENCHANTMENT_START);
+        };
+        if (QueryResult result = CharacterDatabase.Query("SELECT `enchantments` FROM `item_instance` WHERE `owner_guid` = {}", charGuid))
+        {
+            do
+                addEggPetID(result->Fetch()[0].Get<std::string>(), size_t(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3);
+            while (result->NextRow());
+        }
+        // The identities' rows, in IN lists of at most 1000 uint32 values
+        std::set<uint32> const& identityIDs = collected.GetModuleIds("rowow_identity");
+        std::vector<std::string> identityLists;
+        uint32 listCount = 0;
+        for (uint32 identityID : identityIDs)
+        {
+            if (listCount++ % 1000 == 0)
+                identityLists.emplace_back();
+            identityLists.back() += Acore::StringFormat("{}{}", identityLists.back().empty() == true ? "" : ",", identityID);
+        }
+        for (std::string const& identityList : identityLists)
+        {
+            if (QueryResult result = CharacterDatabase.Query("SELECT `enchantments` FROM `mod_rowow_identity_cart` WHERE `guid` IN ({})", identityList))
+            {
+                do
+                    addEggPetID(result->Fetch()[0].Get<std::string>(), size_t(ROWOW_ITEM_PET_ENCHANTMENT_SLOT));
+                while (result->NextRow());
+            }
+            if (QueryResult result = CharacterDatabase.Query("SELECT `PetID` FROM `mod_rowow_pet` WHERE `IsIncubate` = 0 AND `OwnerGUID` IN ({})", identityList))
+            {
+                do
+                    if (uint32 petID = result->Fetch()[0].Get<uint32>())
+                        ids.insert(petID);
+                while (result->NextRow());
+            }
+        }
+        LOG_INFO("module.ROWOW", "ROWOW .pdump write of character {}: {} pets (its eggs' in its items and the carts of {} identities, and its hatched pets)",
+            charGuid, ids.size(), identityIDs.size());
     }
 
     bool OnPlayerCanInitTrade(Player* player, Player* target) override
@@ -623,14 +1070,6 @@ public:
         // Overcharge raises what an RO shop pays for an item (pc_modifysellvalue)
         if (ROWOW->IsEnabled == true && ROWOW->IsInROForm(player) == true)
             money = uint32(ROWOW->PCModifySellValue(player, int32(money)));
-    }
-
-    void OnPlayerMailPostage(Player* player, uint32& cost) override
-    {
-        // RO mail is free (Nathan 2026-11-13): in the form no postage is taken, whatever's attached (RO's own 2500 zeny an item and 2% of the
-        // zeny sent included).  Out of the form it's the character's own mail, at WoW's postage
-        if (ROWOW->IsEnabled == true && ROWOW->IsInROForm(player) == true)
-            cost = 0;
     }
 
     bool OnPlayerCanBuybackItem(Player* player, Item* item) override
@@ -657,7 +1096,6 @@ public:
         }
         if (player->IsInWorld() == false)
             return true;
-        ROWOW->StopViewingROSet(player); // The Ragnarok page's bags are put away before any arrival
         if (ROWOW->IsROMap(mapid) == true && ROWOW->IsInROForm(player) == false)
             ROWOW->EndEverQuestMentorshipForROWorld(player); // No mentorship in the RO world, ended before the arrival keeps the character's level
         if (ROWOW->IsInROForm(player) == true)
@@ -672,8 +1110,17 @@ public:
             {
                 ROWOW->SkillClearUnitGroup(player);
                 ROWOW->SkillClearTimerSkill(player);
+                std::string const companionsBefore = ROWOW->GetCompanionsText(player); // MW-DEV stage 10 chunk 10.11's fix batch, for the log below
                 ROWOW->PetLeaveMap(player);
                 ROWOW->FollowerLeaveMap(player, true);
+                // MW-DEV stage 10 chunk 10.11's fix batch (N4): this hook runs before the core's own refusals and again at a delayed teleport's
+                // re-entry; a teleport refused after it brings them back (OnPlayerUpdate below)
+                ROWOWIdentity* awayIdentity = ROWOW->GetIdentity(player);
+                awayIdentity->AreCompanionsAwayForTeleport = true;
+                awayIdentity->CompanionsAwayMapID = player->GetMapId();
+                awayIdentity->CompanionsAwayInstanceID = player->GetInstanceId();
+                LOG_INFO("module.ROWOW", "OnPlayerBeforeTeleport: {} on map {} to map {}: its pet and followers put away (before: {}; now: {})", player->GetName(),
+                    player->GetMapId(), mapid, companionsBefore, ROWOW->GetCompanionsText(player));
             }
             else
             {
@@ -709,20 +1156,14 @@ public:
 
     void OnPlayerSaveCharacterValues(Player* player, CharacterDatabaseTransaction trans, PlayerSaveValues& values) override
     {
-        // The character row keeps the character's own values, and the identity's go to its row in the same transaction
+        // The character row keeps the character's own values (the core writes them while the form is on: MW-DEV stage 10 chunk 10.2), and the
+        // identity's go to its row in the same transaction
         ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
         if (identity == nullptr)
             return;
-        if (identity->IsInForm == true)
-        {
-            values.Level = identity->WoWLevel;
-            values.XP = identity->WoWXP;
-            values.Money = identity->WoWMoney;
-            values.Health = identity->WoWHealth;
-            for (uint8 powerIndex = 0; powerIndex < MAX_POWERS; powerIndex++)
-                values.Powers[powerIndex] = identity->WoWPowers[powerIndex];
-        }
         ROWOW->SaveIdentity(player, trans, values.IsInventorySaved);
+        ROWOW->AppendPendingTripReturnPosition(player, trans); // MW-DEV chunk R3's fix batch (R3-REVIEW S1 b): a deferred Midgard entry's way back
+        ROWOW->AppendLentIdentityRows(player, trans); // MW-DEV chunk 31-B23 (B23-PLAN 4.2): the lent part's narrow rows, in the same transaction
     }
 
     bool OnPlayerCanLoseDurability(Player* player) override
@@ -750,6 +1191,15 @@ public:
             amount = 0;
     }
 
+    bool OnPlayerCanEarnClassShare(Player* player, uint8 /*slot*/, MWXPAward const& award) override
+    {
+        // MW-DEV4 chunk 37-E6 (Lane Core PLAN Rev 1 A5/M2, T920 Q3, spec X4; 37E6-PLAN 2.7): in the form the body earns only through PCGainExp, whose
+        // report is a module source.  Every stock source the core still reports in the form (RewardQuest's money branch, exploration at the max or
+        // the park, mod-everquest's zeroing site) gives no share, for the Secondary and the Bonus alike, so nothing is paid twice.  Out of the form
+        // an owned Primary's stock awards share as the core rules
+        return ROWOW->IsInROForm(player) == false || IsModuleXPSource(award.source) == true;
+    }
+
     void OnPlayerAfterUpdateMaxHealth(Player* player, float& value) override
     {
         ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
@@ -759,21 +1209,122 @@ public:
 
     void OnPlayerAfterUpdateMaxPower(Player* player, Powers& power, float& value) override
     {
-        // SP is the form's mana
+        // The form's SP maximum (its own power index, which the form's power mask makes active: the core asks for it only then).  The mana is
+        // the character's own, which has no maximum in the form (18.24c, D622: no achievement keeps it live there)
         ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
-        if (identity != nullptr && identity->IsInForm == true && power == POWER_MANA)
+        if (identity != nullptr && identity->IsInForm == true && power == POWER_RO_SP)
             value = float(identity->Status.MaxSP);
     }
 
-    bool OnPlayerCanEquipItem(Player* player, uint8 /*slot*/, uint16& /*dest*/, Item* pItem, bool /*swap*/, bool not_loading) override
+    void OnPlayerResurrect(Player* player, float /*restore_percent*/, bool& /*applySickness*/) override
     {
+        // RO keeps the SP through death (WoW's death empties the power shown, the SP in the form; the identity kept it, SyncIdentitySP), so any
+        // resurrection in the form stands up with it.  RO's own (PCSetRestartValue, StatusRevive) then set theirs from it
+        ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+        if (ROWOW->IsEnabled == false || identity == nullptr || identity->IsInForm == false)
+            return;
+        player->SetPower(POWER_RO_SP, std::min(identity->SP, player->GetMaxPower(POWER_RO_SP)));
+    }
+
+    void OnPlayerClassSetChanged(Player* player) override
+    {
+        // A class switch sent the client the whole spell book again (the core's live profile reload): World Return and Order are shown only
+        // in the RO world, so they're quietly taken off it again as after the login's (MWDevNotes TODO T28); the travel spell stays (R4)
+        if (ROWOW->IsEnabled == false || player->IsInWorld() == false)
+            return;
+        ROWOW->SendWorldTravelSpellsToClient(player);
+    }
+
+    bool OnPlayerCanEquipItem(Player* player, uint8 /*slot*/, uint16& dest, Item* pItem, bool /*swap*/, bool not_loading) override
+    {
+        // (A load puts back what is there, whatever these say)
+        if (not_loading == false || pItem == nullptr)
+            return true;
+        // MW-DEV chunk W3b (D586, T252 b): an Adventurer's Bag goes on a stock bag place (the only place a bag is equipped) only while a Ragnarok class's
+        // inventory is selected, in the form or out of it (a bag exchange, a drag, a right click, a store a module asks).  One already in Shared's bag places
+        // (before the cut) stays and may come off into the bags; it may not change places with another of Shared's bag places either (the core asks this
+        // for the destination: fix batch N3).  MW-DEV chunk W3b phase B (W2.6, W2a notes 6 and 7): the class inventory's held bag places are the core's
+        // carried moves, which ask the class handler's MayCarriedBagPlaceHold (the core asks it for a stock bag place in CanEquipItem too); this stays as
+        // the belt.  The core's selection exchange, a class inventory's load and a W2.3 store into bag place n never reach CanEquipItem (Lane Core item
+        // 6; P-D2 and P-R1b confirm it)
+        if (ROWOW->IsEnabled == true && ROWOW->StartBagItemTemplateID != 0 && pItem->GetEntry() == ROWOW->StartBagItemTemplateID &&
+            ROWOW->IsMidgardClassInventorySelected(player) == false)
+        {
+            ROWOW->SendAdventurersBagRefusal(player);
+            return false;
+        }
+        // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item put in a Ragnarok class's group (a stock slot or a class container) is judged by RO's equip
+        // rules, in the form or out of it, before the form's refusal below.  WoW and EQ items never take this branch, and no item does while
+        // GetROClassEquipmentGroupMask() is 0.  MW-DEV4 R8b rebase (R8a-1 W3): the core asks after FindEquipSlot, so dest is the resolved address
+        // ((INVENTORY_SLOT_BAG_0 << 8) | slot, or ((87 + class slot) << 8) | group), a right-click and an auto-equip's too
+        if (ROWOW->IsEnabled == true && ROWOW->IsROClassEquipItem(dest, pItem) == true)
+            return ROWOW->CanEquipROItemFromCore(player, dest, pItem);
         // The character's equipment slots aren't the form's (only bags can still go on)
-        if (not_loading == false || pItem == nullptr || ROWOW->IsInROForm(player) == false)
+        if (ROWOW->IsInROForm(player) == false)
             return true;
         if (pItem->GetTemplate()->InventoryType == INVTYPE_BAG)
             return true;
         SendNotInROFormMessage(player);
         return false;
+    }
+
+    bool OnPlayerCanHoldOffHandWeapon(Player* player, ItemTemplate const* proto) override
+    {
+        // MW-DEV4 R8b (R8a-4 W5): an RO weapon may go in the off hand without Dual Wield when a Midgard class of the set is of a dual wield line
+        // (pc_equippoint_sub's Assassin, as PCEquipPoint tests it), judged by the line's end job, either gender's.  The core asks this during
+        // LoadFromDB (_LoadInventory), before any identity exists: the class set, the registry, the job table and the proto only.  The job table
+        // has no dual wield ASPD (BaseASPDByWeaponType stops at ROWOW_WEAPON_TYPE_MAX), so the item job name decides.  Which RO weapon may go there
+        // is RO's own equip rule's (CanEquipROItemFromCore, PCEquipPoint).  Nothing while GetROClassEquipmentGroupMask() is 0
+        if (ROWOW->IsEnabled == false || ROWOWMod::GetROClassEquipmentGroupMask() == 0 || player == nullptr || proto == nullptr ||
+            proto->World != MW_WORLD_MIDGARD || player->GetClassSet().loaded == false)
+            return false;
+        auto isDualWieldJob = [](uint16 jobID)
+        {
+            ROWOWJob const* job = jobID != 0 ? ROWOW->GetJob(jobID) : nullptr;
+            return job != nullptr && job->ItemJobIndex >= 0 && strcmp(ROWOWItemJobNames[job->ItemJobIndex], "Assassin") == 0;
+        };
+        for (MWActiveClass const& slot : player->GetClassSet().slots)
+        {
+            if (slot.IsSet() == false || slot.cls.world != MW_WORLD_MIDGARD)
+                continue;
+            std::vector<MWClassStage> const& stages = sMWClassMgr->GetClassStages(slot.cls);
+            if (stages.empty() == true)
+            {
+                if (isDualWieldJob(slot.cls.id) == true)
+                    return true;
+                continue;
+            }
+            MWClassStage const* end = &stages.front();
+            for (MWClassStage const& stage : stages)
+                if (stage.Step > end->Step)
+                    end = &stage;
+            if (isDualWieldJob(end->StageId) == true || isDualWieldJob(end->StageIdFemale) == true)
+                return true;
+        }
+        return false;
+    }
+
+    bool OnPlayerCanHoldOffHandWithMainHand(Player* /*player*/, ItemTemplate const* mainHandProto) override
+    {
+        // MW-DEV4 S8 (Lane RO; Lane Core review): RO's one-hand rods and spears are converted as Staff and Polearm at Main Hand (GetROWeaponSubclass:
+        // the nearest stock weapon, which the illusion's sprite type and the tooltip follow), and the core's stock rule keeps the off hand empty behind
+        // any Staff or Polearm.  RO lets them be held with a shield or guard, so an RO item (World Midgard) that isn't two-handed (InventoryType not
+        // INVTYPE_2HWEAPON) may.  The item alone decides: the core asks this from CanEquipItem during LoadFromDB (_LoadInventory), before any identity
+        // or form state, and the rod is one-handed whoever holds it.  RO two-handers (INVTYPE_2HWEAPON) still take the off hand off (IsTwoHandUsed).
+        // Not gated on GetROClassEquipmentGroupMask(): that mask is RO's equip rules per class group; this is the item's own shape
+        return ROWOW->IsEnabled == true && mainHandProto != nullptr && mainHandProto->World == MW_WORLD_MIDGARD &&
+            mainHandProto->InventoryType != INVTYPE_2HWEAPON;
+    }
+
+    bool OnPlayerCanUnequipItem(Player* player, uint16 pos, bool /*swap*/) override
+    {
+        // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.1): an RO item in a Ragnarok class's stock slot comes off only when the player may (the NPC run, PCCantAct in
+        // the form), unless the module forces it (ROWOWForcedEquipScope).  MW-DEV4 R8b rebase (R8a-3 W4): the core also asks for an item in effect in a
+        // class container (pos ((87 + class slot) << 8) | group), and never for its own forced moves.  Every other position and item passes; all of them
+        // while the mask is 0
+        if (ROWOW->IsEnabled == false || player == nullptr)
+            return true;
+        return ROWOW->CanUnequipROItemFromCore(player, pos);
     }
 
     void OnPlayerGetReputationPriceDiscount(Player const* player, Creature const* /*creature*/, float& discount) override
@@ -787,12 +1338,8 @@ public:
 
     bool OnPlayerCanCastItemUseSpell(Player* player, Item* item, SpellCastTargets const& /*targets*/, uint8 /*cast_count*/, uint32 /*glyphIndex*/) override
     {
-        // Only RO items work in the form, and the carriers of RO companion pets (with Midgard Wayfarer, of any companion pet)
-        if (item == nullptr || ROWOW->IsInROForm(player) == false || ROWOW->IsROItemTemplate(item->GetEntry()) == true || ROWOW->IsCompanionPetCarrierUsableInROForm(player, item->GetTemplate()) == true)
-            return true;
-        // ... and with Midgard Worldwalker the character's own (what it still wears: its bags are put away).  What its spell may not do in the RO
-        // world is refused as the cast is checked (ROWOW_IdentityAllSpellScript::OnSpellCheckCast)
-        if (ROWOW->IsWorldwalkerOpen(player) == true)
+        // Only RO items work in the form, and the carriers of RO companion pets (18.24c, D622: no achievement opens the character's own)
+        if (item == nullptr || ROWOW->IsInROForm(player) == false || ROWOW->IsROItemTemplate(item->GetEntry()) == true || ROWOW->IsROCompanionPetCarrier(item->GetTemplate()) == true)
             return true;
         SendNotInROFormMessage(player);
         return false;
@@ -802,8 +1349,10 @@ public:
     {
         // The form's level is the identity's Base level, not the character's: it must not count for the character's "Level 10" to "Level 80"
         // achievements (mod-everquest re-checks the level criteria at every login and class change, and a login in the form at Base level 90 gave a
-        // level 1 character all of them).  The character's own level is checked again out of the form
-        if (ROWOW->IsEnabled == false || criteria == nullptr || criteria->requiredType != ACHIEVEMENT_CRITERIA_TYPE_REACH_LEVEL)
+        // level 1 character all of them).  The character's own level is checked again out of the form.  Postage paid in the form is zeny (research
+        // 19 D663), not the gold the character's "gold spent on postage" counts
+        if (ROWOW->IsEnabled == false || criteria == nullptr ||
+            (criteria->requiredType != ACHIEVEMENT_CRITERIA_TYPE_REACH_LEVEL && criteria->requiredType != ACHIEVEMENT_CRITERIA_TYPE_GOLD_SPENT_FOR_MAIL))
             return true;
         return ROWOW->IsInROForm(player) == false;
     }
@@ -816,7 +1365,8 @@ public:
 
     bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
     {
-        // Runs in the session's update, so the player's own thread
+        // Runs where the stock handler of the packet runs (fix 1, review N7): a PROCESS_INPLACE opcode (CMSG_AUTOEQUIP_ITEM, CMSG_SWAP_ITEM) in the
+        // session update that takes it, the map's or World::UpdateSessions' while the maps are idle; the same context as the core's own handler
         if (ROWOW->IsEnabled == false || session == nullptr)
             return true;
         Player* player = session->GetPlayer();
@@ -836,8 +1386,9 @@ public:
         // The Ragnarok bank tab's Adventurer's Bags, for every character
         if (IsStorageBagMoveRefused(player, packet) == true)
             return false;
-        // RO mail's zeny and RO items only in the form, the character's money and its own things only out of it, for every character
-        if (IsMailTakeRefused(player, packet) == true)
+        // RO mail's money lands in the right purse, for every character (MW-DEV chunk W4: items of any world come out in any world, but a COD mail's in the form;
+        // MW-DEV chunk G4, Nathan's descope 2026-12-15, D3: but RO items and zeny only in Midgard)
+        if (HandleMailTake(player, session, packet) == true)
             return false;
         // An identity's look isn't a buff to cancel (it has no icon to click; this is for a macro or a made-up packet)
         if (packet.GetOpcode() == CMSG_CANCEL_AURA)
@@ -848,19 +1399,28 @@ public:
             if (ROWOW->IsWorldIdentityLookAura(player, spellID) == true)
                 return false;
         }
-        // The form's carried set (in the form, or out of it on the Ragnarok page): which item moves it takes.  On the page, anything else the character's
-        // own things are for puts them back on it first
-        if (ROWOW->IsROSetCarried(player) == true && IsItemMoveRefused(player, packet) == true)
+        // MW-DEV chunk W3b: the item moves of any character (RB4, and RB3 re-expressed: IsCarriedItemMoveRefused)
+        if (IsCarriedItemMoveRefused(player, packet) == true)
             return false;
-        if (ROWOW->IsInROForm(player) == false && IsViewingEndedBy(player, packet) == true)
-            ROWOW->StopViewingROSet(player);
         if (ROWOW->IsInROForm(player) == false)
         {
+            // MW-DEV stage 10 chunk 10.2 (research 15 R9): the client answers an action bar list with an empty button for each one it clears, and an
+            // answer that comes in just after a form ended belongs to that form's bar, not the character's: it would delete the character's button
+            if (packet.GetOpcode() == CMSG_SET_ACTION_BUTTON && player->GetGameFormEndedMSAgo() < ROWOW_FORM_END_ACTION_GUARD_IN_MS)
+            {
+                WorldPacket packetCopy(packet);
+                uint8 button = 0;
+                uint32 packedAction = 0;
+                packetCopy >> button >> packedAction;
+                if (packedAction == 0)
+                    return false;
+            }
             // auction_register's itemdb_canauction, for a character listing an RO item out of the form (in the form every auction is refused)
-            if (packet.GetOpcode() == CMSG_AUCTION_SELL_ITEM && IsAuctionSaleRestricted(player, packet) == true)
+            char const* auctionRefusal = packet.GetOpcode() == CMSG_AUCTION_SELL_ITEM ? GetAuctionSaleRefusal(player, packet) : nullptr;
+            if (auctionRefusal != nullptr)
             {
                 // The answer the handler gives an item that can't be traded, or the client's auction window waits for one and lists nothing more
-                ChatHandler(session).SendSysMessage("This item cannot be auctioned.");
+                ChatHandler(session).SendSysMessage(auctionRefusal);
                 session->SendAuctionCommandResult(0, AUCTION_SELL_ITEM, ERR_AUCTION_DATABASE_ERROR);
                 return false;
             }
@@ -898,7 +1458,8 @@ public:
                 if (item == nullptr || ROWOW->GetIdentityEquipPosition(*ROWOW->GetIdentity(player), item->GetGUID().GetCounter()) == 0)
                     return true;
                 ChatHandler(session).SendSysMessage("Take it off before destroying it.");
-                player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+                // MW-DEV chunk T430 (W4 Q2): the silent code, as EQUIP_ERR_NONE (59) shows "cannot be disenchanted" on this client
+                player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr);
                 return false;
             }
             case CMSG_SELL_ITEM:
@@ -965,7 +1526,8 @@ public:
             case CMSG_OPEN_ITEM:
             {
                 // A WoW item that opens can hold gold, and its loot window would pay that into the zeny purse.  No RO item opens this way, they run
-                // scripts.  The client holds the item locked until it hears about it
+                // scripts.  The client holds the item locked until it hears about it.  MW-DEV chunk W4 (T253, I-6): the silent code, as EQUIP_ERR_NONE (59)
+                // shows "cannot be disenchanted" on this client; SendNotInROFormMessage is the line
                 WorldPacket packetCopy(packet);
                 uint8 bag = 0;
                 uint8 slot = 0;
@@ -973,7 +1535,7 @@ public:
                 SendNotInROFormMessage(player);
                 if (Item* item = player->GetItemByPos(bag, slot))
                 {
-                    player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+                    player->SendEquipError(InventoryResult(ROWOW_EQUIP_ERR_SILENT), item, nullptr);
                     player->SendLootRelease(item->GetGUID());
                 }
                 return false;
@@ -994,8 +1556,8 @@ public:
                 return false;
             }
             // Money that would cross between zeny and the character's money, or pay for the character's things with zeny (plan section 8 item 13).
-            // Mail is the form's own (IsMailTakeRefused, OnPlayerCanSendMail), but a mail's text made into a letter is a WoW item
-            case CMSG_MAIL_CREATE_TEXT_ITEM:
+            // MW-DEV chunk W4 (RM9 removed): a mail's text made into a letter is let through, a WoW item stored where any item goes (the stock handler
+            // marks the mail copied before it stores the letter)
             case CMSG_AUCTION_SELL_ITEM:
             case CMSG_AUCTION_PLACE_BID:
             case CMSG_AUCTION_REMOVE_ITEM:
@@ -1044,6 +1606,15 @@ public:
             ROWOW->StatusDamaged(attacker, victim, damage);
             if (damage > 0)
                 ROWOW->UnitSkillCastCancel(victim, 2);
+            // MW-DEV chunk 18.32 (1832-PLAN R1, Q1): an RO hit is an RO fight for both sides' players (the identity override's combat: lock F, and
+            // mode 1's flip), which Warcraft's combat never sees.  Not passive damage (status_zap): a poison's tick, and an HP cost the character
+            // pays itself, are no fight.  Memory only, this map's thread.  Fix batch (1832-REVIEW S1): nor is damage with no attacker or from the
+            // victim itself (Player::EnvironmentalDamage's falls, drowning and lava, a self-hit of battle_fix_damage)
+            if (attacker != nullptr && attacker != victim)
+            {
+                ROWOW->NoteWorldIdentityROFight(attacker);
+                ROWOW->NoteWorldIdentityROFight(victim);
+            }
         }
         if (victim->IsCreature() == true)
             ROWOW->MobLogDamage(victim->ToCreature(), attacker, damage);
@@ -1133,23 +1704,9 @@ public:
         if (caster == nullptr || caster->IsPlayer() == false || ROWOW->IsInROForm(caster->ToPlayer()) == false)
             return;
         if (spell->m_CastItem != nullptr)
-        {
-            // ... but for what Midgard Worldwalker never opens, from the character's own items too (a hearthstone, a rocket boot)
-            if (ROWOW->IsWorldwalkerOpen(caster->ToPlayer()) == true && ROWOW->IsROItemTemplate(spell->m_CastItem->GetEntry()) == false
-                && ROWOW->IsCompanionPetCarrierUsableInROForm(caster->ToPlayer(), spell->m_CastItem->GetTemplate()) == false
-                && IsSpellRefusedWithWorldwalker(caster->ToPlayer(), spell->GetSpellInfo()) == true)
-                res = SPELL_FAILED_NOT_HERE;
+            return; // (OnPlayerCanCastItemUseSpell)
+        if (ROWOW->IsSpellKeptInROForm(spell->GetSpellInfo()) == true || ROWOW->IsIdentitySkillSpell(caster->ToPlayer(), spell->GetSpellInfo()->Id) == true)
             return;
-        }
-        if (ROWOW->IsSpellKeptInROForm(caster->ToPlayer(), spell->GetSpellInfo()) == true || ROWOW->IsIdentitySkillSpell(caster->ToPlayer(), spell->GetSpellInfo()->Id) == true)
-            return;
-        // Midgard Worldwalker: the character's own spells too, but for the ones the RO world has no place for (IsSpellRefusedWithWorldwalker)
-        if (ROWOW->IsWorldwalkerOpen(caster->ToPlayer()) == true)
-        {
-            if (IsSpellRefusedWithWorldwalker(caster->ToPlayer(), spell->GetSpellInfo()) == true)
-                res = SPELL_FAILED_NOT_HERE;
-            return;
-        }
         // A skill item (Abracadabra's pick) is cast at its own level without being learned (SkillCastAbraSkill)
         uint16 skillID = 0;
         uint16 skillLevel = 0;
@@ -1169,8 +1726,11 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
     SpellCastResult CheckTravel()
     {
         Player* player = GetCaster() != nullptr ? GetCaster()->ToPlayer() : nullptr;
+        // MW-DEV chunk RO-GCD-refusal (T515, T519): World Travel and World Return start the client's global cooldown, and the client skips
+        // RemoveStartCooldown for SPELL_FAILED_DONT_REPORT (Spell_C.cpp:6890 before :6932), leaving ~1.5 s of client-only GCD.  CUSTOM_ERROR with
+        // SPELL_CUSTOM_ERROR_NONE (0) resets it and shows no text: this relies on SPELL_FAILED_CUSTOM_ERROR_0 never being added to GlobalStrings.lua
         if (player == nullptr || ROWOW->IsEnabled == false)
-            return SPELL_FAILED_DONT_REPORT;
+            return SPELL_FAILED_CUSTOM_ERROR;
         Map* map = player->GetMap();
         if (map->IsDungeon() == true || map->IsBattlegroundOrArena() == true)
             return SPELL_FAILED_NOT_HERE;
@@ -1178,16 +1738,19 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
         if (ROWOW->IsROMap(player->GetMapId()) == false && ROWOW->HasRagnarokContent(player) == false)
         {
             ROWOW->SendRagnarokContentMissingMessage(player);
-            return SPELL_FAILED_DONT_REPORT;
+            return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal: the chat line is the only message; no client GCD left)
         }
-        // The way in is the character window's Ragnarok page (its Enter button, .ro enter), not the spell itself (an old action button, a macro)
-        if (ROWOW->IsROMap(player->GetMapId()) == false && ROWOW->IsWorldTravelRequested(player) == false)
+        // (R4, research 15e W.4, D643: cast from the book, a button or a macro in every world, as from the Ragnarok page's Enter; combat is the spell's
+        // attribute, refused by the core before this)
+        // Not on a boat or zeppelin: the way back is where the cast left from (OnPlayerBeforeTeleport), and a transport's spot is open sea or air
+        if (ROWOW->IsROMap(player->GetMapId()) == false && player->GetTransport() != nullptr)
         {
-            ChatHandler(player->GetSession()).SendSysMessage("Travel to Ragnarok Online from the Ragnarok page of your character window.");
-            return SPELL_FAILED_DONT_REPORT;
+            ChatHandler(player->GetSession()).SendSysMessage("You can't travel to Ragnarok Online from a boat or zeppelin. Wait until you are ashore.");
+            return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal: the chat line is the only message; no client GCD left)
         }
         ROWOWPosition destination;
-        if (ROWOW->GetWorldTravelDestination(player, destination) == false)
+        bool isExact = false;
+        if (ROWOW->GetWorldTravelDestination(player, destination, isExact) == false)
             return SPELL_FAILED_NOT_HERE;
         return SPELL_CAST_OK;
     }
@@ -1199,9 +1762,11 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
             return;
         ROWOW->GetIdentity(player)->WorldTravelRequestTick = 0;
         ROWOWPosition destination;
-        if (ROWOW->GetWorldTravelDestination(player, destination) == false)
+        bool isExact = false;
+        if (ROWOW->GetWorldTravelDestination(player, destination, isExact) == false)
             return;
-        player->TeleportTo(destination.MapID, destination.X, destination.Y, destination.Z, destination.O);
+        // A stored true id (the last or return position) is its own plane; home, the save point and the start point keep the traveller's (A1b)
+        player->TeleportTo(destination.MapID, destination.X, destination.Y, destination.Z, destination.O, isExact == true ? TELE_TO_EXACT_MAP : 0);
     }
 
     void Register() override
@@ -1222,6 +1787,30 @@ public:
         static ChatCommandTable identityCommandTable =
         {
             { "reset", HandleROIdentityResetCommand, SEC_GAMEMASTER, Console::No },
+        };
+
+        // MW-DEV chunk 31-B23 (B23-PLAN 11): the lent part of the selected player (or your own)
+        static ChatCommandTable lentCommandTable =
+        {
+            { "info", HandleROLentInfoCommand, SEC_GAMEMASTER, Console::No },
+            { "exp",  HandleROLentExpCommand,  SEC_GAMEMASTER, Console::No },
+        };
+
+        // MW-DEV chunk R1 (research 15e 4.4): the placement of the selected player's (or your own) Ragnarok identities; online only
+        static ChatCommandTable placementCommandTable =
+        {
+            { "list",   HandleROPlacementListCommand,   SEC_GAMEMASTER, Console::No },
+            { "run",    HandleROPlacementRunCommand,    SEC_GAMEMASTER, Console::No },
+            { "link",   HandleROPlacementLinkCommand,   SEC_GAMEMASTER, Console::No },
+            { "unlink", HandleROPlacementUnlinkCommand, SEC_GAMEMASTER, Console::No },
+            { "swap",   HandleROPlacementSwapCommand,   SEC_GAMEMASTER, Console::No },
+        };
+
+        // MW-DEV chunk W3a (research 19 section 3.4): read only, by name or guid, so the console reaches them (`mw gm`)
+        static ChatCommandTable carriedCommandTable =
+        {
+            { "list",  HandleROCarriedListCommand,  SEC_GAMEMASTER, Console::Yes },
+            { "check", HandleROCarriedCheckCommand, SEC_GAMEMASTER, Console::Yes },
         };
 
         static ChatCommandTable npcCommandTable =
@@ -1262,6 +1851,7 @@ public:
         static ChatCommandTable roCommandTable =
         {
             { "sync",     HandleROSyncCommand,   SEC_PLAYER,     Console::No },
+            { "status",   HandleROStatusCommand, SEC_PLAYER,     Console::No }, // MW-DEV chunk R7a: SEC_PLAYER (a player account must reach it)
             { "hair",     HandleROHairCommand,   SEC_PLAYER,     Console::No },
             { "approachpath", HandleROApproachPathCommand, SEC_PLAYER, Console::No },
             { "view",     HandleROViewCommand,   SEC_PLAYER,     Console::No },
@@ -1274,8 +1864,8 @@ public:
             { "hidelook", HandleROHideLookCommand, SEC_PLAYER,   Console::No },
             { "enter",    HandleROEnterCommand,  SEC_PLAYER,     Console::No },
             { "content",  HandleROContentCommand, SEC_GAMEMASTER, Console::Yes },
-            { "slot",     HandleROSlotCommand,   SEC_PLAYER,     Console::No },
-            { "slotname", HandleROSlotNameCommand, SEC_PLAYER,   Console::No },
+            { "pendingmail", HandleROPendingMailCommand, SEC_ADMINISTRATOR, Console::Yes }, // MW-DEV4 O-295 (2): offline only, writes mail
+            { "wornmigrate", HandleROWornMigrateCommand, SEC_ADMINISTRATOR, Console::Yes }, // MW-DEV4 chunk R8b-5: dry run, or mark online characters
             { "statup",   HandleROStatUpCommand, SEC_PLAYER,     Console::No },
             { "pet",      HandleROPetCommand,    SEC_PLAYER,     Console::No },
             { "hom",      HandleROHomCommand,    SEC_PLAYER,     Console::No },
@@ -1305,8 +1895,6 @@ public:
             { "petmake",  HandleROPetMakeCommand, SEC_GAMEMASTER, Console::No },
             { "petloot",  HandleROPetLootCommand, SEC_GAMEMASTER, Console::No },
             { "pettamerate", HandleROPetTameRateCommand, SEC_GAMEMASTER, Console::No },
-            { "wear",     HandleROWearCommand,   SEC_PLAYER,     Console::No },
-            { "takeoff",  HandleROTakeOffCommand, SEC_PLAYER,    Console::No },
             { "identify", HandleROIdentifyCommand, SEC_PLAYER,   Console::No },
             { "cardlist", HandleROCardListCommand, SEC_PLAYER,   Console::No },
             { "compound", HandleROCompoundCommand, SEC_PLAYER,   Console::No },
@@ -1315,6 +1903,7 @@ public:
             { "cardremove", HandleROCardRemoveCommand, SEC_PLAYER, Console::No },
             { "skillup",  HandleROSkillUpCommand, SEC_PLAYER,    Console::No },
             { "skillplan", HandleROSkillPlanCommand, SEC_PLAYER, Console::No },
+            { "lentplan", HandleROLentPlanCommand, SEC_PLAYER, Console::No }, // MW-DEV chunk 31-B23
             { "skills",   HandleROSkillsCommand, SEC_PLAYER,     Console::No },
             { "cart",     HandleROCartCommand,   SEC_PLAYER,     Console::No },
             { "cartadd",  HandleROCartAddCommand, SEC_PLAYER,    Console::No },
@@ -1389,6 +1978,9 @@ public:
             { "sclist",   HandleROStatusChangeListCommand, SEC_GAMEMASTER, Console::No },
             { "striprate", HandleROStripRateCommand, SEC_GAMEMASTER, Console::No },
             { "identity", identityCommandTable },
+            { "lent",     lentCommandTable },
+            { "placement", placementCommandTable },
+            { "carried",  carriedCommandTable },
             { "npc",      npcCommandTable },
             { "quest",    questCommandTable },
             { "room",     roomCommandTable },
@@ -1401,6 +1993,24 @@ public:
         return commandTable;
     }
 
+    static bool HandleROStatusCommand(ChatHandler* handler, Tail /*ignored*/)
+    {
+        // MW-DEV chunk R7a fix batch (R7a-REVIEW N3): any text after it is taken and ignored (Tail), so the command is true on every input and never
+        // prints the .ro help
+        // MW-DEV chunk R7a (R7a-PLAN Answers, Lane UI Q5; R7a-DESIGN-CHECK M1, M2): the addon-free status request.  FrameXML sends it once per login (on the
+        // core's addon command channel: SendAddonMessage("AzerothCore", "i<4-char counter>ro status", "WHISPER", <self>), only when no ROWOWSTATUS came
+        // first.  Its only reply of its own is the ROWOWSTATUS addon message (SendROStatusToClient), and only when there is one to send; every realm gets it,
+        // so it is SILENT on every other path: true always (false would print the .ro help), no refusal helper, no line, the module checked first.  On the
+        // addon channel the core still answers "a" and "o" under the AzerothCore prefix, never in chat.  Read-only and idempotent: memory only (never
+        // GetIdentity, no database), and twice gives the same message
+        WorldSession* session = handler->GetSession();
+        Player* player = session != nullptr ? session->GetPlayer() : nullptr;
+        if (player == nullptr || ROWOW->IsEnabled == false)
+            return true;
+        ROWOW->SendROStatusToClient(player, true); // Sends nothing for no identity in memory, the empty one, an unmade one or an unseated class
+        return true;
+    }
+
     static bool HandleROSyncCommand(ChatHandler* handler)
     {
         // The RO_Identity addon asks for the form state once it's loaded (after a login or a reload of the interface)
@@ -1408,17 +2018,20 @@ public:
         if (player == nullptr)
             return false;
         ROWOW->SendROFormStateToClient(player);
-        ROWOW->SendROStatusToClient(player);
+        ROWOW->SendROStatusToClient(player, true); // MW-DEV chunk R7a: a request (out of the form, one compute a second at most)
         ROWOW->SendHairToClient(player);
         ROWOW->SendSavePlaceToClient(player, true); // The tooltips' "Your save is in" (ROWOW_ReturnTether.cpp; a command is the world thread)
         ROWOW->SendReturnTetherToClient(player, true); // ... and the return tether's place, on its aura's tooltip
         ROWOW->SendFamilyToClient(player); // The Ragnarok page's family (ROWOW_Family.cpp)
         ROWOW->SendJobNamesToClient(player); // The jobs' names, for the unit tooltip (ROWOW_WorldIdentity.cpp)
+        ROWOW->SendROSkillViewCapability(player); // MW-DEV chunk 35-R1b: "ROWOWSKILLVIEW<tab>C<tab>1", .ro skills <classKey> is answered (module on only)
         if (ROWOWIdentity* spCostIdentity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity"))
+        {
             spCostIdentity->IsSkillSPCostsSent = false; // The skills' SP costs again, at the next update (UpdateSkillSPCosts)
+            ROWOW->SendLentTreesToClient(player, *spCostIdentity, true); // MW-DEV chunk 31-B23 (B23-PLAN 8.1): the lent tree (or an empty one) and ROWOWTREES
+        }
         if (ROWOW->IsInROForm(player) == true)
         {
-            ROWOW->SendEquipmentToClient(player, *ROWOW->GetIdentity(player), true);
             ROWOW->SendItemCardsToClient(player, *ROWOW->GetIdentity(player), true);
             ROWOW->SendSkillsToClient(player, *ROWOW->GetIdentity(player), true);
             ROWOW->SendSpiritBallsToClient(player);
@@ -1506,7 +2119,7 @@ public:
     static bool HandleROQuestListCommand(ChatHandler* handler)
     {
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->SendQuestsToClient(player);
         return true;
@@ -1516,7 +2129,7 @@ public:
     {
         // clif_parse_questStateAck: an active quest made inactive or back
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->QuestUpdateStatus(player, questID, isActive != 0 ? ROWOW_QUEST_STATE_ACTIVE : ROWOW_QUEST_STATE_INACTIVE);
         return true;
@@ -1525,7 +2138,7 @@ public:
     static bool HandleROQuestSetCommand(ChatHandler* handler, uint32 questID)
     {
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         handler->PSendSysMessage("setquest {}: {}", questID, ROWOW->QuestAdd(player, questID) == 0 ? "given" : "refused (unknown, or already in the log)");
         return true;
@@ -1534,7 +2147,7 @@ public:
     static bool HandleROQuestCompleteCommand(ChatHandler* handler, uint32 questID)
     {
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         handler->PSendSysMessage("completequest {}: {}", questID, ROWOW->QuestUpdateStatus(player, questID, ROWOW_QUEST_STATE_COMPLETE) == 0 ? "complete" : "not active");
         return true;
@@ -1543,7 +2156,7 @@ public:
     static bool HandleROQuestEraseCommand(ChatHandler* handler, uint32 questID)
     {
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         handler->PSendSysMessage("erasequest {}: {}", questID, ROWOW->QuestDelete(player, questID) == 0 ? "erased" : "not in the log");
         return true;
@@ -1552,7 +2165,7 @@ public:
     static bool HandleROQuestCheckCommand(ChatHandler* handler, uint32 questID)
     {
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOWIdentity const& identity = *ROWOW->GetIdentity(player);
         handler->PSendSysMessage("checkquest {}: HAVEQUEST {}, PLAYTIME {}, HUNTING {}", questID, ROWOW->QuestCheck(identity, questID, ROWOW_QUEST_CHECK_HAVEQUEST),
@@ -1560,53 +2173,176 @@ public:
         return true;
     }
 
+    // MW-DEV chunk 31-B23 (B23-PLAN 8.2; OUTOFFORM H1, H4; design check S6): the body's tree is spent anywhere it can be spent now (CanSpendROSkillsNow:
+    // made, the active Ragnarok class's, nothing waiting; no form term, O-140).  Else one line (QI5's), and the trees again only when the body is the
+    // active seat's (GetROStatusClassKey: a body a swap still waits to replace would be filed under the wrong key).  Null when refused
+    static ROWOWIdentity* GetSpendableBodyOrRefuse(ChatHandler* handler, Player* player)
+    {
+        if (IsModuleOffRefused(handler) == true || player == nullptr)
+            return nullptr;
+        ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+        bool const isLoaded = body != nullptr && body->IsLoaded == true && body->AreRowsLoaded == true;
+        if (isLoaded == true && ROWOW->CanSpendROSkillsNow(player, *body) == true)
+            return body;
+        handler->SendErrorMessage("Your Ragnarok skills can't be changed right now.");
+        SendTreesAgain(player, body);
+        return nullptr;
+    }
+
+    // MW-DEV chunk 31-B23: both trees and ROWOWTREES again (a refusal's, a plan's end), only for a made body that is the active seat's (design check S6)
+    static void SendTreesAgain(Player* player, ROWOWIdentity* body)
+    {
+        if (player == nullptr || body == nullptr || body->IsLoaded == false || body->AreRowsLoaded == false || body->Exists == false || body->IdentityID == 0 ||
+            ROWOWMod::GetROStatusClassKey(player, *body) == 0)
+            return;
+        ROWOW->SendSkillsToClient(player, *body, true);
+        ROWOW->SendLentTreesToClient(player, *body, true);
+    }
+
+    // A plan, "<skill ID>:<levels>,..." with the needed skills first, raised level by level on the target (the body or its lent part) until the first
+    // refused level.  MW-DEV chunk 31-B23 (design check N4): the tree per level (PCSkillUp), the refresh and the sends once at the end.  True when no
+    // level was refused.  Fix batch (B23-REVIEW-SERVER N9): a malformed entry (no "id:levels", skill 0) is a refusal too, so .ro lentplan says so
+    static bool RaiseSkillPlan(Player* player, ROWOWIdentity& target, std::string const& planText)
+    {
+        bool isRefused = false;
+        bool isRaised = false;
+        for (std::string_view entryText : Acore::Tokenize(planText, ',', false))
+        {
+            std::vector<std::string_view> fields = Acore::Tokenize(entryText, ':', false);
+            uint16 skillID = fields.size() == 2 ? uint16(strtoul(std::string(fields[0]).c_str(), nullptr, 10)) : 0;
+            uint32 levelCount = fields.size() == 2 ? uint32(strtoul(std::string(fields[1]).c_str(), nullptr, 10)) : 0;
+            if (skillID == 0)
+            {
+                isRefused = true;
+                break;
+            }
+            for (uint32 levelIndex = 0; levelIndex < levelCount && isRefused == false; levelIndex++)
+            {
+                isRefused = ROWOW->PCSkillUp(player, target, skillID) == false;
+                isRaised = isRaised == true || isRefused == false;
+            }
+            if (skillID == 0 || isRefused == true)
+                break;
+        }
+        if (isRaised == true)
+            ROWOW->RefreshROForm(player); // In the form the spells and the window; out of it the status (R7a)
+        return isRefused == false;
+    }
+
     static bool HandleROSkillUpCommand(ChatHandler* handler, std::string skillName)
     {
-        // The Skill window's + buttons: one more level of a skill (by skill_db Name or ID), for a skill point (rAthena's clif_parse_SkillUp)
+        // The Skill window's + buttons: one more level of a skill (by skill_db Name or ID), for a skill point (rAthena's clif_parse_SkillUp).  MW-DEV chunk
+        // 31-B23 (B23-PLAN 8.2, OUTOFFORM H5): in or out of the form; the tree is sent after a success too
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        ROWOWIdentity* body = GetSpendableBodyOrRefuse(handler, player);
+        if (body == nullptr)
             return false;
         uint16 skillID = ROWOW->GetSkillIDByName(skillName);
         if (skillID == 0)
             skillID = uint16(strtoul(skillName.c_str(), nullptr, 10));
-        if (ROWOW->PCSkillUp(player, skillID) == false)
-            ROWOW->SendSkillsToClient(player, *ROWOW->GetIdentity(player), true); // Refused: the window shows the tree again
+        if (ROWOW->PCSkillUp(player, *body, skillID) == true)
+            ROWOW->RefreshROForm(player);
+        ROWOW->SendSkillsToClient(player, *body, true); // Refused: the window shows the tree again; raised: the new tree (in and out of the form)
         return true;
     }
 
     static bool HandleROSkillPlanCommand(ChatHandler* handler, std::string planText)
     {
         // The Skill window's Apply: the skill points it planned, "<skill ID>:<levels>,..." with the needed skills first, each level raised as
-        // .ro skillup raises it (one command, as one chat line per level would trip the chat flood limit).  It stops at the first refused level
+        // .ro skillup raises it (one command, as one chat line per level would trip the chat flood limit).  It stops at the first refused level.
+        // MW-DEV chunk 31-B23 (B23-PLAN 8.2): the body's, in or out of the form
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        ROWOWIdentity* body = GetSpendableBodyOrRefuse(handler, player);
+        if (body == nullptr)
             return false;
-        bool isRefused = false;
-        for (std::string_view entryText : Acore::Tokenize(planText, ',', false))
-        {
-            std::vector<std::string_view> fields = Acore::Tokenize(entryText, ':', false);
-            uint16 skillID = fields.size() == 2 ? uint16(strtoul(std::string(fields[0]).c_str(), nullptr, 10)) : 0;
-            uint32 levelCount = fields.size() == 2 ? uint32(strtoul(std::string(fields[1]).c_str(), nullptr, 10)) : 0;
-            for (uint32 levelIndex = 0; levelIndex < levelCount && isRefused == false; levelIndex++)
-                isRefused = ROWOW->PCSkillUp(player, skillID) == false;
-            if (skillID == 0 || isRefused == true)
-                break;
-        }
-        ROWOW->SendSkillsToClient(player, *ROWOW->GetIdentity(player), true);
+        RaiseSkillPlan(player, *body, planText);
+        ROWOW->SendSkillsToClient(player, *body, true);
         return true;
     }
 
+    static bool HandleROLentPlanCommand(ChatHandler* handler, uint32 classKey, std::string planText)
+    {
+        // MW-DEV chunk 31-B23 (B23-PLAN 8.3): the lent tree's Apply (the Progression screen's Secondary row), "<skill ID>:<levels>,..." as .ro skillplan,
+        // on the seated Secondary named by its record key only (the client never names an identity: a stale window fails the key test).  Accepted only
+        // while the lent tree can be spent now (CanSpendLentSkillsNow); else, or at the first refused level, one line, and both trees again
+        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
+        if (IsModuleOffRefused(handler) == true || player == nullptr)
+            return false;
+        ROWOWIdentity* body = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+        bool const isLoaded = body != nullptr && body->IsLoaded == true && body->AreRowsLoaded == true;
+        if (isLoaded == false || ROWOW->CanSpendLentSkillsNow(player, *body) == false || ROWOW->GetLiveLentClassKey(player, *body) != classKey)
+        {
+            handler->SendErrorMessage("Your Ragnarok skills can't be changed right now.");
+            SendTreesAgain(player, body);
+            return false;
+        }
+        if (RaiseSkillPlan(player, *body->Lent, planText) == false)
+            handler->SendSysMessage("Your Ragnarok skills can't be changed right now.");
+        SendTreesAgain(player, body);
+        return true;
+    }
+
+    // MW-DEV chunk RO-H1b (R3-PROOF F-1, W3b-PHASEB-PROOF-W2b F-7): a command refused for the identity in use says why, and that line is the reply
+    // (SetSentErrorMessage: no core USAGE lines after it).  The empty identity (R3, ID 0) has its own line; the player's own or a GM's target
+    // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW S1): read only, never loaded here (GetIdentity's load puts a world equipment set in use, and the
+    // next save writes its rows): with the module on, every logged-in character's identity is loaded at login; one not loaded yet is not "empty"
+    static ROWOWIdentity const* GetLoadedIdentity(Player const* player)
+    {
+        ROWOWIdentity const* identity = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+        return identity != nullptr && identity->IsLoaded == true && identity->AreRowsLoaded == true ? identity : nullptr;
+    }
+
+    static bool IsEmptyIdentityInUse(Player const* player)
+    {
+        ROWOWIdentity const* identity = GetLoadedIdentity(player);
+        return identity != nullptr && identity->IdentityID == 0;
+    }
+
+    // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW S1): with the module off, this line first, and no identity is touched
+    static bool IsModuleOffRefused(ChatHandler* handler)
+    {
+        if (ROWOW->IsEnabled == true)
+            return false;
+        handler->SendErrorMessage("Ragnarok Online is off on this realm.");
+        return true;
+    }
+
+    static void SendEmptyIdentityRefusal(ChatHandler* handler, Player const* player)
+    {
+        if (handler->GetSession() != nullptr && handler->GetSession()->GetPlayer() == player)
+            handler->SendErrorMessage("No Ragnarok Online character is in use.");
+        else
+            handler->SendErrorMessage("{} has no Ragnarok Online character in use.", player->GetName());
+    }
+
+    // True in the form; else the refusal is sent (MW-DEV chunk RO-H1b, R3-PROOF F-1)
+    static bool IsFormPlayerOrRefuse(ChatHandler* handler, Player* player)
+    {
+        if (IsModuleOffRefused(handler) == true)
+            return false;
+        if (player != nullptr && ROWOW->IsInROForm(player) == true)
+            return true;
+        if (player != nullptr && IsEmptyIdentityInUse(player) == true)
+            SendEmptyIdentityRefusal(handler, player);
+        else if (player != nullptr && (handler->GetSession() == nullptr || handler->GetSession()->GetPlayer() != player))
+            handler->SendErrorMessage("{} is not in the Ragnarok Online world.", player->GetName());
+        else
+            handler->SendErrorMessage("Only in the Ragnarok Online world.");
+        return false;
+    }
+
+    // The player in the form, else null with the refusal sent (MW-DEV chunk RO-H1b, R3-PROOF F-1)
     static Player* GetFormPlayer(ChatHandler* handler)
     {
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        return (player != nullptr && ROWOW->IsInROForm(player) == true) ? player : nullptr;
+        return IsFormPlayerOrRefuse(handler, player) == true ? player : nullptr;
     }
 
     static bool HandleROPetCommand(ChatHandler* handler, uint32 menuNum)
     {
         // The pet window's menu (clif_parse_PetMenu): 0 status, 1 feed, 2 performance, 3 return to egg, 4 take the accessory off
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->PetMenu(player, int32(menuNum));
         return true;
@@ -1616,7 +2352,7 @@ public:
     {
         // The homunculus window's menu (clif_parse_HomMenu): 0 information, 1 feed, 2 delete
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->HomMenu(player, int32(menuNum));
         return true;
@@ -1626,7 +2362,7 @@ public:
     {
         // The homunculus window's rename (clif_parse_ChangeHomunculusName)
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->HomChangeName(player, std::string(name));
         return true;
@@ -1636,7 +2372,7 @@ public:
     static bool HandleFollowerOrder(ChatHandler* handler, int32 followerType, std::string_view order)
     {
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         if (order == "follow")
             ROWOW->FollowerOrderFollow(player, followerType);
@@ -1665,7 +2401,7 @@ public:
     {
         // A skill of the homunculus window, on the selected unit (the master for a support skill, itself for a self skill)
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->FollowerOrderSkill(player, ROWOW_BL_HOM, uint16(skillID), uint16(skillLevel), player->GetSelectedUnit());
         return true;
@@ -1674,7 +2410,7 @@ public:
     static bool HandleROMerSkillCommand(ChatHandler* handler, uint32 skillID, uint32 skillLevel)
     {
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->FollowerOrderSkill(player, ROWOW_BL_MER, uint16(skillID), uint16(skillLevel), player->GetSelectedUnit());
         return true;
@@ -1684,9 +2420,14 @@ public:
     {
         // pc_skillup's homunculus branch
         Player* player = handler->GetSession()->GetPlayer();
-        ROWOWHomunData* hd = ROWOW->IsInROForm(player) == true ? ROWOW->GetHomunculus(player) : nullptr;
-        if (hd == nullptr)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
+        ROWOWHomunData* hd = ROWOW->GetHomunculus(player);
+        if (hd == nullptr)
+        {
+            handler->SendErrorMessage("No homunculus is out.");
+            return false;
+        }
         ROWOW->HomSkillUp(player, *hd, uint16(skillID));
         return true;
     }
@@ -1695,9 +2436,14 @@ public:
     {
         // clif_parse_configuration's CONFIG_HOMUNCULUS_AUTOFEED
         Player* player = handler->GetSession()->GetPlayer();
-        ROWOWHomunData* hd = ROWOW->IsInROForm(player) == true ? ROWOW->GetHomunculus(player) : nullptr;
-        if (hd == nullptr || ROWOW->BattleConfig.FeatureHomunculusAutofeed == 0)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
+        ROWOWHomunData* hd = ROWOW->GetHomunculus(player);
+        if (hd == nullptr || ROWOW->BattleConfig.FeatureHomunculusAutofeed == 0)
+        {
+            handler->SendErrorMessage(hd == nullptr ? "No homunculus is out." : "Homunculus autofeed is off on this server.");
+            return false;
+        }
         hd->IsAutoFeed = isOn != 0;
         ROWOW->ClifHomInfo(player);
         return true;
@@ -1712,7 +2458,10 @@ public:
             return ROWOW->HomGMSetClass(player, uint32(value));
         ROWOWHomunData* hd = identity->Homunculus.get();
         if (hd == nullptr)
+        {
+            handler->SendErrorMessage("No homunculus."); // MW-DEV chunk RO-H1b (R3-PROOF F-1)
             return false;
+        }
         if (field == "evolve")
             return ROWOW->HomEvolution(player, *hd);
         if (field == "level")
@@ -1762,7 +2511,10 @@ public:
         ROWOWHomunData* hd = ROWOW->GetHomunculus(player);
         ROWOWHomunculusDB const* db = ROWOW->GetHomunculusDBForTest(classID);
         if (hd == nullptr || db == nullptr)
+        {
+            handler->SendErrorMessage(hd == nullptr ? "No homunculus is out." : "No such homunculus class."); // MW-DEV chunk RO-H1b (R3-PROOF F-1)
             return false;
+        }
         hd->DB = db;
         hd->ClassID = classID;
         hd->Level = level;
@@ -1787,7 +2539,10 @@ public:
         Player* player = handler->GetSession()->GetPlayer();
         ROWOWHomunData* hd = ROWOW->GetHomunculus(player);
         if (hd == nullptr)
+        {
+            handler->SendErrorMessage("No homunculus is out."); // MW-DEV chunk RO-H1b (R3-PROOF F-1)
             return false;
+        }
         hd->Skills[uint16(skillID)] = uint16(skillLevel);
         ROWOW->HomGMRefresh(player, *hd);
         return true;
@@ -1802,7 +2557,7 @@ public:
         Creature* md = fd != nullptr ? ROWOW->GetFollowerCreature(player, *fd) : nullptr;
         if (md == nullptr || mob == nullptr || ROWOW->GetROMobID(mob) == 0)
         {
-            handler->SendSysMessage("Select an RO monster, with the homunculus or mercenary out.");
+            handler->SendErrorMessage("Select an RO monster, with the homunculus or mercenary out.");
             return false;
         }
         bool isHomunculus = followerType == ROWOW_BL_HOM;
@@ -1833,8 +2588,13 @@ public:
     {
         // clif_parse_mercenary_action's delete
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false || ROWOW->GetMercenary(player) == nullptr)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
+        if (ROWOW->GetMercenary(player) == nullptr)
+        {
+            handler->SendErrorMessage("No mercenary is out.");
+            return false;
+        }
         ROWOW->MercenaryDelete(player, 2);
         return true;
     }
@@ -1869,7 +2629,7 @@ public:
     {
         // The pet window's rename (clif_parse_ChangePetName)
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->PetChangeName(player, std::string(name));
         return true;
@@ -1924,9 +2684,11 @@ public:
             Player* member = ROWOW->FindIdentityPlayer(identityID, false);
             return fmt::format("{} ({}, {})", identityID, name.empty() == false ? name : std::string("?"), member != nullptr ? "online" : "away");
         };
-        handler->PSendSysMessage("{} RO identity {} (slot {}): partner {}, father {}, mother {}, child {}{}; wearing a wedding ring: {}", player->GetName(),
-            identity->IdentityID, identity->Slot, describe(family.PartnerID), describe(family.FatherID), describe(family.MotherID), describe(family.ChildID),
-            family.IsRingRemovalPending == true ? ", ring removal pending" : "", ROWOW->IsWearingWeddingRing(player) == true ? "yes" : "no");
+        // (MW-DEV chunk R3, R3-PLAN P17: the identity by its ID, or none in use: the empty identity; no save slot any more)
+        handler->PSendSysMessage("{} RO identity {}: partner {}, father {}, mother {}, child {}{}; wearing a wedding ring: {}", player->GetName(),
+            identity->IdentityID != 0 ? fmt::format("{}", identity->IdentityID) : std::string("none in use"), describe(family.PartnerID), describe(family.FatherID),
+            describe(family.MotherID), describe(family.ChildID), family.IsRingRemovalPending == true ? ", ring removal pending" : "",
+            ROWOW->IsWearingWeddingRing(player) == true ? "yes" : "no");
         return true;
     }
 
@@ -1934,7 +2696,7 @@ public:
     {
         // The pet window's pick of an egg (clif_parse_SelectEgg)
         Player* player = handler->GetSession()->GetPlayer();
-        if (ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->PetSelectEgg(player, itemGUID);
         return true;
@@ -1947,7 +2709,7 @@ public:
         ROWOWPetData* pd = ROWOW->GetPet(player);
         if (pd == nullptr)
         {
-            handler->SendSysMessage("No pet is out.");
+            handler->SendErrorMessage("No pet is out.");
             return false;
         }
         if (kind == "hungry")
@@ -1968,13 +2730,27 @@ public:
     static bool HandleROPetMakeCommand(ChatHandler* handler, uint32 mobID)
     {
         // GM: the script command makepet, an egg of the monster's pet
+        if (IsModuleOffRefused(handler) == true) // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW S1): first; PetCreateEgg would load the identity
+            return false;
         auto petIter = ROWOW->PetsByMobID.find(mobID);
         if (petIter == ROWOW->PetsByMobID.end())
         {
-            handler->SendSysMessage("That monster isn't a pet.");
+            handler->SendErrorMessage("That monster isn't a pet.");
             return false;
         }
-        return ROWOW->PetCreateEgg(handler->GetSession()->GetPlayer(), petIter->second);
+        // MW-DEV chunk RO-H1b (R3-PROOF F-1): PetCreateEgg makes nothing for the empty identity, and its other refusals send no line of their own
+        Player* player = handler->GetSession()->GetPlayer();
+        if (IsEmptyIdentityInUse(player) == true)
+        {
+            SendEmptyIdentityRefusal(handler, player);
+            return false;
+        }
+        if (ROWOW->PetCreateEgg(player, petIter->second) == false)
+        {
+            handler->SendErrorMessage("No egg was made.");
+            return false;
+        }
+        return true;
     }
 
     static bool HandleROPetLootCommand(ChatHandler* handler, int32 max)
@@ -1993,7 +2769,7 @@ public:
         auto petIter = ROWOW->PetsByMobID.find(ROWOW->GetROMobID(md));
         if (petIter == ROWOW->PetsByMobID.end())
         {
-            handler->SendSysMessage("That monster isn't a pet.");
+            handler->SendErrorMessage("That monster isn't a pet.");
             return false;
         }
         int32 rate = ROWOW->PetCatchRate(handler->GetSession()->GetPlayer(), petIter->second, md);
@@ -2031,8 +2807,13 @@ public:
     {
         // A cart item taken back into the bags (clif_parse_GetItemFromCart)
         Player* player = GetFormPlayer(handler);
-        if (player == nullptr || ROWOW->PCIsCartOn(player) == false || cartSlot >= ROWOW_MAX_CART)
+        if (player == nullptr)
             return false;
+        if (ROWOW->PCIsCartOn(player) == false || cartSlot >= ROWOW_MAX_CART)
+        {
+            handler->SendErrorMessage("No cart is on, or no such cart slot."); // MW-DEV chunk RO-H1b (R3-PROOF F-1)
+            return false;
+        }
         ROWOW->PCGetItemFromCart(player, int32(cartSlot), int32(amount.value_or(ROWOW->GetIdentity(player)->CartItems[cartSlot].Count)));
         return true;
     }
@@ -2041,10 +2822,18 @@ public:
     {
         // clif_parse_ChangeCart: Change Cart picks a look its base level allows (2 above 40, 3 above 65, 4 above 80, 5 above 90)
         Player* player = GetFormPlayer(handler);
-        if (player == nullptr || ROWOW->PCIsCartOn(player) == false)
+        if (player == nullptr)
             return false;
+        if (ROWOW->PCIsCartOn(player) == false)
+        {
+            handler->SendErrorMessage("No cart is on."); // MW-DEV chunk RO-H1b (R3-PROOF F-1)
+            return false;
+        }
         if (ROWOW->PCCheckSkill(player, ROWOW_SKILL_MC_CHANGECART) <= 0 && ROWOW->PCCheckSkill(player, ROWOW_SKILL_MC_CARTDECORATE) <= 0)
+        {
+            handler->SendErrorMessage("You don't know Change Cart."); // MW-DEV chunk RO-H1b (R3-PROOF F-1)
             return false;
+        }
         uint32 baseLevel = ROWOW->GetIdentity(player)->BaseLevel;
         if ((type == 5 && baseLevel > 90) || (type == 4 && baseLevel > 80) || (type == 3 && baseLevel > 65) || (type == 2 && baseLevel > 40) || type == 1)
             ROWOW->PCSetCart(player, int32(type));
@@ -2071,7 +2860,7 @@ public:
     {
         // rAthena's @spiritball: the selected player (or the player) has that many Spirit Spheres, which stay (as the oracle's runs set them)
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         number = std::min<uint32>(number, ROWOW_MAX_SPIRITBALL);
         ROWOW->PCDelSpiritBall(player, ROWOW->PCGetSpiritBall(player), 1);
@@ -2087,7 +2876,7 @@ public:
         // A Peco breeder's (the script command setriding, R8; rAthena's @mount toggles): mounts a Peco (it needs Riding) or, with 0,
         // dismounts it
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->PCSetRiding(player, flag.value_or(1) != 0);
         handler->PSendSysMessage("{} {}.", player->GetName(), ROWOW->PCIsRiding(player) == true ? "rides a Peco Peco" :
@@ -2100,7 +2889,7 @@ public:
         // The Hunter guild's falcon breeder (the script command setfalcon, R8; rAthena's @falcon toggles): a falcon (it needs Falconry Mastery)
         // or, with 0, none
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->PCSetFalcon(player, flag.value_or(1) != 0);
         handler->PSendSysMessage("{} {}.", player->GetName(), ROWOW->PCIsFalcon(player) == true ? "has a falcon" :
@@ -2132,7 +2921,7 @@ public:
         ROWOWNpc const* npc = name.empty() == true ? ROWOW->GetCreatureNpc(handler->getSelectedCreature()) : ROWOW->GetNpcByName(name, ROWOW->GetUnitMapKey(player));
         if (npc == nullptr || npc->Script == nullptr)
         {
-            handler->SendSysMessage("No such script NPC (give its name, or select its creature).");
+            handler->SendErrorMessage("No such script NPC (give its name, or select its creature).");
             return false;
         }
         handler->PSendSysMessage("Talking to {} ({}:{}).", npc->FullName, npc->SourceFile, npc->SourceLine);
@@ -2190,10 +2979,13 @@ public:
     static bool HandleRONpcEventCommand(ChatHandler* handler, Tail eventNameText)
     {
         std::string eventName(eventNameText); // NPC names can have spaces
-        // donpcevent "<NPC>::<label>", run at the next world update with no player
-        if (ROWOW->QueueNpcEvent(eventName) == false)
+        // donpcevent "<NPC>::<label>", run at the next world update with no player.  MW-DEV4 T1261 (gap G4, I9, ruling Q3): on the GM's own
+        // map's plane (the console, or a GM with no character: physical)
+        Player* gmPlayer = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
+        uint8 plane = gmPlayer != nullptr ? MapWorlds::GetPlaneOfMap(gmPlayer->GetMapId()) : uint8(MAP_PLANE_PHYSICAL);
+        if (ROWOW->QueueNpcEvent(eventName, plane) == false)
         {
-            handler->SendSysMessage("No such NPC event.");
+            handler->SendErrorMessage("No such NPC event.");
             return false;
         }
         handler->PSendSysMessage("Queued {}.", eventName);
@@ -2215,7 +3007,7 @@ public:
             std::map<std::string, uint32> countsByEvent;
             std::lock_guard<std::mutex> lock(ROWOW->NpcStateMutex);
             for (auto const& scriptMobByGUID : ROWOW->ScriptMobsByGUID)
-                if (ROWOW->GetMapIDOfMapKey(scriptMobByGUID.second.MapID) == player->GetMapId()) // (a map key)
+                if (scriptMobByGUID.second.TrueMapID == player->GetMapId()) // (the Map it is on: an astral twin lists its own)
                     countsByEvent[scriptMobByGUID.second.Event]++;
             for (auto const& countByEvent : countsByEvent)
                 handler->PSendSysMessage("{}: {}", countByEvent.first, countByEvent.second);
@@ -2226,7 +3018,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(ROWOW->NpcStateMutex);
             for (auto const& scriptMobByGUID : ROWOW->ScriptMobsByGUID)
-                if (ROWOW->GetMapIDOfMapKey(scriptMobByGUID.second.MapID) == player->GetMapId() && (text.empty() == true || scriptMobByGUID.second.Event == text))
+                if (scriptMobByGUID.second.TrueMapID == player->GetMapId() && (text.empty() == true || scriptMobByGUID.second.Event == text))
                     mobGUIDs.push_back(scriptMobByGUID.first);
         }
         for (ObjectGuid const& mobGUID : mobGUIDs)
@@ -2251,13 +3043,15 @@ public:
         ROWOWNpc const* npc = ROWOW->GetNpcByName(std::string(name));
         if (npc == nullptr)
         {
-            handler->SendSysMessage("No such NPC.");
+            handler->SendErrorMessage("No such NPC.");
             return false;
         }
         std::lock_guard<std::mutex> lock(ROWOW->NpcStateMutex);
-        handler->PSendSysMessage("{} (id {}): {} {},{} span {},{}; enabled {}, hidden {}, timer {} at {}, touching {}, waiting room {}", npc->FullName, npc->ID,
-            npc->MapName, npc->X, npc->Y, npc->TriggerSpanX, npc->TriggerSpanY, npc->IsEnabled, npc->IsHidden, npc->Timer.IsRunning, npc->Timer.StoppedTick,
-            npc->TouchingPlayerGUID.ToString(), ROWOW->WaitingRoomsByNpcID.count(npc->ID) != 0 ? int64(ROWOW->WaitingRoomsByNpcID[npc->ID].Users.size()) : -1);
+        // (MW-DEV4 T1261: the timer's stored plane last, 0 physical or 1 astral)
+        handler->PSendSysMessage("{} (id {}): {} {},{} span {},{}; enabled {}, hidden {}, timer {} at {}, touching {} (astral {}), waiting room {}, timer plane {}",
+            npc->FullName, npc->ID, npc->MapName, npc->X, npc->Y, npc->TriggerSpanX, npc->TriggerSpanY, npc->IsEnabled, npc->IsHidden, npc->Timer.IsRunning,
+            npc->Timer.StoppedTick, npc->TouchingPlayerGUIDs[MAP_PLANE_PHYSICAL].ToString(), npc->TouchingPlayerGUIDs[MAP_PLANE_ASTRAL].ToString(),
+            ROWOW->WaitingRoomsByNpcID.count(npc->ID) != 0 ? int64(ROWOW->WaitingRoomsByNpcID[npc->ID].Users.size()) : -1, uint32(npc->Timer.Plane));
         // ... and your own side of the NPC events: the cell last checked for areas, the areas held, your run and queue
         if (Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr)
         {
@@ -2288,7 +3082,7 @@ public:
         }
         if (variableName.empty() == false && variableName[0] == '.')
         {
-            handler->SendSysMessage("NPC variables (.name) need their NPC; use a script.");
+            handler->SendErrorMessage("NPC variables (.name) need their NPC; use a script.");
             return false;
         }
         // A parameter (SkillPoint, Zeny, StatusPoint...) is read and set as the scripts do
@@ -2322,7 +3116,7 @@ public:
         // A Kafra's cart rental (the script command setcart, R8): a cart of a look (1-5), or none (0).  A weight (in tenths) is what
         // the cart weighs until its items next change, as the oracle's @oraclecart sets it, for Cart Revolution's damage checks
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         if (ROWOW->PCSetCart(player, int32(type)) == false)
         {
@@ -2461,7 +3255,12 @@ public:
         Player* player = GetFormPlayer(handler);
         if (player == nullptr)
             return false;
-        return ROWOW->PCAddFame(player, fame);
+        if (ROWOW->PCAddFame(player, fame) == false)
+        {
+            handler->SendErrorMessage("This job has no fame ranking."); // MW-DEV chunk RO-H1b (R3-PROOF F-1)
+            return false;
+        }
+        return true;
     }
 
     static bool HandleROVendCommand(ChatHandler* handler, std::string items, Tail title)
@@ -2661,10 +3460,12 @@ public:
         // and an element stone (1-4: Flame Heart, Mystic Frozen, Rough Wind, Great Nature), over many tries of skill_produce_mix's rate (its random
         // part rolled each), without making anything
         Player* player = GetFormPlayer(handler);
+        if (player == nullptr)
+            return false; // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW S3): GetFormPlayer sent the line; no recipe line after it
         auto produceIter = std::find_if(ROWOW->ProduceDB.begin(), ROWOW->ProduceDB.end(), [itemID](ROWOWProduce const& produce) { return produce.NameID == itemID; });
-        if (player == nullptr || produceIter == ROWOW->ProduceDB.end())
+        if (produceIter == ROWOW->ProduceDB.end())
         {
-            handler->PSendSysMessage("No produce_db recipe makes {}.", itemID);
+            handler->SendErrorMessage("No produce_db recipe makes {}.", itemID);
             return false;
         }
         int32 const stoneElements[5] = { ROWOW_ELEMENT_NEUTRAL, ROWOW_ELEMENT_FIRE, ROWOW_ELEMENT_WATER, ROWOW_ELEMENT_WIND, ROWOW_ELEMENT_EARTH };
@@ -2708,7 +3509,7 @@ public:
         ROWOWStatus const* status = md != nullptr ? ROWOW->GetROStatus(md) : nullptr;
         if (status == nullptr)
         {
-            handler->SendSysMessage("Select an RO monster.");
+            handler->SendErrorMessage("Select an RO monster.");
             return false;
         }
         static char const* const stateNames[] = { "idle", "walk", "loot", "dead", "berserk", "angry", "rush", "follow" };
@@ -2932,7 +3733,7 @@ public:
         // Every monster's skill rows as loaded, in the format of the oracle's @oraclemobskills
         if (ROWOW->WriteMobSkillDump(filePath) == false)
         {
-            handler->SendSysMessage("Can't write that file.");
+            handler->SendErrorMessage("Can't write that file.");
             return false;
         }
         handler->PSendSysMessage("Wrote {}", filePath);
@@ -3003,7 +3804,7 @@ public:
         uint16 skillID = GetSkillIDByNameOrNumber(skillName);
         if (player == nullptr || creature == nullptr || ROWOW->GetROMobID(creature) == 0 || ROWOW->GetROStatus(creature) == nullptr || skillID == 0 || skillLevel == 0)
         {
-            handler->SendSysMessage("Select an RO monster and name an RO skill and level.");
+            handler->SendErrorMessage("Select an RO monster and name an RO skill and level.");
             return false;
         }
         MobSkillDirect(creature, player, skillID, uint16(skillLevel), rowNumber.value_or(1));
@@ -3019,7 +3820,7 @@ public:
         ROWOW->GetUnitCell(creature, x, y);
         BattlePrint(handler, fmt::format("direct {} {}: {} (mob {}) hp {}/{} cell {},{} mode {:#x} slaves {} state {} sc [{}], player hp {}/{} sp {} sc [{}]", ROWOW->GetSkill(skillID)->Name, skillLevel,
             creature->GetName(), ROWOW->GetROMobID(creature), creature->GetHealth(), creature->GetMaxHealth(), x, y, ROWOW->GetROStatus(creature) != nullptr ? ROWOW->GetROStatus(creature)->Mode : 0,
-            ROWOW->MobCountSlave(creature), uint32(ROWOW->GetMobData(creature)->SkillState), statuses(creature), player->GetHealth(), player->GetMaxHealth(), player->GetPower(POWER_MANA), statuses(player)));
+            ROWOW->MobCountSlave(creature), uint32(ROWOW->GetMobData(creature)->SkillState), statuses(creature), player->GetHealth(), player->GetMaxHealth(), player->GetPower(POWER_RO_SP), statuses(player)));
         return true;
     }
 
@@ -3031,7 +3832,7 @@ public:
         ROWOWDataTable const* skillTable = ROWOW->GetDataTable("mod_rowow_db_mob_skill");
         if (player == nullptr || ROWOW->IsInROForm(player) == false || skillTable == nullptr)
         {
-            handler->SendSysMessage("In the Ragnarok Online world, with the mob skill table loaded.");
+            handler->SendErrorMessage("In the Ragnarok Online world, with the mob skill table loaded.");
             return false;
         }
         int32 skillColumnIndex = skillTable->GetColumnIndex("SkillID");
@@ -3073,14 +3874,14 @@ public:
         uint16 skillID = GetSkillIDByNameOrNumber(skillName);
         if (player == nullptr || ROWOW->IsInROForm(player) == false || creature == nullptr || ROWOW->GetROStatus(creature) == nullptr || skillID == 0 || skillLevel == 0)
         {
-            handler->SendSysMessage("Select an RO monster, in the Ragnarok Online world, and name an RO skill and level.");
+            handler->SendErrorMessage("Select an RO monster, in the Ragnarok Online world, and name an RO skill and level.");
             return false;
         }
         ROWOWSkill const* skill = ROWOW->GetSkill(skillID);
         ROWOWStatus const& pc = *ROWOW->GetROStatus(player);
         ROWOWStatus const& mob = *ROWOW->GetROStatus(creature);
         BattlePrint(handler, fmt::format("pc_status maxhp={} maxsp={} hp={} sp={} def={} def2={} mdef={} mdef2={} flee={} flee2={} def_ele={} ele_lv={} race={} size={}", pc.MaxHP, pc.MaxSP,
-            player->GetHealth(), player->GetPower(POWER_MANA), pc.Def, pc.Def2, pc.MDef, pc.MDef2, pc.Flee, pc.Flee2, pc.DefElement, pc.ElementLevel, pc.Race, pc.Size));
+            player->GetHealth(), player->GetPower(POWER_RO_SP), pc.Def, pc.Def2, pc.MDef, pc.MDef2, pc.Flee, pc.Flee2, pc.DefElement, pc.ElementLevel, pc.Race, pc.Size));
         BattlePrint(handler, fmt::format("mob_status str={} agi={} vit={} int={} dex={} luk={} maxhp={} watk={} watk2={} batk={} matk_min={} matk_max={} hit={} lv={}", mob.Stats[0], mob.Stats[1],
             mob.Stats[2], mob.Stats[3], mob.Stats[4], mob.Stats[5], mob.MaxHP, mob.WeaponAttack, mob.WeaponRefineAttack, mob.BaseAttack, mob.MagicAttackMin, mob.MagicAttackMax, mob.Hit, mob.Level));
         BattlePrint(handler, fmt::format("skill id={} lv={} type={} ele={}", skillID, skillLevel, skill->AttackType, ROWOWSkill::GetLevelValue(skill->Element, uint16(skillLevel))));
@@ -3102,14 +3903,14 @@ public:
         ROWOWSkill const* skill = ROWOW->GetSkill(skillID);
         if (player == nullptr || creature == nullptr || ROWOW->GetROStatus(creature) == nullptr || skill == nullptr)
         {
-            handler->SendSysMessage("Select an RO monster and name an RO skill.");
+            handler->SendErrorMessage("Select an RO monster and name an RO skill.");
             return false;
         }
         uint16 level = uint16(std::clamp<uint32>(skillLevel.value_or(1), 1, skill->MaxLevel));
         SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(ROWOW->GetSkillSpellID(skillID, level));
         if (spellInfo == nullptr)
         {
-            handler->SendSysMessage("That skill level has no spell.");
+            handler->SendErrorMessage("That skill level has no spell.");
             return false;
         }
         SpellCastTargets targets;
@@ -3150,13 +3951,32 @@ public:
         return true;
     }
 
-    static bool HandleROSkillsCommand(ChatHandler* handler)
+    static bool HandleROSkillsCommand(ChatHandler* handler, Optional<uint32> classKey)
     {
         // The Skill window asks for the tree when it opens
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        // MW-DEV chunk 35-R1b (35R1b-PLAN 2.3): with a class key, the read-only tree of that seated Ragnarok class under ROWOWSKILLVIEW, in or out of the
+        // form (the Progression screen's Ragnarok host asks it, after .ro sync's capability line); the player's own session only.  Its reply is the H line
+        // (and the tree), never a chat error, except the module's off line (and H 5).  Bare: unchanged (the live tree, the form only)
+        if (classKey.has_value() == true)
+        {
+            if (player == nullptr)
+                return false;
+            if (IsModuleOffRefused(handler) == true)
+            {
+                ROWOW->RequestROSkillView(player, *classKey); // Answers H 5 (nothing read)
+                return false;
+            }
+            ROWOW->RequestROSkillView(player, *classKey);
+            return true;
+        }
+        // MW-DEV chunk 31-B23 (B23-PLAN 8.2; closes 35-R1b's declared deviation): bare, the body's tree, the lent tree and ROWOWTREES, in or out of the
+        // form while the body can be spent now; else the line (and the trees only for the active seat's made body: design check S6, OUTOFFORM H4)
+        ROWOWIdentity* body = GetSpendableBodyOrRefuse(handler, player);
+        if (body == nullptr)
             return false;
-        ROWOW->SendSkillsToClient(player, *ROWOW->GetIdentity(player), true);
+        ROWOW->SendSkillsToClient(player, *body, true);
+        ROWOW->SendLentTreesToClient(player, *body, true);
         return true;
     }
 
@@ -3166,7 +3986,7 @@ public:
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || ROWOW->GetIdentity(player)->Exists == false)
         {
-            handler->SendSysMessage("No identity yet.");
+            handler->SendErrorMessage("No identity yet.");
             return false;
         }
         uint16 skillID = ROWOW->GetSkillIDByName(skillName);
@@ -3175,7 +3995,7 @@ public:
         ROWOWSkill const* skill = ROWOW->GetSkill(skillID);
         if (skill == nullptr)
         {
-            handler->PSendSysMessage("There is no RO skill '{}'.", skillName);
+            handler->SendErrorMessage("There is no RO skill '{}'.", skillName);
             return false;
         }
         ROWOW->PCSkill(player, skillID, uint16(std::min<uint32>(level, skill->MaxLevel)));
@@ -3185,51 +4005,11 @@ public:
         return true;
     }
 
-    static bool HandleROWearCommand(ChatHandler* handler, uint32 bag, uint32 slot, Optional<uint32> equipPosition)
-    {
-        // The RO Equipment window and the bags: wears the RO item at a bag position (the client's bag 0-4 and slot from 1), in the
-        // equipment positions asked for or wherever it goes (rAthena's clif_parse_EquipItem)
-        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsROSetCarried(player) == false) // In the form, or on the Ragnarok page
-            return false;
-        Item* item = ROWOWMod::GetItemByClientPosition(player, bag, slot);
-        ROWOWItem const* roItem = ROWOW->GetROItem(item);
-        if (roItem == nullptr || roItem->Locations == 0)
-            return true;
-        if (ROWOWMod::IsItemIdentified(item) == false)
-        {
-            handler->SendSysMessage("Appraise it before wearing it.");
-            return true;
-        }
-        if (ROWOW->IsItemUseBlockedByNpc(player) == true)
-        {
-            handler->SendSysMessage("You can't put this item on.");
-            return true;
-        }
-        ROWOW->PCEquipItem(player, item, int32(equipPosition.value_or(uint32(ROWOW->PCEquipPoint(player, *ROWOW->GetIdentity(player), *roItem)))));
-        return true;
-    }
-
-    static bool HandleROTakeOffCommand(ChatHandler* handler, uint32 equipPosition)
-    {
-        // Takes off what's worn in an RO equipment position (rAthena's clif_parse_UnequipItem)
-        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsROSetCarried(player) == false) // In the form, or on the Ragnarok page
-            return false;
-        if (ROWOW->IsItemUseBlockedByNpc(player) == true)
-        {
-            handler->SendSysMessage("You can't take this item off.");
-            return true;
-        }
-        ROWOW->PCUnequipItem(player, equipPosition, 1 | ROWOW_UNEQUIP_ASKED); // Refused with no room in the bags (D4)
-        return true;
-    }
-
     static bool HandleROCardListCommand(ChatHandler* handler, uint32 bag, uint32 slot)
     {
         // A card used from the bags: the items it can go into (rAthena's clif_parse_UseCard)
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->SendCardTargetsToClient(player, ROWOWMod::GetItemByClientPosition(player, bag, slot));
         return true;
@@ -3239,7 +4019,7 @@ public:
     {
         // The item picked from a card's list (rAthena's clif_parse_InsertCard)
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         Item* card = ROWOWMod::GetItemByClientPosition(player, cardBag, cardSlot);
         Item* equipment = ROWOWMod::GetItemByClientPosition(player, bag, slot, true); // Worn or not
@@ -3253,7 +4033,7 @@ public:
     {
         // An item's card slots and the cards in the bags that fit it (ROWOWCARDSLOTS)
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOW->SendCardSlotsToClient(player, ROWOWMod::GetItemByClientPosition(player, bag, slot, true)); // Worn or not
         return true;
@@ -3263,7 +4043,7 @@ public:
     {
         // A card from the bags into the item's first free slot, then the item's slots again
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         Item* card = ROWOWMod::GetItemByClientPosition(player, cardBag, cardSlot);
         Item* equipment = ROWOWMod::GetItemByClientPosition(player, bag, slot, true); // Worn or not
@@ -3277,7 +4057,7 @@ public:
     {
         // The card in one of the item's slots (from 1) out into the bags, then the item's slots again
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         Item* equipment = ROWOWMod::GetItemByClientPosition(player, bag, slot, true); // Worn or not
         if (equipment == nullptr || cardSlot < 1 || ROWOW->RemoveCardFreely(player, equipment, uint8(cardSlot - 1)) == false)
@@ -3290,7 +4070,7 @@ public:
     {
         // The item picked from a Magnifier's list (rAthena's clif_parse_ItemIdentify)
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         if (ROWOW->PCCantAct(player) == false) // A Magnifier is used up by this
             ROWOW->SkillIdentify(player, ROWOWMod::GetItemByClientPosition(player, bag, slot));
@@ -3303,14 +4083,16 @@ public:
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
         if (player == nullptr)
             return false;
+        // MW-DEV chunk W3b (research 19 option B): a stub until W5 takes the addon's calls out.  The page still opens with its values, equipment and head
+        // (ShowRagnarokPage), but nothing moves: a Ragnarok class's bags are its class inventory now
         ROWOW->GetIdentity(player)->IsPageShown = isViewing != 0;
         if (isViewing != 0)
-            ROWOW->StartViewingROSet(player);
-        else
         {
-            ROWOW->StopViewingROSet(player);
-            ROWOW->SendRagnarokPageToClient(player);
+            ROWOW->ShowRagnarokPage(player);
+            handler->SendSysMessage("Your Ragnarok Online character's bags are its class's bags now: pick them in the bag selector.");
         }
+        else
+            ROWOW->SendRagnarokPageToClient(player);
         return true;
     }
 
@@ -3323,7 +4105,7 @@ public:
             return false;
         if (ROWOW->CreateIdentity(player, style.value_or(0), color.value_or(0)) == false)
         {
-            handler->SendSysMessage("Your Ragnarok Online character can't be made right now.");
+            handler->SendErrorMessage("Your Ragnarok Online character can't be made right now."); // MW-DEV chunk RO-H1b (R3-PROOF F-1): the reply
             ROWOW->SendRagnarokPageToClient(player);
             return false;
         }
@@ -3473,25 +4255,32 @@ public:
         return ROWOW->HandleContentCommand(handler, modeText.value_or(""), nameText.value_or(""));
     }
 
-    // The page's save slot drop-down (Nathan 2026-11-09): the slot picked (1 to 3), and the rename of the slot in use
-    static bool HandleROSlotCommand(ChatHandler* handler, uint32 slot)
+    // MW-DEV chunk W3a: .ro carried list <character name or guid> | check (ROWOW_CarriedSetCut.cpp)
+    static bool HandleROCarriedListCommand(ChatHandler* handler, std::string characterText)
     {
-        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || slot < 1 || slot > ROWOW_IDENTITY_SLOT_COUNT)
+        if (ROWOW->IsEnabled == false)
             return false;
-        ROWOW->SelectIdentitySlot(player, uint8(slot));
-        return true;
+        return ROWOW->HandleCarriedListCommand(handler, characterText);
     }
 
-    static bool HandleROSlotNameCommand(ChatHandler* handler, Tail name)
+    static bool HandleROCarriedCheckCommand(ChatHandler* handler)
     {
-        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr)
+        if (ROWOW->IsEnabled == false)
             return false;
-        std::string error;
-        if (ROWOW->RenameIdentitySlot(player, std::string(name), error) == false)
-            handler->SendNotification(std::string_view(error));
-        return true;
+        return ROWOW->HandleCarriedCheckCommand(handler);
+    }
+
+    // MW-DEV4 O-295 (2) (T749; O295-FEASIBILITY.md 6 a): .ro pendingmail <character name> mails an offline character's waiting carried-set items so a
+    // .pdump keeps them (ROWOW_CarriedSetCut.cpp HandlePendingMailCommand; it answers the module being off itself)
+    static bool HandleROPendingMailCommand(ChatHandler* handler, std::string characterName)
+    {
+        return ROWOW->HandlePendingMailCommand(handler, characterName);
+    }
+
+    // MW-DEV4 chunk R8b-5 (D763): .ro wornmigrate <name|all> [dry] [from guid] (fix 1, review S-2: `all dry` is paged from a guid)
+    static bool HandleROWornMigrateCommand(ChatHandler* handler, std::string target, Optional<std::string> mode, Optional<uint32> fromGuid)
+    {
+        return ROWOW->HandleWornMigrateCommand(handler, target, mode.has_value() == true ? *mode : std::string(), fromGuid.has_value() == true ? *fromGuid : 0);
     }
 
     static bool HandleROHairCommand(ChatHandler* handler, uint32 style, uint32 color)
@@ -3502,7 +4291,7 @@ public:
             return false;
         if (ROWOW->SetIdentityHair(player, style, color) == false)
         {
-            handler->PSendSysMessage("There's no RO hair style {} in color {}.", style, color);
+            handler->SendErrorMessage("There's no RO hair style {} in color {}.", style, color);
             ROWOW->SendHairToClient(player);
             return false;
         }
@@ -3537,7 +4326,25 @@ public:
         // The Status window's + buttons: raises a stat of the player's own identity, paying its status points (rAthena's pc_statusup)
         static char const* const statNames[ROWOW_STAT_COUNT] = { "str", "agi", "vit", "int", "dex", "luk" };
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        // MW-DEV chunk R7a2 (O-281, default per O-091/O-140; T575): out of the form too, while ROWOW.StatusPointsAnywhere is on, for the body in use only
+        // when CanRaiseROStatusNow (else one line, and the status again when there is one to send).  The switch off, or the module off: R7a's refusal
+        // exactly (IsFormPlayerOrRefuse).  Read from memory (CustomData.Get): never GetIdentity's lazy load
+        if (player != nullptr && ROWOW->IsEnabled == true && ROWOW->ConfigIsStatusPointsAnywhere == true && ROWOW->IsInROForm(player) == false)
+        {
+            ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+            if (identity == nullptr || ROWOW->CanRaiseROStatusNow(player, *identity) == false)
+            {
+                // MW-DEV chunk R7a2 fix batch (R7a2-REVIEW N2): no Ragnarok character in use (identity 0) keeps R7a's own line; every other refusal the
+                // generic one (B23's wording)
+                if (IsEmptyIdentityInUse(player) == true)
+                    SendEmptyIdentityRefusal(handler, player);
+                else
+                    handler->SendErrorMessage("Your Ragnarok status can't be changed right now.");
+                ROWOW->SendROStatusToClient(player, true); // (Nothing when not sendable; a request: a refusal spam is one compute a second)
+                return false;
+            }
+        }
+        else if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         for (char& curChar : statName)
             curChar = char(tolower((unsigned char)curChar));
@@ -3545,11 +4352,13 @@ public:
         {
             if (statName != statNames[statIndex])
                 continue;
+            // Raised: PCStatusUp's RefreshROForm sends the one ROWOWSTATUS (out of the form: R7a's A1, memory only, no unit change).  Refused: the window
+            // shows the values again (MW-DEV chunk R7a2: as a request, so a refused spam out of the form is one compute a second)
             if (ROWOW->PCStatusUp(player, statIndex, int32(std::min<uint32>(amount.value_or(1), ROWOW_STAT_MAX_RAISE))) == false)
-                ROWOW->SendROStatusToClient(player); // Refused: the window shows the values again
+                ROWOW->SendROStatusToClient(player, true);
             return true;
         }
-        handler->SendSysMessage("Raise which stat: str, agi, vit, int, dex or luk?");
+        handler->SendErrorMessage("Raise which stat: str, agi, vit, int, dex or luk?");
         return false;
     }
 
@@ -3566,9 +4375,17 @@ public:
         }
         ROWOWJob const* job = ROWOW->GetJob(identity->JobID);
         handler->PSendSysMessage("{}: {} ({}) base {} ({} exp), job {} ({} exp), {} status points, {} skill points, STR {} AGI {} VIT {} INT {} DEX {} LUK {}, {} zeny, {}",
-            player->GetName(), job != nullptr ? job->Name : "?", identity->JobID, identity->BaseLevel, identity->BaseExp, identity->JobLevel, identity->JobExp,
+            player->GetName(), job != nullptr ? ROWOW->GetJobDisplayName(identity->JobID) : "?", identity->JobID, identity->BaseLevel, identity->BaseExp, identity->JobLevel, identity->JobExp,
             identity->StatusPoints, identity->SkillPoints, identity->Stats[0], identity->Stats[1], identity->Stats[2], identity->Stats[3], identity->Stats[4],
             identity->Stats[5], identity->IsInForm == true ? player->GetMoney() : identity->Zeny, identity->IsInForm == true ? "in the form" : "not in the form");
+        // MW-DEV4 Meta step 1 (Lane RO): the Meta progress of the identity's class record, through the core's own path (the world handler's override)
+        if (MWClassRecordRow const* row = identity->ClassID != 0 ? player->GetClassRecord(MW_WORLD_MIDGARD, identity->ClassID) : nullptr)
+        {
+            uint16 num = 0;
+            uint16 den = 0;
+            sMWMetaMgr->GetMetaProgressFor(player, *row, num, den);
+            handler->PSendSysMessage("Meta progress of class {}: {} / {} base level-ups, {} points", identity->ClassID, num, den, sMWMetaMgr->PointsFor(num, den));
+        }
         handler->PSendSysMessage("Bank {}", player->GetSession()->IsPlayerBanker() == true ? "in reach" : "out of reach");
         int32 x = 0, y = 0;
         ROWOW->GetUnitCell(player, x, y);
@@ -3587,7 +4404,7 @@ public:
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || ROWOW->GetMapIDByMapName(mapName) == 0)
         {
-            handler->PSendSysMessage("No converted RO map '{}'.", mapName);
+            handler->SendErrorMessage("No converted RO map '{}'.", mapName);
             return false;
         }
         ROWOWPosition destination;
@@ -3612,48 +4429,138 @@ public:
         if (player == nullptr)
             return false;
         if (mode == "on")
+        {
+            player->CustomData.GetDefault<ROWOWGMFormOffHold>("ROWOWGMFormOffHold")->IsSet = false; // MW-DEV4 (T831)
+            // MW-DEV stage 10 chunk 10.2: only on a Ragnarok map, where the form stays (off one the arrival's safety net ended it at once, before the
+            // client answered the form's action bar, and the character's saved bar was deleted: TODO T152 e); the core refuses it there too
+            if (ROWOW->IsROMap(player->GetMapId()) == false)
+            {
+                handler->SendErrorMessage("The Ragnarok Online form can be turned on only on a Ragnarok map.");
+                return false;
+            }
             ROWOW->EnterROForm(player);
+            if (ROWOW->IsInROForm(player) == false)
+            {
+                handler->SendErrorMessage("The Ragnarok Online form did not start (another world's form is on, or a transfer is under way).");
+                return false;
+            }
+        }
         else if (mode == "off")
+        {
+            // MW-DEV4 (T831): held off on this map, or the core's game-form layer turns it straight back on (WantsGameForm)
+            ROWOWGMFormOffHold* hold = player->CustomData.GetDefault<ROWOWGMFormOffHold>("ROWOWGMFormOffHold");
+            hold->IsSet = true;
+            hold->MapID = player->GetMapId();
             ROWOW->LeaveROForm(player);
+        }
         else
             return false;
         return true;
     }
 
+    // MW-DEV chunk 31-B23 (B23-PLAN 11): GM .ro lent info, the lent part of the selected player (or your own): its line, its learned skills, the levels
+    // in both trees and its flags.  Memory only
+    static bool HandleROLentInfoCommand(ChatHandler* handler)
+    {
+        if (IsModuleOffRefused(handler) == true)
+            return false;
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr)
+            return false;
+        std::vector<std::string> lines;
+        ROWOW->AddLentInfoLines(player, lines, true);
+        for (std::string const& line : lines)
+            handler->SendSysMessage(line);
+        return true;
+    }
+
+    // MW-DEV chunk 31-B23 (B23-PLAN 9, 11; C10): GM .ro lent exp <base> <job>, exp credited to the selected player's (or your own) lent part, as 37-E6
+    // does (GainLentExp, uncapped: no half-level cap), in or out of the form.  For proofs
+    static bool HandleROLentExpCommand(ChatHandler* handler, uint32 baseExp, uint32 jobExp)
+    {
+        if (IsModuleOffRefused(handler) == true)
+            return false;
+        Player* player = handler->getSelectedPlayerOrSelf();
+        ROWOWIdentity const* body = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+        ObjectGuid::LowType const lentID = body != nullptr && body->Lent != nullptr ? body->Lent->IdentityID : 0;
+        if (lentID == 0)
+        {
+            handler->SendErrorMessage("{} has no lent Ragnarok Online character.", player != nullptr ? player->GetName() : std::string("?"));
+            return false;
+        }
+        ROWOWLentExpResult const result = ROWOW->GainLentExp(player, lentID, baseExp, jobExp);
+        handler->PSendSysMessage("Lent identity {}: {} base and {} job exp {}.", lentID, baseExp, jobExp, result == ROWOW_LENT_EXP_CREDITED ? "credited" :
+            (result == ROWOW_LENT_EXP_HELD ? "held (detached or not made: nothing written)" : "not loaded"));
+        return true;
+    }
+
     static bool HandleROIdentityResetCommand(ChatHandler* handler)
     {
-        // Deletes the identity and its carried set's items, so the next entry into the RO world makes a new one (at once, when in the RO world now)
+        // MW-DEV chunk W3b phase B (Nathan O-162: "identity reset shouldn't delete the player's bags or items, just reset progress"; O-223..O-227;
+        // PHASEB-PLAN 15): resets the identity's PROGRESS (its row: job, levels, exp, stats, points, positions, fame; its hotbar, skills, NPC and quest
+        // state, statuses, warp memos, return tether, homunculus and mercenary), so the next entry into the RO world makes a level 1 Novice (at once,
+        // when in the RO world now).  Anything that is an item or holds one stays: its class's bags and items (class inventory rows, untouched: no W2
+        // call), a set still waiting for adoption (pending rows), the put away record, the marker, the worn set (put away until the new one is made,
+        // then back on: what a Novice can't wear comes off to the bags, else by mail), its legacy worn rows, the cart, the pet (its egg), the zeny and
+        // the family.  The new identity gets no start items (O-226).  Its class stays linked and may stay seated (no "take its class out" refusal: D5
+        // is never needed, 15.3)
+        if (ROWOW->IsEnabled == false) // MW-DEV W3a (review S1): with the module off no identity is loaded as the gates see it
+            return false;
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || player->IsBeingTeleportedFar() == true)
             return false;
-        bool wasInForm = ROWOW->IsInROForm(player);
-        // Out of the form, on an RO map too (put back on there, the identity's carried set would be on the character, and the new identity would take the
-        // form's values for the character's own), so the character's own values and carried set are back on it and the identity's set is put away
-        ROWOW->GetIdentity(player)->IsLeavingForReset = true;
-        ROWOW->LeaveROForm(player);
-        if (ROWOW->GetIdentity(player)->CarriedSet == ROWOW_CARRIED_SET_RO) // The put away set is the character's own: deleting it would lose it
+        // MW-DEV chunk R3 (R3-PLAN P18; research 15e 5.1, K1): never the empty identity: nothing of it exists, and its rows and world equipment set would be
+        // keyed by 0 (DestroyWorldEquipmentSet below)
+        if (ROWOW->GetIdentity(player)->IdentityID == 0)
         {
-            ROWOW->GetIdentity(player)->IsLeavingForReset = false;
-            handler->SendSysMessage("The character's own bags didn't come back, so the identity was kept.");
+            handler->SendSysMessage("No Ragnarok Online character is in use.");
+            handler->SetSentErrorMessage(true); // The refusal is the reply: no "USAGE" lines (R3-REBASE-CHECK N1, as W3b's two refusals below)
             return false;
         }
-        // One transaction saves the character as it is now, then deletes the identity's rows and its put away set's items.  It's queued (a save can't be
-        // committed directly), so the new identity isn't read from the database, where the old rows may still be: it starts as a new one does, with the
-        // account's variables as the old one had them
-        // Only the save slot in use is reset: the new identity keeps its slot, and what the slots share (the zeny, the head, the job history, which
-        // keeps the reset one's jobs, and the job sprite picked)
+        bool wasInForm = ROWOW->IsInROForm(player);
+        // Asked before anything changes (the form is left below).  MW-DEV chunk W3b phase B (15.2, I-8): EVERY identity the cut has not marked is refused.
+        // The new identity is told from a new one by its kept marker (MakeNewIdentity: IsCarriedSetCut with no row), so an uncut one would come back as
+        // a new one (start items, an empty cart), and an uncut state 1 identity's own set is its put away rows, which a marked new identity would make a
+        // dead record.  Reachable only when the start's cut skipped the character (a rollover window) or with no cut tables at all
+        ROWOWIdentity const* resetIdentity = ROWOW->GetIdentity(player);
+        if (resetIdentity->Exists == false && resetIdentity->IsCarriedSetCut == false)
+        {
+            handler->SendSysMessage("This identity is not made yet: there is nothing to reset.");
+            handler->SetSentErrorMessage(true); // The refusal is the reply: no "USAGE" lines (W3b-PHASEB-PROOF-W2a finding)
+            return false;
+        }
+        if (resetIdentity->IsCarriedSetCut == false)
+        {
+            handler->SendSysMessage("This identity waits for the next start's carried-set cut. Reset it after that.");
+            handler->SetSentErrorMessage(true); // The refusal is the reply: no "USAGE" lines (W3b-PHASEB-PROOF-W2a finding)
+            return false;
+        }
+        // MW-DEV chunk W3b phase B (delta 1): a start store still waiting goes by mail before the identity object is made again
+        if (ROWOW->GetIdentity(player)->IsStartStorePending == true)
+            ROWOW->MailStartStoreItems(player, *ROWOW->GetIdentity(player), "the identity was reset first");
+        // Out of the form, on an RO map too (put back on there, the new identity would take the form's values for the character's own), so the
+        // character's own values are back on it
+        ROWOW->GetIdentity(player)->IsLeavingForReset = true;
+        ROWOW->LeaveROForm(player);
+        // One transaction saves the character as it is now, then deletes the identity's progress rows (DeleteIdentityProgressRows).  It's queued (a save
+        // can't be committed directly), so the new identity isn't read from the database, where the old rows may still be: it starts as a new one does,
+        // with the account's variables as the old one had them.  MW-DEV chunk W3b phase B fix batch (review N4): the save in it writes the character's
+        // items and carried rows as any save does; its own statements touch no item, bag or class row, so it needs no row lock and no waited commit
+        // (an ordinary save).  A failed commit leaves the old progress rows: the new identity's first save writes over them, and deletes the old
+        // script variables, homunculus and mercenary rows first (IsResetCleanupPending, review S2)
+        // Only the identity in use is reset (MW-DEV chunk R3: no save slot any more; R3-REBASE-CHECK N3): the new identity takes its place, with what the
+        // character's identities share (the zeny, the head, the job history, which keeps the reset one's jobs, and the job sprite picked)
         ROWOWIdentity* oldIdentity = ROWOW->GetIdentity(player);
-        // Its worn equipment goes with it, in the same save: the slot's set key outlives the reset (slot 1's is the character's GUID), so the new
-        // identity would put the old set on
-        player->DestroyWorldEquipmentSet(ROWOW_MAP_WORLD, oldIdentity->IdentityID);
-        oldIdentity->ItemGUIDsByEquipPosition.clear();
         CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
         player->SaveToDB(trans, false, false);
-        ROWOW->DeleteIdentityRows(oldIdentity->IdentityID, trans);
-        CharacterDatabase.CommitTransaction(trans); // Before the new identity's save, which is queued after it
+        ROWOW->DeleteIdentityProgressRows(oldIdentity->IdentityID, trans);
+        // Before the new identity's save, which is queued after it.  MW-DEV chunk 31-B23 (B23-PLAN 5.6; design check N2): the save above wrote the body's
+        // lent part (the hook), which dies with the body below: its ID is counted (CountedCommit, the same queue and order), so a view read of it waits for
+        // this commit.  The lent identity's rows stay (only the body is reset); the session update reads the part again for the new body
+        ObjectGuid::LowType const lentID = oldIdentity->Lent != nullptr && oldIdentity->Lent->Exists == true ? oldIdentity->Lent->IdentityID : 0;
+        ROWOW->CountedCommit(player, trans, { lentID }, "HandleROIdentityResetCommand");
         ROWOWScriptVariables accountVariables = oldIdentity->AccountVariables;
-        std::array<ROWOWIdentitySlot, ROWOW_IDENTITY_SLOT_COUNT> slots = oldIdentity->Slots;
-        uint8 slot = oldIdentity->Slot;
+        bool const isAccountDeleted = oldIdentity->IsAccountDeleted; // MW-DEV chunk RO-H1b fix batch (H1B-REVIEW Q1): kept with the account's variables
         ObjectGuid::LowType identityID = oldIdentity->IdentityID;
         uint32 zeny = oldIdentity->Zeny;
         bool isZenyShared = oldIdentity->IsZenyShared;
@@ -3667,15 +4574,27 @@ public:
         bool isWarcraftHPRegen = oldIdentity->IsWarcraftHPRegen;
         bool isFiveSecondRuleSPRegen = oldIdentity->IsFiveSecondRuleSPRegen;
         uint8 hiddenLookMask = oldIdentity->HiddenLookMask;
-        slots[slot - 1].Exists = false;
-        slots[slot - 1].HasRiding = false;
+        // MW-DEV chunk W3a (review M1 b, S8): the ID is used again and its marker stays, so the new identity is cut too, and its saves write the record's
+        // carried_set back
+        bool isCarriedSetCut = oldIdentity->IsCarriedSetCut;
+        uint8 recordedCarriedSet = oldIdentity->RecordedCarriedSet;
+        // MW-DEV chunk W3b phase B (O-162, 15.2): the cart's items and the legacy worn rows (items still waiting to be worn) go with the new object
+        std::array<ROWOWCartItem, ROWOW_MAX_CART> cartItems = oldIdentity->CartItems;
+        int32 cartNum = oldIdentity->CartNum;
+        // The cart in memory is the cart only when it was read (a made identity) or kept by an earlier reset in this session; a reset of one not made
+        // again yet after a relog has none in memory, so its creation reads the kept rows (else an empty copy would be saved over them)
+        bool isCartInMemory = oldIdentity->Exists == true || oldIdentity->IsCartKeptByReset == true;
+        std::map<uint32, ObjectGuid::LowType> legacyEquipmentRows = oldIdentity->LegacyEquipmentRows;
+        // MW-DEV chunk R2 (R2-PLAN A14): the reset identity's summary goes (not made now), by its ID, in a save slot or not (a Ragnarok class's identity in
+        // use may be in no save slot); its next put away writes it again (UpdateIdentitySummary)
+        ROWOW->GetIdentitySummaries(player)->ByID.erase(identityID);
         player->CustomData.Erase("ROWOWIdentity");
         ROWOWIdentity* identity = player->CustomData.GetDefault<ROWOWIdentity>("ROWOWIdentity");
         identity->IsLoaded = true;
+        identity->AreRowsLoaded = true; // MW-DEV chunk R1 batch 2 (N4): a new identity, its rows deleted: nothing to read (it starts as a new one does)
         identity->CharacterGUID = player->GetGUID().GetCounter();
-        identity->Slots = slots;
-        identity->Slot = slot;
         identity->IdentityID = identityID;
+        identity->ClassID = ROWOW->GetIdentityClassID(player, identityID); // MW-DEV 10.3: a linked identity stays linked (its record keeps its level until the new one reports)
         identity->Zeny = zeny;
         identity->IsZenyShared = isZenyShared;
         identity->HairStyle = hairStyle;
@@ -3688,11 +4607,121 @@ public:
         identity->IsWarcraftHPRegen = isWarcraftHPRegen;
         identity->IsFiveSecondRuleSPRegen = isFiveSecondRuleSPRegen;
         identity->HiddenLookMask = hiddenLookMask;
+        identity->IsCarriedSetCut = isCarriedSetCut;
+        identity->RecordedCarriedSet = recordedCarriedSet;
         identity->AccountVariables = accountVariables;
+        identity->IsAccountDeleted = isAccountDeleted;
+        identity->CartItems = cartItems;
+        identity->CartNum = cartNum;
+        identity->IsCartKeptByReset = isCartInMemory; // MakeNewIdentity: true, the cart in memory is the cart (no read, no rewrite); false, it reads the rows
+        identity->LegacyEquipmentRows = legacyEquipmentRows;
+        // The kept worn set: with the identity not made it is put away under its key (ActivateIdentityEquipment), so memory and the set agree until the
+        // new one is made, which puts it back on (GiveNewIdentityStartItems)
+        ROWOW->ActivateIdentityEquipment(player, *identity);
         if (wasInForm == true)
             ROWOW->EnterROForm(player);
+        if (ROWOWClassLinks* links = ROWOW->GetClassLinksInMemory(player)) // MW-DEV chunk 31-B23 (B23-PLAN 5.6): the lent part back at the session update
+        {
+            links->IsLentSelectPending = true;
+            links->LentRetryTick = 0; // Fix batch (B23-REVIEW-SERVER N2): due at once, as the override's (no wait left from an earlier deferral)
+        }
+        ROWOW->SendLentTreesToClient(player, *identity, true); // (The part went with the old body: an empty lent tree, ROWOWTREES lent 0)
         ROWOW->SendSpriteJobsToClient(player); // With no identity left in any slot, the options page's job sprite is off
-        handler->PSendSysMessage("Reset {}'s Ragnarok Online identity.", player->GetName());
+        ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M6): the reset identity's row (not made: count 0) and its summary gone
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok identity {} reset (progress only, O-162): its bags, items, worn set, cart ({} slots used) and family are kept",
+            player->GetName(), player->GetGUID().GetCounter(), identityID, cartNum);
+        handler->PSendSysMessage("Reset {}'s Ragnarok Online identity (its progress; its bags and items stay).", player->GetName());
+        return true;
+    }
+
+    // MW-DEV chunk R1 (research 15e 4.4; ROWOW_ClassHandler.cpp): .ro placement list | run | link <identity> <class> | unlink <class> | swap <class> <identity>,
+    // on the selected player or yourself (online).  The world thread while the maps are idle (a chat command)
+    static bool HandleROPlacementListCommand(ChatHandler* handler)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false)
+            return false;
+        std::vector<std::string> lines;
+        ROWOW->ListIdentityPlacement(player, lines);
+        for (std::string const& line : lines)
+            handler->SendSysMessage(line);
+        return true;
+    }
+
+    static bool HandleROPlacementRunCommand(ChatHandler* handler)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
+            return false;
+        // The same guards as a change of the identity in use (the form, Midgard, combat, a trade, travel, an NPC run)
+        if (char const* blockedText = ROWOW->GetIdentityChangeBlockedText(player, *ROWOW->GetIdentity(player)))
+        {
+            handler->SendErrorMessage(blockedText);
+            return false;
+        }
+        // MW-DEV chunk R1's fix batch (R1-REVIEW S3): the core refuses a class record between the switch's two commits
+        if (player->IsClassSwitchPending() == true)
+        {
+            handler->SendErrorMessage("A class switch is under way: try again once it has ended.");
+            return false;
+        }
+        if (ROWOW->GetClassLinks(player)->IsIdentitySelectPending == true)
+        {
+            handler->SendErrorMessage("The identity in use is about to change (a class switch just ended): try again in a moment.");
+            return false;
+        }
+        std::vector<std::string> lines = ROWOW->RunIdentityPlacement(player, handler->GetSession()->GetAccountId());
+        handler->PSendSysMessage("Placement of {}'s Ragnarok identities ({} lines; a row changes only when its outcome, class or reason did):", player->GetName(), lines.size());
+        for (std::string const& line : lines)
+            handler->SendSysMessage(line);
+        return true;
+    }
+
+    static bool HandleROPlacementLinkCommand(ChatHandler* handler, uint32 identityID, uint16 classID)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
+            return false;
+        std::string reply;
+        bool isDone = ROWOW->LinkIdentityPlacementByGM(player, identityID, classID, handler->GetSession()->GetAccountId(), reply);
+        if (isDone == false)
+        {
+            handler->SendErrorMessage(reply, false);
+            return false;
+        }
+        handler->SendSysMessage(reply);
+        return true;
+    }
+
+    static bool HandleROPlacementUnlinkCommand(ChatHandler* handler, uint16 classID)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
+            return false;
+        std::string reply;
+        bool isDone = ROWOW->UnlinkIdentityPlacementByGM(player, classID, handler->GetSession()->GetAccountId(), reply);
+        if (isDone == false)
+        {
+            handler->SendErrorMessage(reply, false);
+            return false;
+        }
+        handler->SendSysMessage(reply);
+        return true;
+    }
+
+    static bool HandleROPlacementSwapCommand(ChatHandler* handler, uint16 classID, uint32 identityID)
+    {
+        Player* player = handler->getSelectedPlayerOrSelf();
+        if (player == nullptr || ROWOW->IsEnabled == false || handler->GetSession() == nullptr)
+            return false;
+        std::string reply;
+        bool isDone = ROWOW->SwapIdentityPlacementByGM(player, classID, identityID, handler->GetSession()->GetAccountId(), reply);
+        if (isDone == false)
+        {
+            handler->SendErrorMessage(reply, false);
+            return false;
+        }
+        handler->SendSysMessage(reply);
         return true;
     }
 
@@ -3705,12 +4734,15 @@ public:
         ROWOWIdentity* identity = ROWOW->GetIdentity(player);
         if (job == nullptr || identity->Exists == false)
         {
-            handler->SendSysMessage("No such job, or no identity yet.");
+            handler->SendErrorMessage("No such job, or no identity yet.");
             return false;
         }
-        // A job change, as rAthena's @job makes it (job level 1, the skills and skill points kept)
-        ROWOW->PCJobChange(player, jobID);
-        handler->PSendSysMessage("{} is now a {}.", player->GetName(), job->Name);
+        // A job change, as rAthena's @job makes it (job level 1, the skills and skill points kept).  MW-DEV stage 10 chunk 10.3: a GM's change is not held
+        // to a linked identity's job line (logged by PCJobChange)
+        ROWOW->PCJobChange(player, jobID, true);
+        std::string const jobName = ROWOW->GetJobDisplayName(jobID);
+        bool const vowel = !jobName.empty() && std::string("AEIOUaeiou").find(jobName[0]) != std::string::npos;
+        handler->PSendSysMessage("{} is now {} {}.", player->GetName(), vowel ? "an" : "a", jobName);
         return true;
     }
 
@@ -3723,7 +4755,7 @@ public:
         ROWOWJob const* job = ROWOW->GetJob(identity->JobID);
         if (job == nullptr || identity->Exists == false)
         {
-            handler->SendSysMessage("No identity yet.");
+            handler->SendErrorMessage("No identity yet.");
             return false;
         }
         // The status points go with the base level (statpoint.yml's totals), and a skill point with each job level, as rAthena's level
@@ -3745,6 +4777,7 @@ public:
         }
         ROWOW->RefreshROForm(player);
         ROWOW->GrantMidgardAchievements(player);
+        ROWOW->ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's level is its Ragnarok class record's
         if (player->IsGameMaster() == true && (identity->BaseLevel >= ROWOW_ACHIEVEMENT_MIDGARD_PATHFINDER_BASE_LEVEL ||
             ROWOW->IsMidgardWorldwalkerJob(identity->JobID, identity->JobLevel) == true))
             handler->SendSysMessage("In GM mode no Midgard achievement is earned: they come as soon as GM mode is off (.gm off).");
@@ -3756,7 +4789,7 @@ public:
     {
         // What the rAthena oracle's @oracleexp prints, and the party's sharing (exp: 1 Even Share; item: ROWOW_PARTY_ITEM_*), for comparing what a kill gave
         Player* player = handler->getSelectedPlayerOrSelf();
-        if (player == nullptr || ROWOW->IsInROForm(player) == false)
+        if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
         ROWOWIdentity const* identity = ROWOW->GetIdentity(player);
         handler->PSendSysMessage("expinfo {} base {} job {} blvl {} jlvl {} party {} exp {} item {} spheres {}", player->GetName(), identity->BaseExp, identity->JobExp, identity->BaseLevel, identity->JobLevel,
@@ -3770,7 +4803,7 @@ public:
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || ROWOW->IsInROForm(player) == false)
         {
-            handler->SendSysMessage("Only in the Ragnarok Online world.");
+            handler->SendErrorMessage("Only in the Ragnarok Online world.");
             return false;
         }
         ROWOW->PCGainExp(player, baseExp, jobExp.value_or(0));
@@ -3783,7 +4816,7 @@ public:
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || ROWOW->GetIdentity(player)->Exists == false)
         {
-            handler->SendSysMessage("No identity yet.");
+            handler->SendErrorMessage("No identity yet.");
             return false;
         }
         ROWOWIdentity* identity = ROWOW->GetIdentity(player);
@@ -3793,7 +4826,10 @@ public:
         if (identity->IsInForm == true)
             ROWOW->RefreshROForm(player);
         else
-            ROWOW->CalculateIdentityStatus(player, *identity);
+        {
+            ROWOW->CalculateIdentityStatus(player, *identity); // (What is printed below, sendable or not)
+            ROWOW->SendROStatusToClient(player); // MW-DEV chunk R7a (R7a-PLAN A4): the out-of-form status with the new stats
+        }
         ROWOWStatus const& status = identity->Status;
         handler->PSendSysMessage("{}: STR {} AGI {} VIT {} INT {} DEX {} LUK {}, HP {} SP {}, ATK {} + {}, MATK {} ~ {}, DEF {} + {}, MDEF {} + {}, HIT {}, FLEE {} + {}, "
             "CRIT {}, ASPD {} (amotion {})", player->GetName(), status.Stats[0], status.Stats[1], status.Stats[2], status.Stats[3], status.Stats[4], status.Stats[5],
@@ -3812,27 +4848,27 @@ public:
         Player* player = handler->getSelectedPlayerOrSelf();
         if (player == nullptr || ROWOW->GetIdentity(player)->Exists == false)
         {
-            handler->SendSysMessage("No identity yet.");
+            handler->SendErrorMessage("No identity yet.");
             return false;
         }
         auto itemTemplateIDIter = ROWOW->ItemTemplateIDsByItemID.find(itemID);
         auto itemIter = itemTemplateIDIter != ROWOW->ItemTemplateIDsByItemID.end() ? ROWOW->ItemsByItemTemplateID.find(itemTemplateIDIter->second) : ROWOW->ItemsByItemTemplateID.end();
         if (itemIter == ROWOW->ItemsByItemTemplateID.end() || itemIter->second.Locations == 0)
         {
-            handler->PSendSysMessage("There is no converted RO item {} that can be worn.", itemID);
+            handler->SendErrorMessage("There is no converted RO item {} that can be worn.", itemID);
             return false;
         }
         ROWOWItem const& roItem = itemIter->second;
         uint32 count = amount.value_or(0) != 0 ? *amount : (roItem.IsAmmo == true ? 100 : 1);
         if (refine.value_or(0) > ROWOW_MAX_REFINE)
         {
-            handler->SendSysMessage("A refine level past 10.");
+            handler->SendErrorMessage("A refine level past 10.");
             return false;
         }
         ItemPosCountVec itemDestination;
         if (count == 0 || player->CanStoreNewItem(NULL_BAG, NULL_SLOT, itemDestination, roItem.ItemTemplateID, count) != EQUIP_ERR_OK)
         {
-            handler->SendSysMessage("No room in the bags for it.");
+            handler->SendErrorMessage("No room in the bags for it.");
             return false;
         }
         Item* item = player->StoreNewItem(itemDestination, roItem.ItemTemplateID, true);
@@ -3876,7 +4912,7 @@ public:
         Item* item = player != nullptr ? ROWOW->GetIdentityEquippedItem(player, equipPosition) : nullptr;
         if (item == nullptr || refine > ROWOW_MAX_REFINE)
         {
-            handler->SendSysMessage("Nothing worn there, or a refine level past 10.");
+            handler->SendErrorMessage("Nothing worn there, or a refine level past 10.");
             return false;
         }
         ROWOWMod::SetItemState(player, item, refine, isBroken.has_value() == true ? *isBroken != 0 : ROWOWMod::IsItemBroken(item), ROWOWMod::IsItemIdentified(item));
@@ -3893,7 +4929,7 @@ public:
         auto itemIter = itemTemplateIDIter != ROWOW->ItemTemplateIDsByItemID.end() ? ROWOW->ItemsByItemTemplateID.find(itemTemplateIDIter->second) : ROWOW->ItemsByItemTemplateID.end();
         if (player == nullptr || itemIter == ROWOW->ItemsByItemTemplateID.end())
         {
-            handler->PSendSysMessage("There is no converted RO item {}.", itemID);
+            handler->SendErrorMessage("There is no converted RO item {}.", itemID);
             return false;
         }
         uint8 type = itemIter->second.Type;
@@ -3979,7 +5015,7 @@ public:
         Creature* creature = handler->getSelectedCreature();
         if (player == nullptr || ROWOW->IsInROForm(player) == false || creature == nullptr || ROWOW->GetROStatus(creature) == nullptr)
         {
-            handler->SendSysMessage("Select an RO monster, in the Ragnarok Online world.");
+            handler->SendErrorMessage("Select an RO monster, in the Ragnarok Online world.");
             return false;
         }
         auto print = [handler](std::string_view format, auto&&... args)
@@ -4102,7 +5138,7 @@ public:
         int32 type = GetStatusTypeByName(statusName);
         if (unit == nullptr || type < 0)
         {
-            handler->SendSysMessage(unit == nullptr ? "Select an RO combatant, in the Ragnarok Online world." : "No such RO status.");
+            handler->SendErrorMessage(unit == nullptr ? "Select an RO combatant, in the Ragnarok Online world." : "No such RO status.");
             return false;
         }
         int64 tick = duration.value_or(0);
@@ -4136,7 +5172,7 @@ public:
         ROWOWSkill const* skill = ROWOW->GetSkill(skillID);
         if (skill == nullptr || skill->UnitTypeID == 0 || skill->StatusID == ROWOW_SC_NONE)
         {
-            handler->SendSysMessage("No RO song or dance of that name.");
+            handler->SendErrorMessage("No RO song or dance of that name.");
             return false;
         }
         uint16 level = uint16(std::clamp<uint32>(skillLevel.value_or(1), 1, skill->MaxLevel));
@@ -4146,7 +5182,7 @@ public:
         std::shared_ptr<ROWOWSkillUnitGroup> group = ROWOW->SkillUnitSetting(player, skillID, level, x, y, 0);
         if (group == nullptr)
         {
-            handler->SendSysMessage("The song's units couldn't be set here.");
+            handler->SendErrorMessage("The song's units couldn't be set here.");
             return false;
         }
         int32 val1 = group->Val1, val2 = group->Val2;
@@ -4165,7 +5201,7 @@ public:
         int32 type = GetStatusTypeByName(statusName);
         if (unit == nullptr || type < 0)
         {
-            handler->SendSysMessage(unit == nullptr ? "Select an RO combatant, in the Ragnarok Online world." : "No such RO status.");
+            handler->SendErrorMessage(unit == nullptr ? "Select an RO combatant, in the Ragnarok Online world." : "No such RO status.");
             return false;
         }
         bool ended = ROWOW->StatusChangeEnd(unit, type);
@@ -4180,7 +5216,7 @@ public:
         Unit* unit = GetSelectedROCombatant(handler);
         if (unit == nullptr)
         {
-            handler->SendSysMessage("Select an RO combatant, in the Ragnarok Online world.");
+            handler->SendErrorMessage("Select an RO combatant, in the Ragnarok Online world.");
             return false;
         }
         ROWOWStatusChange const* sc = ROWOW->GetStatusChange(static_cast<Unit const*>(unit));
@@ -4199,7 +5235,13 @@ public:
                 count++;
             }
         }
-        std::string line = fmt::format("sclist unit={} count={} option={}", unit->GetName(), count, sc != nullptr ? sc->Option : 0);
+        // MW-DEV chunk FLAG: holds= is what ROWOWHoldsUnitFlag answers (s silenced, p pacified, - neither) and flags= what the unit has on
+        // (RO's or another module's, such as mod-everquest's Crouch)
+        std::string holds = std::string(ROWOWHoldsUnitFlag(unit, UNIT_FLAG_SILENCED) == true ? "s" : "")
+            + (ROWOWHoldsUnitFlag(unit, UNIT_FLAG_PACIFIED) == true ? "p" : "");
+        std::string flags = std::string(unit->HasUnitFlag(UNIT_FLAG_SILENCED) == true ? "s" : "") + (unit->HasUnitFlag(UNIT_FLAG_PACIFIED) == true ? "p" : "");
+        std::string line = fmt::format("sclist unit={} count={} option={} holds={} flags={}", unit->GetName(), count, sc != nullptr ? sc->Option : 0,
+            holds.empty() == true ? "-" : holds, flags.empty() == true ? "-" : flags);
         handler->SendSysMessage(line);
         LOG_INFO("module.ROWOW", ".ro sclist: {}", line);
         return true;
@@ -4216,7 +5258,7 @@ public:
         int32 type = GetStatusTypeByName(statusName);
         if (player == nullptr || monster == nullptr || monster == player || ROWOW->IsROCombatant(monster) == false || ROWOW->IsInROForm(player) == false || type < 0)
         {
-            handler->SendSysMessage(type < 0 ? "No such RO status." : "Select an RO monster, in the Ragnarok Online world.");
+            handler->SendErrorMessage(type < 0 ? "No such RO status." : "Select an RO monster, in the Ragnarok Online world.");
             return false;
         }
         Unit* source = isOnPlayer.value_or(0) != 0 ? monster : static_cast<Unit*>(player);
@@ -4257,7 +5299,7 @@ public:
             skillID = uint16(strtoul(skillName.c_str(), nullptr, 10));
         if (player == nullptr || creature == nullptr || ROWOW->GetROStatus(creature) == nullptr || ROWOW->IsInROForm(player) == false || ROWOW->GetSkill(skillID) == nullptr)
         {
-            handler->SendSysMessage("Select an RO monster, in the Ragnarok Online world, and name a strip skill.");
+            handler->SendErrorMessage("Select an RO monster, in the Ragnarok Online world, and name a strip skill.");
             return false;
         }
         int32 const strips[4] = { ROWOW_SC_STRIPWEAPON, ROWOW_SC_STRIPSHIELD, ROWOW_SC_STRIPARMOR, ROWOW_SC_STRIPHELM };
@@ -4301,7 +5343,7 @@ public:
         ROWOWIdentity* identity = ROWOW->GetIdentity(player);
         if (identity->Exists == false)
         {
-            handler->SendSysMessage("No identity yet.");
+            handler->SendErrorMessage("No identity yet.");
             return false;
         }
         if (identity->IsInForm == true)
@@ -4313,8 +5355,11 @@ public:
     }
 };
 
-// RO mail (Nathan 2026-11-13): a mail a player sends in the form is marked as the form's, so its money stays zeny (IsMailTakeRefused).  A returned
-// mail keeps its mark (the core's return paths); a COD payment can't come from the form (OnPlayerCanSendMail, IsMailTakeRefused)
+// RO mail (Nathan 2026-11-13): a mail a player sends in the form is marked as the form's, so its money stays zeny.  A returned mail keeps its mark (the
+// core's return paths); a COD payment can't come from the form (OnPlayerCanSendMail, HandleMailTake).  MW-DEV chunk W4 (D585): its money lands in the zeny
+// purse wherever it is taken, and a mail's gold in the character's own money (HandleMailTake); its items cross into any world.  A GM's .send money (MAIL_NORMAL,
+// the GM as the sender) sent while the GM is in the form is marked too, so its money is zeny, credited to the zeny row when taken out of the form (W4-DESIGN-CHECK
+// S5, W4-BUILD Q3: the GM's choice, accepted; a console .send is gold)
 class ROWOW_IdentityMailScript : public MailScript
 {
 public:
@@ -4331,8 +5376,38 @@ public:
     }
 };
 
+// The equivalence sweep (GM .mwworld sweep, MW-DEV stage 1c).  The pre-rewrite bands, kept only for the sweep: how the module told an RO item
+// template or spell by ID before the core knew worlds (ROWOW.h's converter bands)
+static bool IsInPreRewriteROItemBand(uint32 itemTemplateID)
+{
+    return itemTemplateID >= ROWOW_ITEM_TEMPLATE_ENTRY_START && itemTemplateID <= ROWOW_ITEM_TEMPLATE_ENTRY_END;
+}
+
+static bool IsInPreRewriteROSpellBand(uint32 spellID)
+{
+    return spellID >= ROWOW_SPELL_ID_RO_START && spellID <= ROWOW_SPELL_ID_RO_END;
+}
+
+static void RegisterROWOWWorldSweepChecks()
+{
+    MWWorlds::SweepCheck itemCheck;
+    itemCheck.Name = "mod-rowow ROWOW_ITEM_TEMPLATE_ENTRY_START-END";
+    itemCheck.Kind = MW_WORLD_ID_KIND_ITEM_TEMPLATE;
+    itemCheck.World = MW_WORLD_MIDGARD;
+    itemCheck.OldTest = IsInPreRewriteROItemBand;
+    MWWorlds::RegisterSweepCheck(itemCheck);
+
+    MWWorlds::SweepCheck spellCheck;
+    spellCheck.Name = "mod-rowow ROWOW_SPELL_ID_RO_START-END";
+    spellCheck.Kind = MW_WORLD_ID_KIND_SPELL;
+    spellCheck.World = MW_WORLD_MIDGARD;
+    spellCheck.OldTest = IsInPreRewriteROSpellBand;
+    MWWorlds::RegisterSweepCheck(spellCheck);
+}
+
 void AddROWOWIdentityScripts()
 {
+    RegisterROWOWWorldSweepChecks();
     new ROWOW_IdentityMailScript();
     new ROWOW_IdentityPlayerScript();
     new ROWOW_IdentityServerScript();

@@ -771,7 +771,7 @@ namespace
 
         void CalculateSkillRatio(ROWOWDamage const* /*wd*/, Unit const* src, Unit const* /*target*/, uint16 /*skillLevel*/, int32& baseSkillRatio, int32 /*mflag*/) const override
         {
-            baseSkillRatio += 700 + int32(src->GetPower(POWER_MANA)) * 10;
+            baseSkillRatio += 700 + int32(src->GetPower(ROWOWMod::SPPower(src))) * 10;
             baseSkillRatio = std::min(500000, baseSkillRatio); // We stop at roughly 50k SP for overflow protection
         }
     };

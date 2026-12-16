@@ -47,6 +47,7 @@ public:
         EventMap events;
 
         bool IsROMonster = false; // An RO monster, not an RO town NPC
+        bool IsSpawnSnapPending = false; // Its first ground check since it spawned hasn't run yet (an astral twin's monster gets it even with a target)
 
         void InitializeAI() override
         {
@@ -82,6 +83,7 @@ public:
                 ROWOW->MobSpawnReset(me);
 
             // The first ground check runs on the first update, once the creature is fully in the world
+            IsSpawnSnapPending = true;
             events.ScheduleEvent(EVENT_GROUND_SNAP_CHECK, 0ms);
         }
 
@@ -93,6 +95,18 @@ public:
                 return;
             if (me->movespline->Finalized() == false || ROWOW->IsMobMovementBlocked(me, true) == true)
                 return;
+
+            // MergedWorlds astral twin of Midgard: a monster there chases on the core's navmesh path (UnitWalkToBL), whose height it keeps while it's
+            // after a target, not snapped between its moves.  Its spawn and its idle standing are still snapped (Lane RO review S1).  The twin reads
+            // its physical map's RO cells (GetMapGrid folds the twin's id through MapWorlds::GetDataMapId, RO-GRID), so the cells' branch below puts
+            // it at the RO cell height as on the physical map (Integrator T1193); the ground search after that branch runs only off the cells
+            if (IsSpawnSnapPending == false && IsROMonster == true && me->GetMap()->IsAstral() == true && me->GetMap()->GetWorldId() == ROWOW_MAP_WORLD)
+            {
+                ROWOWMobData const* mob = ROWOW->GetMobData(me);
+                if (mob->IsWalking == true || mob->TargetID.IsEmpty() == false || mob->TargetToID.IsEmpty() == false || mob->AttackTargetID.IsEmpty() == false)
+                    return;
+            }
+            IsSpawnSnapPending = false;
 
             // On a walkable RO cell the floor is the cell's (the one nearest its GAT ground), not the first surface over the creature's own height,
             // which a creature standing in a bush or tree climbed one branch at a time.  An NPC (not a monster) stands on its cell's RO ground even

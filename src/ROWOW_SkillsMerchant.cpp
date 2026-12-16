@@ -314,7 +314,7 @@ namespace
                     hp = hp * pitcherRate * bonus / 10000;
                     if (dstsd != nullptr)
                     {
-                        sp = int32(dstsd->GetMaxPower(POWER_MANA)) * potion.PerSP / 100;
+                        sp = int32(dstsd->GetMaxPower(POWER_RO_SP)) * potion.PerSP / 100;
                         sp = sp * pitcherRate * bonus / 10000;
                     }
                 }

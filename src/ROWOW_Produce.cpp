@@ -150,20 +150,16 @@ void ROWOWMod::LoadProduceData()
 
 Item* ROWOWMod::PCSearchInventory(Player* player, uint32 itemID) const
 {
-    // pc_search_inventory: the first item of an item_db Id in the bags, identified and not worn, or null
+    // pc_search_inventory: the first item of an item_db Id in the bags, identified and not worn, or null.  MW-DEV chunk W3b (research 19 X6): in every
+    // carried inventory, the selected one first (GetCarriedItems); every caller takes by the object found (Player::DestroyItemCount(Item*, ...)) or by
+    // entry (the core's walk of all four)
     auto itemTemplateIDIter = ItemTemplateIDsByItemID.find(itemID);
     ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
     if (itemTemplateIDIter == ItemTemplateIDsByItemID.end() || identity == nullptr)
         return nullptr;
-    for (uint8 bag = 0; bag <= 4; bag++)
-    {
-        for (uint32 slot = 1; slot <= MAX_BAG_SIZE; slot++)
-        {
-            Item* item = GetItemByClientPosition(player, bag, slot);
-            if (item != nullptr && item->GetEntry() == itemTemplateIDIter->second && GetIdentityEquipPosition(*identity, item->GetGUID().GetCounter()) == 0)
-                return item;
-        }
-    }
+    for (Item* item : GetCarriedItems(player))
+        if (item->GetEntry() == itemTemplateIDIter->second && GetIdentityEquipPosition(*identity, item->GetGUID().GetCounter()) == 0)
+            return item;
     return nullptr;
 }
 

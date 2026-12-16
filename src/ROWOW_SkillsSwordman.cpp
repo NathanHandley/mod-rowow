@@ -818,7 +818,7 @@ namespace
         {
             // status_percent_damage: 15% + 5% a level of the SP it has.  (rAthena also marks the attack physical so physical autospells
             // trigger, on its own copy of the attack type, which changes nothing)
-            int64 sp = int64(target->GetPower(POWER_MANA)) * (15 + 5 * skillLevel) / 100;
+            int64 sp = int64(target->GetPower(ROWOWMod::SPPower(target))) * (15 + 5 * skillLevel) / 100;
             if (sp > 0)
                 ROWOW->StatusZap(target, 0, uint32(sp));
         }

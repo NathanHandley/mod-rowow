@@ -21,9 +21,10 @@
 
 #include "ROWOW.h"
 
-// The one place mod-rowow reads (and calls) mod-everquest (the identities' EverQuest side).  The two modules are built into the same library, so this file
-// includes mod-everquest's header when it is in the source tree, and without it the EverQuest identity and the world Norrath simply don't exist:
-// mod-rowow still builds and runs alone.  Nothing in mod-everquest knows of this
+// The one place mod-rowow reads (and calls) mod-everquest (the identities' EverQuest side, and since MW-DEV chunk FLAG the unit flags it holds).  The
+// two modules are built into the same library, so this file includes mod-everquest's header when it is in the source tree, and without it the EverQuest
+// identity and the world Norrath simply don't exist: mod-rowow still builds and runs alone.  Nothing in mod-everquest knows of this file (it asks
+// ROWOWHoldsUnitFlag, in ROWOW.h, on its own side)
 #if __has_include("EverQuest.h")
 #include "EverQuest.h"
 #define ROWOW_HAS_MOD_EVERQUEST 1
@@ -31,10 +32,25 @@
 #define ROWOW_HAS_MOD_EVERQUEST 0
 #endif
 
+bool ROWOWMod::IsUnitFlagHeldByEverQuest(Unit const* unit, uint32 flag) const
+{
+    // MW-DEV chunk FLAG: whether mod-everquest holds a unit flag now (Crouch's UNIT_FLAG_SILENCED and UNIT_FLAG_PACIFIED), so RO's status engine
+    // leaves it on when its own status ends.  Asked per bit.  Before mod-everquest has the query (EVERQUEST_HAS_HOLDS_UNIT_FLAG), or without
+    // mod-everquest, nothing is held and RO clears its flags as it always has
+#if defined(EVERQUEST_HAS_HOLDS_UNIT_FLAG)
+    return EverQuestHoldsUnitFlag(unit, flag);
+#else
+    (void)unit;
+    (void)flag;
+    return false;
+#endif
+}
+
 bool ROWOWMod::IsNorrathMap(uint32 mapID) const
 {
 #if ROWOW_HAS_MOD_EVERQUEST
-    return EverQuest->IsEnabled == true && EverQuest->IsMapIDAnEverQuestMap(mapID) == true;
+    // (mod-everquest's range test is by the physical id: an astral twin of a Norrath map is one too, DataMapId, as MapWorlds::GetWorldOfMap answers)
+    return EverQuest->IsEnabled == true && EverQuest->IsMapIDAnEverQuestMap(DataMapId(mapID)) == true;
 #else
     (void)mapID;
     return false;
@@ -62,7 +78,8 @@ uint32 ROWOWMod::GetEverQuestIdentityLookSpellID(Player* player) const
         if (guiseSpellID <= 0 || EverQuest->IsSpellAnEQSpell(uint32(guiseSpellID)) == false)
             continue;
         EverQuestSpell const& guiseSpell = EverQuest->GetSpellDataForSpellID(uint32(guiseSpellID));
-        uint32 formSpellID = ROWOWGetOwnGender(player) == GENDER_MALE ? guiseSpell.MaleFormSpellID : guiseSpell.FemaleFormSpellID;
+        // MW-DEV chunk 18.6-G0 (18.6-PLAN 2.3): the guise is Norrath's (world 5), so its gender there, not ROWOWGetOwnGender (Midgard's)
+        uint32 formSpellID = ROWOWGetWorldGender(player, MW_WORLD_NORRATH) == GENDER_MALE ? guiseSpell.MaleFormSpellID : guiseSpell.FemaleFormSpellID;
         if (formSpellID != 0)
             return formSpellID;
     }
@@ -105,7 +122,7 @@ void ROWOWMod::RefreshEverQuestIdentityLookDisplay(Player* player)
 void ROWOWMod::EndEverQuestMentorshipForROWorld(Player* player)
 {
     // No mentorship in the RO world (Nathan 2026-11-14): it's ended before the trip there, while the character still stands on its Warcraft map.
-    // The arrival keeps the character's level to give back on leaving (EnterROForm's WoWLevel), so a borrowed level has to be handed back first,
+    // The arrival keeps the character's level to give back on leaving (the core's own values, taken as EnterROForm starts), so a borrowed level has to be handed back first,
     // or the character would come back out at it.  The partner's half ends at their next check.  mod-everquest refuses to start one in the form
 #if ROWOW_HAS_MOD_EVERQUEST
     if (player != nullptr && EverQuest->IsEnabled == true)

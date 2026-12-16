@@ -111,6 +111,7 @@ void ROWOWMod::MobSpawnReset(Creature* md)
     mob->IsAttackContinue = false;
     mob->AttackTargetID.Clear();
     mob->TargetToID.Clear();
+    mob->AstralUnreachable.clear();
     mob->IsWalking = false;
     mob->CanMoveTime = 0;
     MobSetState(md, mob, ROWOW_MSS_IDLE);
@@ -439,6 +440,10 @@ void ROWOWMod::MobAISubHardActiveSearch(Creature* md, ROWOWMobData* mob, Unit* b
     int32 dist = DistanceBL(md, bl);
     if ((target == nullptr || CheckDistanceBL(md, target, dist) == false) && BattleCheckRange(md, bl, range2) == true) // Pick closest target?
     {
+        // MergedWorlds astral twin (Lane RO review S2): there a target its navmesh path just failed to reach is passed over until its back-off
+        // ends, as ACTIVEPATHSEARCH below passes over one RO's cells can't reach.  (Filled only on the twin, so empty everywhere else)
+        if (mob->AstralUnreachable.empty() == false && MobIsAstralUnreachable(mob, bl->GetGUID(), GetTick()) == true)
+            return;
         // ACTIVEPATHSEARCH: count walk path cells.  Standing monsters use range2, walking monsters use range3
         ROWOWMapGrid const* mapGrid = GetMapGrid(md->GetMapId());
         if (mapGrid != nullptr && mapGrid->HasCells() == true)

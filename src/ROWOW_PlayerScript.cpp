@@ -27,9 +27,15 @@ class ROWOW_PlayerScript : public PlayerScript
 public:
     ROWOW_PlayerScript() : PlayerScript("ROWOW_PlayerScript") {}
 
-    void OnPlayerEquip(Player* player, Item* /*it*/, uint8 /*bag*/, uint8 /*slot*/, bool /*update*/) override
+    void OnPlayerEquip(Player* player, Item* it, uint8 /*bag*/, uint8 /*slot*/, bool /*update*/) override
     {
         ROWOW->RefreshIllusionDisplay(player);
+        ROWOW->MarkWornIndexDirty(player, it); // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.3): a mark only, the next update refreshes (CheckWornIndexFromClass)
+    }
+
+    void OnPlayerUnequip(Player* player, Item* it) override
+    {
+        ROWOW->MarkWornIndexDirty(player, it); // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.3): a mark only, the next update refreshes (R8b-3)
     }
 
     void OnPlayerUpdate(Player* player, uint32 /*p_time*/) override
@@ -37,6 +43,8 @@ public:
         // Unequipping, hiding the helm and the core putting the transform's own display back (after a shapeshift, for one) have no
         // hooks, so the display is checked each update.  It's cheap: nothing happens unless an RO illusion is the transform
         ROWOW->RefreshIllusionDisplay(player);
+        // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3): the worn index after an equip or take-off of the core's (the mark above) or a change no hook reports
+        ROWOW->CheckWornIndexFromClass(player);
         // A skill asked for during a normal attack's after-cast delay starts once it ends
         if (ROWOW->IsEnabled == true)
             ROWOW->UpdateQueuedSkill(player);

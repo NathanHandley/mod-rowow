@@ -201,7 +201,7 @@ void ROWOWMod::MercenaryDelete(Player* sd, int32 reply)
     // mercenary_delete: reply 0 its time was up (+1 loyalty), 1 killed (-1 loyalty), others no change (2 dismissed, 3 its master died).  Its row goes
     ROWOWIdentity* identity = GetIdentity(sd);
     ROWOWMercData* md = identity->Mercenary.get();
-    if (md == nullptr)
+    if (md == nullptr || identity->IdentityID == 0) // (MW-DEV chunk R3, K1: never a row keyed by the empty identity's 0)
         return;
     if (identity->IsFollowerHeld == true)
     {

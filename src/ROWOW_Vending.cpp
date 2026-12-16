@@ -117,7 +117,7 @@ bool ROWOWMod::VendingOpenVending(Player* player, std::string const& title, std:
         vending.push_back(vendingItem);
     }
     // check if the total value of the items plus the current zeny is over the limit
-    if (BattleConfig.VendingOverMax == 0 && int64(player->GetMoney()) + total > MAX_ZENY)
+    if (BattleConfig.VendingOverMax == 0 && int64(GetZeny(player)) + total > MAX_ZENY) // (MW-DEV chunk W4, T227 b: each player's zeny by its own form)
     {
         ClifSkillFail(player, ROWOW_SKILL_MC_VENDING, ROWOW_USESKILL_FAIL_LEVEL);
         return false;
@@ -222,12 +222,12 @@ void ROWOWMod::VendingPurchaseReq(Player* player, Player* vendor, uint32 vending
         ROWOWVendingItem& vendingItem = vending[purchase.first];
         ROWOWCartItem const& cartItem = vendorIdentity->CartItems[vendingItem.CartSlot];
         z += double(vendingItem.Value) * double(amount);
-        if (z > double(player->GetMoney()) || z < 0. || z > double(MAX_ZENY))
+        if (z > double(GetZeny(player)) || z < 0. || z > double(MAX_ZENY))
         {
             ChatHandler(player->GetSession()).SendNotification("You don't have enough zeny."); // clif_buyvending PURCHASEMC_NO_ZENY
             return;
         }
-        if (z + double(vendor->GetMoney()) > double(MAX_ZENY) && BattleConfig.VendingOverMax == 0)
+        if (z + double(GetZeny(vendor)) > double(MAX_ZENY) && BattleConfig.VendingOverMax == 0)
         {
             ChatHandler(player->GetSession()).SendNotification("The item is out of stock."); // too much zeny = overflow
             return;
@@ -265,9 +265,9 @@ void ROWOWMod::VendingPurchaseReq(Player* player, Player* vendor, uint32 vending
         ChatHandler(vendor->GetSession()).PSendSysMessage("{} bought {} x {} for {} zeny.", player->GetName(), itemTemplate != nullptr ? itemTemplate->Name1 : "an item",
             amount, int64(itemZeny));
     }
-    player->ModifyMoney(-int32(z));
+    ModifyZeny(player, -int32(z), "a vending purchase"); // (MW-DEV chunk W4, T227 b: each player by its own form)
     z = VendingCalcTax(z);
-    vendor->ModifyMoney(int32(std::min<double>(z, double(MAX_ZENY) - double(vendor->GetMoney()))));
+    ModifyZeny(vendor, int32(std::min<double>(z, double(MAX_ZENY) - double(GetZeny(vendor)))), "a vending sale");
 
     // The sold-out items leave the shop
     vendorIdentity->VendingItems.erase(std::remove_if(vendorIdentity->VendingItems.begin(), vendorIdentity->VendingItems.end(),

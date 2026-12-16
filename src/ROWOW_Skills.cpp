@@ -674,7 +674,52 @@ int32 ROWOWMod::PCCheckSkill(Unit const* unit, uint16 skillID) const
     return PCCheckSkill(*identity, skillID);
 }
 
+int32 ROWOWMod::PCCheckOwnSkill(Unit const* unit, uint16 skillID) const
+{
+    // MW-DEV chunk 31-B23 (B23-PLAN 6.2): the same form test, the body's own level (scripts act on the body: getskilllv; Plagiarism)
+    if (unit == nullptr || unit->IsPlayer() == false)
+        return 0;
+    ROWOWIdentity const* identity = unit->ToPlayer()->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    if (identity == nullptr || identity->IsInForm == false)
+        return 0;
+    return PCCheckOwnSkill(*identity, skillID);
+}
+
+bool ROWOWMod::IsLentAttached(ROWOWIdentity const& body)
+{
+    return body.Lent != nullptr && body.Lent->Exists == true && body.Lent->IsLentDetached == false;
+}
+
+int32 ROWOWMod::GetLentSkillLevel(ROWOWIdentity const& identity, uint16 skillID) const
+{
+    if (IsLentAttached(identity) == false)
+        return 0;
+    auto lentIter = identity.LentSkillLevelsByID.find(skillID);
+    return lentIter != identity.LentSkillLevelsByID.end() ? lentIter->second : 0;
+}
+
 int32 ROWOWMod::PCCheckSkill(ROWOWIdentity const& identity, uint16 skillID) const
+{
+    // MW-DEV chunk 31-B23 (B23-PLAN 6.2; design check N11): one max across every step, so an item's or a copy's lower level never hides the lent level
+    // the spells (GrantIdentitySkillSpells) and SP costs (UpdateSkillSPCosts) were granted up to.  The lent object itself has no part: its own levels
+    return std::max<int32>(PCCheckOwnSkill(identity, skillID), GetLentSkillLevel(identity, skillID));
+}
+
+void ROWOWMod::RefreshLentSkills(ROWOWIdentity& body) const
+{
+    // MW-DEV chunk 31-B23 (B23-PLAN 6.1): memory only.  The lent part's tree at the body's base level (Q3), then each learned skill of it that is on that
+    // tree, at its learned level.  Not its temporary, item, copied or ranker skills (Q10: never lent).  No part, not made or detached: nothing
+    body.LentSkillLevelsByID.clear();
+    if (IsLentAttached(body) == false)
+        return;
+    ROWOWIdentity& lent = *body.Lent;
+    PCCalcSkillTree(lent, body.BaseLevel);
+    for (auto const& levelBySkillID : lent.SkillLevelsByID)
+        if (levelBySkillID.second > 0 && lent.TreeSkillIDs.find(levelBySkillID.first) != lent.TreeSkillIDs.end() && GetSkill(levelBySkillID.first) != nullptr)
+            body.LentSkillLevelsByID[levelBySkillID.first] = levelBySkillID.second;
+}
+
+int32 ROWOWMod::PCCheckOwnSkill(ROWOWIdentity const& identity, uint16 skillID) const
 {
     // pc_checkskill: a skill counts while it's on the tree the identity may use (pc_calc_skilltree gave it its id), and the skill Plagiarism
     // copied at its copied level.  A skill its equipment grants, or that it has for now (a spirit link's), counts at that level
@@ -765,7 +810,7 @@ uint16 ROWOWMod::PCCalcSkillTreeNormalizeJob(ROWOWIdentity const& identity) cons
     return normalizedJobID;
 }
 
-void ROWOWMod::PCCalcSkillTree(ROWOWIdentity& identity) const
+void ROWOWMod::PCCalcSkillTree(ROWOWIdentity& identity, uint32 treeBaseLevel) const
 {
     // pc_calc_skilltree: the skills of the (normalized) job's tree it may learn or use now, those whose needed skills it learned and
     // whose base and job levels it reached, found again until no more are added.  Quest and wedding skills only once learned; spirit skills
@@ -785,6 +830,7 @@ void ROWOWMod::PCCalcSkillTree(ROWOWIdentity& identity) const
     auto treeIter = SkillTreesByJobID.find(jobID);
     if (treeIter == SkillTreesByJobID.end())
         return;
+    uint32 const baseLevel = treeBaseLevel != 0 ? treeBaseLevel : identity.BaseLevel; // MW-DEV chunk 31-B23 (B23-PLAN 3, Q3): a lent part's, the body's
     auto getLearnedLevel = [&identity](uint16 skillID) -> uint16
     {
         auto levelIter = identity.SkillLevelsByID.find(skillID);
@@ -816,7 +862,7 @@ void ROWOWMod::PCCalcSkillTree(ROWOWIdentity& identity) const
                         break;
                     }
                 }
-                if (identity.BaseLevel < entry.BaseLevel || identity.JobLevel < entry.JobLevel)
+                if (baseLevel < entry.BaseLevel || identity.JobLevel < entry.JobLevel)
                     isFailed = true;
                 if (isFailed == true)
                     continue;
@@ -858,7 +904,7 @@ void ROWOWMod::PCCalcSkillTree(ROWOWIdentity& identity) const
         bool isMale = identity.JobID == ROWOW_JOB_BARD || identity.JobID == ROWOW_JOB_CLOWN || identity.JobID == ROWOW_JOB_BABY_BARD;
         for (auto const& skill : linkedSkills)
         {
-            if (PCCheckSkill(identity, isMale == true ? skill.first : skill.second) < 10)
+            if (PCCheckOwnSkill(identity, isMale == true ? skill.first : skill.second) < 10) // (MW-DEV chunk 31-B23: own)
                 continue;
             identity.TempSkillLevelsByID[isMale == true ? skill.second : skill.first] = 10; // Tag it as a non-savable, non-uppable, bonus skill
         }
@@ -866,7 +912,7 @@ void ROWOWMod::PCCalcSkillTree(ROWOWIdentity& identity) const
 
     // pc_reg_received: the skill Plagiarism copied (CLONE_SKILL), at most at the level of Plagiarism it knows now.  A skill of its own tree is
     // never a copy (skill_isCopyable)
-    int32 plagiarismLevel = PCCheckSkill(identity, ROWOW_SKILL_RG_PLAGIARISM);
+    int32 plagiarismLevel = PCCheckOwnSkill(identity, ROWOW_SKILL_RG_PLAGIARISM); // (MW-DEV chunk 31-B23: own)
     uint16 cloneSkillID = uint16(GetIdentityVariable(identity, ROWOW_SKILL_VAR_PLAGIARISM));
     if (plagiarismLevel > 0 && GetSkill(cloneSkillID) != nullptr && identity.TreeSkillIDs.find(cloneSkillID) == identity.TreeSkillIDs.end())
     {
@@ -875,22 +921,36 @@ void ROWOWMod::PCCalcSkillTree(ROWOWIdentity& identity) const
     }
 }
 
-bool ROWOWMod::PCSkillUp(Player* player, uint16 skillID)
+bool ROWOWMod::PCSkillUp(Player* player, ROWOWIdentity& target, uint16 skillID)
 {
-    // pc_skillup: one more level of a skill on the tree it may raise now, for a skill point, up to the job's max level of it
-    ROWOWIdentity* identity = GetIdentity(player);
-    if (identity->Exists == false || GetSkill(skillID) == nullptr)
+    // MW-DEV chunk 31-B23 (B23-PLAN 8.3; OUTOFFORM H2): the target is the body in CustomData or its lent part, nothing else (never GetIdentity here: the
+    // caller holds the body).  The tree first (out of the form nothing keeps it; a lent part's at the body's base level, Q3), the same tests on the
+    // target's own points, tree, job max, temporary, item and granted skills, then the tree again (a prerequisite opens the next skill of one plan)
+    ROWOWIdentity* body = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+    if (body == nullptr || (&target != body && body->Lent.get() != &target))
         return false;
-    auto levelIter = identity->SkillLevelsByID.find(skillID);
-    uint16 level = levelIter != identity->SkillLevelsByID.end() ? levelIter->second : 0;
-    if (identity->SkillPoints == 0 || identity->TreeSkillIDs.find(skillID) == identity->TreeSkillIDs.end() || level >= SkillTreeGetMax(skillID, identity->JobID) ||
-        identity->TempSkillLevelsByID.find(skillID) != identity->TempSkillLevelsByID.end() || PCCheckSkillIsGranted(*identity, skillID) == true ||
-        IsSkillPermGranted(*identity, skillID) == true) // Only a SKILL_FLAG_PERMANENT skill is raised with points
+    bool const isLent = &target != body;
+    if (target.Exists == false || GetSkill(skillID) == nullptr)
         return false;
-    identity->SkillLevelsByID[skillID] = level + 1;
-    identity->SkillPoints--;
-    identity->AreSkillsChanged = true;
-    RefreshROForm(player);
+    PCCalcSkillTree(target, isLent == true ? body->BaseLevel : 0);
+    auto levelIter = target.SkillLevelsByID.find(skillID);
+    uint16 level = levelIter != target.SkillLevelsByID.end() ? levelIter->second : 0;
+    if (target.SkillPoints == 0 || target.TreeSkillIDs.find(skillID) == target.TreeSkillIDs.end() || level >= SkillTreeGetMax(skillID, target.JobID) ||
+        target.TempSkillLevelsByID.find(skillID) != target.TempSkillLevelsByID.end() || PCCheckSkillIsGranted(target, skillID) == true ||
+        IsSkillPermGranted(target, skillID) == true) // Only a SKILL_FLAG_PERMANENT skill is raised with points
+        return false;
+    target.SkillLevelsByID[skillID] = level + 1;
+    target.SkillPoints--;
+    target.AreSkillsChanged = true;
+    if (isLent == true)
+    {
+        target.IsLentJobChanged = true; // Its skill points (the narrow UPDATE); its skill rows by AreSkillsChanged
+        RefreshLentSkills(*body);
+        UpdateLentSummary(player, target);
+    }
+    else
+        PCCalcSkillTree(target);
+    MarkROProgression(player);
     return true;
 }
 
@@ -939,7 +999,7 @@ void ROWOWMod::PCAddTempSkill(ROWOWIdentity& identity, uint16 skillID, int32 lev
     // pc_skill's ADDSKILL_TEMP (the higher of what it has and the level) and ADDSKILL_TEMP_ADDLEVEL (added to what it has)
     if (GetSkill(skillID) == nullptr || level <= 0)
         return;
-    int32 current = PCCheckSkill(identity, skillID);
+    int32 current = PCCheckOwnSkill(identity, skillID); // MW-DEV chunk 31-B23 (B23-PLAN 6.2, S3): an item skill never folds a lent level in
     identity.ItemSkillLevelsByID[skillID] = uint16(isAddLevel == true ? current + level : std::max(current, level));
 }
 
@@ -963,7 +1023,7 @@ void ROWOWMod::PCRefreshItemSkills(Player* player, ROWOWIdentity& identity)
     SendSkillsToClient(player, identity, false);
 }
 
-void ROWOWMod::PCJobChange(Player* player, uint16 jobID)
+void ROWOWMod::PCJobChange(Player* player, uint16 jobID, bool isGMChange, bool fromAdoption)
 {
     // pc_jobchange: job level 1 again, and the job level a first job changed to a second job at kept for the skill tree.  The skills and
     // skill points stay
@@ -972,6 +1032,22 @@ void ROWOWMod::PCJobChange(Player* player, uint16 jobID)
     ROWOWJob const* oldJob = GetJob(identity->JobID);
     if (identity->Exists == false || job == nullptr || jobID == identity->JobID)
         return;
+    // MW-DEV stage 10 chunk 10.3 (D45, research 15 section 3.4): an identity linked to a Ragnarok class follows its class's line, one step at a time; a
+    // GM's .ro job is not held to it (logged).  An unaligned identity changes jobs as before.  MW-DEV chunk R1 (research 32 D1502, D1503): a Baby goes on
+    // to the Baby job of its line's next step, and an adoption (PCAdoption, fromAdoption) takes the Baby job of the identity's own step
+    if (identity->ClassID != 0)
+    {
+        bool isOnLine = CanChangeJobOnClassLine(player, *identity, jobID, fromAdoption);
+        LOG_INFO("module.ROWOW", "{} ({}): identity {} of Ragnarok class {}: job {} to {} {}", player->GetName(), player->GetGUID().GetCounter(), identity->IdentityID,
+            identity->ClassID, identity->JobID, jobID, isOnLine == true ? (fromAdoption == true ? "(an adoption: the Baby job of its step)" : "(its line's next step)") :
+            (isGMChange == true ? "by a GM, off its line's next step (allowed: a GM's)" :
+            "not allowed: not its line's next step"));
+        if (isOnLine == false && isGMChange == false)
+        {
+            ChatHandler(player->GetSession()).SendSysMessage(ClassLineRefusalText);
+            return;
+        }
+    }
     if (job->FirstJobID >= 0 && (oldJob == nullptr || oldJob->FirstJobID < 0))
         SetIdentityVariable(*identity, JobChange2ndVariable, identity->JobLevel);
     if (identity->CloneSkillID != 0)
@@ -996,6 +1072,7 @@ void ROWOWMod::PCJobChange(Player* player, uint16 jobID)
         identity->BaseLevel = job->MaxBaseLevel;
         identity->BaseExp = 0;
         PCResetState(*identity);
+        ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's base level is its Ragnarok class record's
     }
 
     // Give or reduce transcendent status points
@@ -1026,7 +1103,8 @@ void ROWOWMod::PCJobChange(Player* player, uint16 jobID)
         PCSetFalcon(player, false);
     if (PCIsCartOn(player) == true && PCCheckSkill(*identity, ROWOW_SKILL_MC_PUSHCART) == 0)
         PCSetCart(player, 0);
-    if (HomIsActive(GetHomunculus(player)) == true && PCCheckSkill(*identity, ROWOW_SKILL_AM_CALLHOMUN) == 0)
+    // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER N3): the homunculus is never lent (O-222): only the body's own Call Homunculus keeps it
+    if (HomIsActive(GetHomunculus(player)) == true && PCCheckOwnSkill(*identity, ROWOW_SKILL_AM_CALLHOMUN) == 0)
         HomVaporize(player, ROWOW_HOM_ST_ACTIVE);
 }
 
@@ -1060,13 +1138,15 @@ int32 ROWOWMod::PCResetSkill(Player* player)
         return 0;
     if (PCIsTaekwonRanker(*identity) == true)
         return 0; // It has been confirmed on official servers that when you reset skills with a ranked Taekwon your skills are not reset
-    if (PCIsRiding(player) == true && PCCheckSkill(*identity, ROWOW_SKILL_KN_RIDING) != 0)
+    // MW-DEV chunk 31-B23 (B23-PLAN 6.2, Q7): the reset takes the body's own skills; what the attached lent tree still allows stays (its Peco, falcon
+    // and cart: the body's cart).  The homunculus is the body's own skill's only (O-222)
+    if (PCIsRiding(player) == true && PCCheckOwnSkill(*identity, ROWOW_SKILL_KN_RIDING) != 0 && GetLentSkillLevel(*identity, ROWOW_SKILL_KN_RIDING) == 0)
         PCSetRiding(player, false);
-    if (PCIsFalcon(player) == true && PCCheckSkill(*identity, ROWOW_SKILL_HT_FALCON) != 0)
+    if (PCIsFalcon(player) == true && PCCheckOwnSkill(*identity, ROWOW_SKILL_HT_FALCON) != 0 && GetLentSkillLevel(*identity, ROWOW_SKILL_HT_FALCON) == 0)
         PCSetFalcon(player, false);
-    if (PCIsCartOn(player) == true && PCCheckSkill(*identity, ROWOW_SKILL_MC_PUSHCART) != 0)
+    if (PCIsCartOn(player) == true && PCCheckOwnSkill(*identity, ROWOW_SKILL_MC_PUSHCART) != 0 && GetLentSkillLevel(*identity, ROWOW_SKILL_MC_PUSHCART) == 0)
         PCSetCart(player, 0);
-    if (HomIsActive(GetHomunculus(player)) == true && PCCheckSkill(*identity, ROWOW_SKILL_AM_CALLHOMUN) != 0)
+    if (HomIsActive(GetHomunculus(player)) == true && PCCheckOwnSkill(*identity, ROWOW_SKILL_AM_CALLHOMUN) != 0)
         HomVaporize(player, ROWOW_HOM_ST_ACTIVE);
     bool isNovice = (PCJobIDToMapID(GetNonBabyJobID(identity->JobID)) & ROWOW_MAPID_SECONDMASK) == 0; // MAPID_NOVICE, normal or High
     int32 skillPoint = 0;
@@ -1166,6 +1246,14 @@ void ROWOWMod::PCResetLvl(Player* player, int32 type)
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->Exists == false)
         return;
+    // MW-DEV stage 10 chunk 10.3 (research 15 section 3.4): a linked identity is reborn only at its line's High Novice step
+    if (CanResetLevelOnClassLine(player, *identity, type) == false)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}): identity {} of Ragnarok class {}: rebirth not allowed at job {} (not its line's High Novice step)", player->GetName(),
+            player->GetGUID().GetCounter(), identity->IdentityID, identity->ClassID, identity->JobID);
+        ChatHandler(player->GetSession()).SendSysMessage(ClassLineRefusalText);
+        return;
+    }
     if (type != 3) // Also reset skills
         PCResetSkill(player);
     if (type == 1)
@@ -1209,6 +1297,7 @@ void ROWOWMod::PCResetLvl(Player* player, int32 type)
     }
     RefreshROForm(player);
     SendSkillsToClient(player, *identity, true);
+    ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's base level is its Ragnarok class record's (its peak stays)
 }
 
 std::vector<uint16> ROWOWMod::GetSkillTreeJobIDs(uint16 jobID) const
@@ -1271,29 +1360,39 @@ void ROWOWMod::SetIdentityVariable(ROWOWIdentity& identity, std::string const& n
 
 void ROWOWMod::RefreshIdentitySkills(Player* player, ROWOWIdentity& identity)
 {
+    RefreshLentSkills(identity); // MW-DEV chunk 31-B23 (B23-PLAN 6.1): the lent tree's levels first (the body's tree below reads the merged levels only for its own tests: none)
     PCCalcSkillTree(identity);
     GrantIdentitySkillSpells(player, identity);
 }
 
-void ROWOWMod::SendSkillsToClient(Player* player, ROWOWIdentity& identity, bool isForced)
+void ROWOWMod::SendSkillsToClient(Player* player, ROWOWIdentity& identity, bool isForced, char const* prefix)
 {
     // ROWOWSKILLS: the skill window's tree, in parts the client puts back together.  "B\t<skill points>\t<job>:<job name>,...\t<skill points used>:<used
     // before the first job's skills open>:<used before the second job's>" (its tabs, and skillup_limit's points, 0 for none), then the skills of
     // the job's tree and any others learned, "S\t<skill>:<level>:<max level>:<1 when it can be learned or raised now>:<1 Plagiarism's copy, 2 equipment's off the
     // tree, 3 equipment's on it, or nothing>:<1 when skill points can raise it at all (no quest, wedding or spirit skill)>:<the skills and levels it needs first,
     // <skill>-<level>/...>[:<the level learned, for equipment's>],...", then "E".  The window plans skill points on the needed skills before a skill as RO's
-    // does; the spellbook puts an equipment skill's levels past those learned under its Card Effects tab
+    // does; the spellbook puts an equipment skill's levels past those learned under its Card Effects tab.  MW-DEV chunk 35-R1b (35R1b-PLAN 2.3): the
+    // same parts under another prefix for a read-only tree (ROWOW_SKILL_VIEW_PREFIX, a scratch identity's: its SentSkillsMessage is thrown away with it).
+    // Design check N5: ROWOWSKILLVIEW is 3 characters longer than ROWOWSKILLS, so an S part is at most 200 + 17 characters, under the client's limit
+    std::string const prefixText = prefix != nullptr ? prefix : "ROWOWSKILLS";
+    // MW-DEV chunk 31-B23 (B23-PLAN 8.1): every prefix but the read-only view's is a live tree (ROWOWLENTSKILLS marks the summary too)
+    bool const isLiveTree = prefixText != ROWOW_SKILL_VIEW_PREFIX;
+    // MW-DEV chunk 31-B23 (design check N6, Q10): a lent part lends its learned tree only: its temporary skills (Safe Step, a ranker's bonus), item skills
+    // and Plagiarism copy are left out of its tree
+    bool const isLentPart = identity.IsLent == true;
     std::vector<std::string> messages;
     std::string jobIDsText;
     for (uint16 jobID : GetSkillTreeJobIDs(identity.JobID))
     {
-        ROWOWJob const* job = GetJob(jobID);
-        jobIDsText += fmt::format("{}{}:{}", jobIDsText.empty() == true ? "" : ",", jobID, job != nullptr ? job->Name : "");
+        // T549: the plain name (Mage_High as "Mage High"), never the class line's step name: SpellBookFrame keys its job tabs on this text
+        // (RAGNAROK_SPELLBOOK_JOB_VARIANTS, the name lowercased with no spaces or underscores, as the converter writes it from rAthena's)
+        jobIDsText += fmt::format("{}{}:{}", jobIDsText.empty() == true ? "" : ",", jobID, GetJobPlainDisplayName(jobID));
     }
     int32 firstJobSkillPoints = 0;
     int32 secondJobSkillPoints = 0;
     GetSkillUpLimitPoints(identity, firstJobSkillPoints, secondJobSkillPoints);
-    messages.push_back(fmt::format("ROWOWSKILLS\tB\t{}\t{}\t{}:{}:{}", identity.SkillPoints, jobIDsText, PCCalcSkillPoint(identity), firstJobSkillPoints,
+    messages.push_back(fmt::format("{}\tB\t{}\t{}\t{}:{}:{}", prefixText, identity.SkillPoints, jobIDsText, PCCalcSkillPoint(identity), firstJobSkillPoints,
         secondJobSkillPoints));
     std::set<uint16> skillIDs;
     auto treeIter = SkillTreesByJobID.find(identity.JobID);
@@ -1302,18 +1401,21 @@ void ROWOWMod::SendSkillsToClient(Player* player, ROWOWIdentity& identity, bool 
             skillIDs.insert(entryBySkillID.first);
     for (auto const& levelBySkillID : identity.SkillLevelsByID)
         skillIDs.insert(levelBySkillID.first);
-    for (auto const& levelBySkillID : identity.TempSkillLevelsByID)
-        skillIDs.insert(levelBySkillID.first);
-    for (auto const& levelBySkillID : identity.ItemSkillLevelsByID)
-        skillIDs.insert(levelBySkillID.first);
-    if (identity.CloneSkillID != 0)
-        skillIDs.insert(identity.CloneSkillID);
+    if (isLentPart == false)
+    {
+        for (auto const& levelBySkillID : identity.TempSkillLevelsByID)
+            skillIDs.insert(levelBySkillID.first);
+        for (auto const& levelBySkillID : identity.ItemSkillLevelsByID)
+            skillIDs.insert(levelBySkillID.first);
+        if (identity.CloneSkillID != 0)
+            skillIDs.insert(identity.CloneSkillID);
+    }
     std::string skillsText;
     for (uint16 skillID : skillIDs)
     {
         auto levelIter = identity.SkillLevelsByID.find(skillID);
         uint16 level = levelIter != identity.SkillLevelsByID.end() ? levelIter->second : 0;
-        if (auto tempIter = identity.TempSkillLevelsByID.find(skillID); tempIter != identity.TempSkillLevelsByID.end())
+        if (auto tempIter = identity.TempSkillLevelsByID.find(skillID); tempIter != identity.TempSkillLevelsByID.end() && isLentPart == false)
             level = tempIter->second; // A spirit link's skill, at its level for now
         bool isOnTree = identity.TreeSkillIDs.find(skillID) != identity.TreeSkillIDs.end();
         ROWOWSkill const* skill = GetSkill(skillID);
@@ -1326,28 +1428,72 @@ void ROWOWMod::SendSkillsToClient(Player* player, ROWOWIdentity& identity, bool 
                 needsText += fmt::format("{}{}-{}", needsText.empty() == true ? "" : "/", need.first, need.second);
         std::string skillText = fmt::format("{}:{}:{}:{}::{}:{}", skillID, level, SkillTreeGetMax(skillID, identity.JobID), isOnTree == true ? 1 : 0,
             isRaisedWithPoints == true ? 1 : 0, needsText);
-        if (skillID == identity.CloneSkillID)
+        if (skillID == identity.CloneSkillID && isLentPart == false)
             skillText = fmt::format("{}:{}:{}:1:1:0:", skillID, identity.CloneSkillLevel, identity.CloneSkillLevel);
-        else if (auto itemIter = identity.ItemSkillLevelsByID.find(skillID); itemIter != identity.ItemSkillLevelsByID.end())
+        else if (auto itemIter = identity.ItemSkillLevelsByID.find(skillID); itemIter != identity.ItemSkillLevelsByID.end() && isLentPart == false)
             skillText = fmt::format("{}:{}:{}:1:{}:0::{}", skillID, itemIter->second, std::max<uint16>(itemIter->second, SkillTreeGetMax(skillID, identity.JobID)),
                 treeEntry != nullptr ? 3 : 2, levelIter != identity.SkillLevelsByID.end() ? levelIter->second : 0); // Equipment's: 3 for a skill of the job's tree, which shows there unraised
         if (skillsText.empty() == false && skillsText.size() + 1 + skillText.size() > SkillMessageChunkLength)
         {
-            messages.push_back("ROWOWSKILLS\tS\t" + skillsText);
+            messages.push_back(prefixText + "\tS\t" + skillsText);
             skillsText.clear();
         }
         skillsText += (skillsText.empty() == true ? "" : ",") + skillText;
     }
     if (skillsText.empty() == false)
-        messages.push_back("ROWOWSKILLS\tS\t" + skillsText);
-    messages.push_back("ROWOWSKILLS\tE");
+        messages.push_back(prefixText + "\tS\t" + skillsText);
+    messages.push_back(prefixText + "\tE");
 
     std::string allMessages;
     for (std::string const& message : messages)
         allMessages += message + "\n";
     if (isForced == false && allMessages == identity.SentSkillsMessage)
         return;
+    // MW-DEV chunk 35-R1b (M4, design check N1): after the de-duplication (an unchanged tree means unchanged skill points).  The writers that send
+    // the tree without a refresh: the scripts' set SkillPoint, GM .ro skill, .ro skillplan's resend.  Never for a read-only tree
+    if (isLiveTree == true)
+        MarkROProgression(player);
     identity.SentSkillsMessage = allMessages;
     for (std::string const& message : messages)
         SendAddonMessage(player, message);
+}
+
+uint32 ROWOWMod::GetLiveLentClassKey(Player* player, ROWOWIdentity const& body) const
+{
+    // MW-DEV chunk 31-B23 (B23-PLAN 8.1, C8): the record key of the seated Secondary whose part is loaded, made, attached and not pending, else 0
+    if (player == nullptr || IsLentAttached(body) == false)
+        return 0;
+    ROWOWClassLinks const* links = GetClassLinksInMemory(player);
+    MWActiveClass const& secondary = player->GetSecondaryClass();
+    if (links == nullptr || links->IsLentSelectPending == true || secondary.IsSet() == false || secondary.cls.world != MW_WORLD_MIDGARD ||
+        secondary.cls.id != body.Lent->ClassID)
+        return 0;
+    return secondary.key;
+}
+
+void ROWOWMod::SendLentTreesToClient(Player* player, ROWOWIdentity& body, bool isForced)
+{
+    // MW-DEV chunk 31-B23 (B23-PLAN 8.1; design check MUST-1, S6): the lent tree, or an empty one, then ROWOWTREES.  The empty tree is sent whenever
+    // there is no live lent tree (every drop: the session update's, the swap's tail, the reset), so FrameXML and the addon clear through one prefix
+    // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-ADDON MUST-1): a key in ROWOWTREES means a live tree, so a body not made (a seated Ragnarok class never
+    // entered: ClassID set, Exists false) sends body key 0, and then lent key 0 as well (a lent part is spent only through a spendable body,
+    // CanSpendLentSkillsNow): the addon's read-only path answers "<Class> has no Ragnarok character yet." (35-R1b's step 2, H 2), as before B23
+    if (IsEnabled == false || player == nullptr || body.IsLoaded == false || body.AreRowsLoaded == false)
+        return;
+    bool const isBodyMade = body.Exists == true && body.IdentityID != 0;
+    uint32 const bodyKey = isBodyMade == true ? GetROStatusClassKey(player, body) : 0;
+    uint32 const lentKey = isBodyMade == true ? GetLiveLentClassKey(player, body) : 0;
+    if (lentKey != 0)
+    {
+        PCCalcSkillTree(*body.Lent, body.BaseLevel); // Q3: at the body's base level
+        SendSkillsToClient(player, *body.Lent, isForced, "ROWOWLENTSKILLS");
+    }
+    else
+    {
+        if (body.Lent != nullptr)
+            body.Lent->SentSkillsMessage.clear(); // Its tree is sent whole again once it is live
+        SendAddonMessage(player, "ROWOWLENTSKILLS\tB\t0\t\t0:0:0");
+        SendAddonMessage(player, "ROWOWLENTSKILLS\tE");
+    }
+    SendAddonMessage(player, fmt::format("ROWOWTREES\t{}\t{}", bodyKey, lentKey));
 }

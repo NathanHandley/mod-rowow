@@ -68,6 +68,10 @@ void ROWOWMod::LoadConfigurationFile()
     ConfigGroundSnapTolerance = sConfigMgr->GetOption<float>("ROWOW.Creature.GroundSnapTolerance", 0.15f);
     ConfigCorpseTimeInMS = sConfigMgr->GetOption<uint32>("ROWOW.Creature.CorpseTimeInMS", 3000);
     ConfigIsWeightLimited = sConfigMgr->GetOption<bool>("ROWOW.WeightLimit", false);
+    // MW-DEV chunk R7a2 (O-281, T575): the one switch for status points spent out of the form (0 puts R7a's read-only back)
+    ConfigIsStatusPointsAnywhere = sConfigMgr->GetOption<bool>("ROWOW.StatusPointsAnywhere", true);
+    // ROWOW.BabyJobs is gone (Nathan, O-039, 2026-12-08: "Let's not make Baby disable-able anymore"): Baby jobs are always on; a file that still has the line is not read
+    // (MW-DEV W3b, plan 5.1: ROWOW.CarriedSetCut is retired, the cut always runs: RunCarriedSetCut.  A conf still holding the line is not read)
 
     // Event intervals of zero would make the AI's event loop run the same event over and over in one update
     if (ConfigGroundSnapCheckIntervalInMS < 100)
@@ -292,7 +296,8 @@ void ROWOWCellRectIndex::Build(std::vector<ROWOWCellRect> const& rects, int32 ma
 
 ROWOWMapGrid const* ROWOWMod::GetMapGrid(uint32 mapID) const
 {
-    auto mapGridIter = MapGridsByMapID.find(mapID);
+    // An astral twin's are its physical map's (DataMapId: the twin is the same ground, cell for cell)
+    auto mapGridIter = MapGridsByMapID.find(DataMapId(mapID));
     if (mapGridIter == MapGridsByMapID.end())
         return nullptr;
     return &mapGridIter->second;

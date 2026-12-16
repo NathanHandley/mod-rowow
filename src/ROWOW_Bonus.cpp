@@ -613,7 +613,14 @@ void ROWOWMod::LoadBonusData()
         for (uint8 slot = 0; slot < ROWOW_MAX_SLOTS; slot++)
             if (GetItemCard(item, slot) != 0)
                 SetItemCard(context.AttachedPlayer, item, slot, 0);
-        if (wornSlot < ROWOW_WORN_SLOT_COUNT)
+        // MW-DEV4 chunk R8b-3 (review M2): with the class's equipment it really leaves it (the bags, else the mail), so no rebuild puts it back in
+        // the index and its EquipScript doesn't run again
+        if (IsWornIndexFromClass() == true)
+        {
+            ROWOWForcedEquipScope forcedScope(context.AttachedPlayer);
+            TakeWornItemOffFromClass(context.AttachedPlayer, GetWornItem(context.AttachedPlayer, item->GetGUID().GetCounter()), false);
+        }
+        else if (wornSlot < ROWOW_WORN_SLOT_COUNT)
             MoveWornItemOff(context.AttachedPlayer, wornSlot, false);
     };
     ROWOWSCRIPT->RegisterCommand("getequipcardcnt", [getEquipIndexCards](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
@@ -1437,7 +1444,14 @@ void ROWOWMod::SetItemCard(Player* player, Item* item, uint8 slot, uint32 cardIt
         if (cardIter != ItemsByItemTemplateID.end())
             enchantmentID = cardIter->second.CardEnchantmentID;
     }
+    // MW-DEV4 chunk R8b-4 (R8b-PLAN 3.4): an item worn in a stock slot has its enchantments applied by the core: the old one off, the new one on
+    bool const isApplied = IsWornIndexFromClass() == true && player != nullptr && item->GetBagSlot() == INVENTORY_SLOT_BAG_0 && item->GetSlot() < EQUIPMENT_SLOT_END &&
+        item->GetOwnerGUID() == player->GetGUID();
+    if (isApplied == true)
+        player->ApplyEnchantment(item, CardEnchantmentSlots[slot], false);
     item->SetEnchantment(CardEnchantmentSlots[slot], enchantmentID, 0, 0);
+    if (isApplied == true)
+        player->ApplyEnchantment(item, CardEnchantmentSlots[slot], true);
     item->SetState(ITEM_CHANGED, player);
 }
 
@@ -1501,6 +1515,17 @@ bool ROWOWMod::IsCardFitFor(ROWOWItem const& roCard, Item* equipment, ROWOWItem 
         && (roEquipment.Locations & ROWOW_EQUIP_POSITION_ACC) != (roCard.Locations & ROWOW_EQUIP_POSITION_ACC))
         return false; // specific accessory-card can only be inserted to specific accessory.
     return true;
+}
+
+std::vector<uint32> ROWOWMod::GetClientCardBags()
+{
+    // The client containers whose items the card lists name: the backpack and the four bags, then the worn gear's.  MW-DEV4 chunk R8b-4 (R8b-PLAN
+    // 3.4, D764): with the class's equipment the stock equipment slots (bag 255) and the class containers (125-127; GetItemByClientPosition gives
+    // only a worn item there), else the old window's ROWOW_CLIENT_BAG_WORN
+    if (IsWornIndexFromClass() == true)
+        return { 0u, 1u, 2u, 3u, 4u, uint32(ROWOW_CLIENT_BAG_STOCK_EQUIPMENT), uint32(MW_CLASS_EQUIPMENT_LUA_CONTAINER), uint32(MW_CLASS_EQUIPMENT_LUA_CONTAINER) + 1,
+            uint32(MW_CLASS_EQUIPMENT_LUA_CONTAINER) + 2 };
+    return { 0u, 1u, 2u, 3u, 4u, uint32(ROWOW_CLIENT_BAG_WORN) };
 }
 
 void ROWOWMod::SendCardSlotsToClient(Player* player, Item* equipment)
@@ -1636,7 +1661,7 @@ void ROWOWMod::SendCardTargetsToClient(Player* player, Item* card)
     if (roCard == nullptr || roCard->Type != ROWOW_ITEM_TYPE_CARD || GetClientItemPosition(card, cardBag, cardSlot) == false)
         return;
     std::string positions;
-    for (uint32 bag : { 0u, 1u, 2u, 3u, 4u, uint32(ROWOW_CLIENT_BAG_WORN) })
+    for (uint32 bag : GetClientCardBags())
     {
         for (uint32 slot = 1; slot <= MAX_BAG_SIZE; slot++)
         {
@@ -1662,7 +1687,7 @@ void ROWOWMod::SendItemCardsToClient(Player* player, ROWOWIdentity& identity, bo
     // ROWOWCARDS: the cards (item template IDs) in each item of the bags that has any, "<bag>:<slot>:<card>:<card>:<card>:<card>,..."
     std::string message = "ROWOWCARDS\t";
     bool isFirst = true;
-    for (uint32 bag : { 0u, 1u, 2u, 3u, 4u, uint32(ROWOW_CLIENT_BAG_WORN) })
+    for (uint32 bag : GetClientCardBags())
     {
         for (uint32 slot = 1; slot <= MAX_BAG_SIZE; slot++)
         {

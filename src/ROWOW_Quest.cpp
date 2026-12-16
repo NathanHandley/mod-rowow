@@ -212,6 +212,9 @@ void ROWOWMod::LoadQuestData()
 {
     // QuestDatabase::parseBodyNode: Title, TimeLimit ("+<time>" from when it's taken, or a time of day) and the hunting Targets (Mob, Count)
     QuestsByID.clear();
+    // MW-DEV chunk F-2b (F2-PROOF): with the module off no data table is loaded (LoadDataTables), so there is nothing to read and nothing to report
+    if (IsEnabled == false)
+        return;
     ROWOWDataTable const* questTable = GetDataTable("mod_rowow_db_quest");
     ROWOWDataTable const* mobTable = GetDataTable(ROWOW_DATA_TABLE_MOB);
     if (questTable == nullptr || mobTable == nullptr)

@@ -33,6 +33,9 @@ void AddROWOWReturnTetherScripts();
 void AddROWOWFamilyScripts();
 void AddROWOWContentScripts();
 void AddROWOWDisabledMapScripts();
+void AddROWOWClassScripts(); // MW-DEV stage 10 chunk 10.3 (ROWOW_ClassHandler.cpp)
+void AddROWOWCarriedSetCutScripts(); // MW-DEV chunk W3b phase B (S12: the .pdump refusal, ROWOW_CarriedSetCut.cpp)
+void AddROWOWProgressionScripts(); // MW-DEV chunk 35-R1b (ROWOW_Progression.cpp: the Progression summary's Ragnarok rows, .ro skills <classKey>)
 
 void Addmod_rowowScripts()
 {
@@ -55,4 +58,7 @@ void Addmod_rowowScripts()
     AddROWOWFamilyScripts();
     AddROWOWContentScripts();
     AddROWOWDisabledMapScripts();
+    AddROWOWClassScripts();
+    AddROWOWCarriedSetCutScripts();
+    AddROWOWProgressionScripts();
 }

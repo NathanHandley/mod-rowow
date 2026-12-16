@@ -306,6 +306,19 @@ int32 ROWOWMod::PetHungryVal(ROWOWPetData const& pd)
     return 0;
 }
 
+std::string ROWOWMod::GetCompanionsText(Player* player) const
+{
+    ROWOWIdentity* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    if (identity == nullptr)
+        return "no identity";
+    auto shown = [](bool isShown) { return isShown == true ? "on the map" : "not on the map"; };
+    std::string text = identity->Pet == nullptr ? std::string("no pet") : Acore::StringFormat("pet {} {}", identity->Pet->Pet.Name, shown(GetPetCreature(player, *identity->Pet) != nullptr));
+    text += identity->Homunculus == nullptr ? std::string(", no homunculus") : Acore::StringFormat(", homunculus {} {}", identity->Homunculus->Name,
+        shown(GetFollowerCreature(player, *identity->Homunculus) != nullptr));
+    text += identity->Mercenary == nullptr ? std::string(", no mercenary") : Acore::StringFormat(", mercenary {}", shown(GetFollowerCreature(player, *identity->Mercenary) != nullptr));
+    return text;
+}
+
 Creature* ROWOWMod::GetPetCreature(Player* sd, ROWOWPetData const& pd) const
 {
     return pd.CreatureGUID.IsEmpty() == true ? nullptr : ObjectAccessor::GetCreature(*sd, pd.CreatureGUID);
@@ -341,7 +354,7 @@ void ROWOWMod::ClifSendPetStatus(Player* sd)
     auto foodTemplateIDIter = ItemTemplateIDsByItemID.find(pd->DB != nullptr ? pd->DB->FoodID : 0);
     if (foodTemplateIDIter != ItemTemplateIDsByItemID.end())
         foodTemplate = sObjectMgr->GetItemTemplate(foodTemplateIDIter->second);
-    SendAddonMessage(sd, fmt::format("ROWOWPET\tS\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", pd->Pet.Name, pd->Pet.Level, pd->Pet.Hungry, pd->Pet.Intimate, equipTemplate != nullptr ? equipTemplate->Name1 : "",
+    SendAddonMessage(sd, fmt::format("ROWOWPET\tS\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", GetROAddonNameText(pd->Pet.Name), pd->Pet.Level, pd->Pet.Hungry, pd->Pet.Intimate, equipTemplate != nullptr ? equipTemplate->Name1 : "",
         pd->Pet.MobID, (pd->Pet.IsRenamed == true && BattleConfig.PetRename == 0) ? 1 : 0, foodTemplate != nullptr ? foodTemplate->Name1 : ""));
 }
 
@@ -611,7 +624,10 @@ void ROWOWMod::PetDataInit(ROWOWIdentity& identity, ROWOWPet const& pet)
 
 bool ROWOWMod::PetCreateEgg(Player* sd, ROWOWPetDB const& db)
 {
-    // intif_create_pet and pet_get_egg: a new row, and the egg naming it in the bags.  False when the bags have no room
+    // intif_create_pet and pet_get_egg: a new row, and the egg naming it in the bags.  False when the bags have no room.  MW-DEV chunk R3 (K1): never for
+    // the empty identity (the row's owner would be 0; GM .ro petmake can run out of the form)
+    if (GetIdentity(sd)->IdentityID == 0)
+        return false;
     auto eggTemplateIDIter = ItemTemplateIDsByItemID.find(db.EggID);
     ROWOWDataTable const* mobTable = GetDataTable(ROWOW_DATA_TABLE_MOB);
     int64 mobRowIndex = GetMobRowIndex(db.MobID);

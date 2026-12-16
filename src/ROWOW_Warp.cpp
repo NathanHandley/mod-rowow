@@ -100,7 +100,10 @@ bool ROWOWMod::PCMemo(Player* player, int32 pos)
         return false;
     }
     ROWOWMemoPoint& memo = identity->MemoPoints[pos];
-    memo.MapID = player->GetMapId();
+    // A memo point is an RO place, kept as its data map as a save point is (MergedWorlds astral, SHARED.md section 12: a module's stored place is its
+    // data id, which keeps the traveller's plane, or its true id with TELE_TO_EXACT_MAP): the warp portal opened to it from an astral twin goes to the
+    // twin, and from a physical map to the physical map
+    memo.MapID = DataMapId(player->GetMapId());
     GetUnitCell(player, memo.CellX, memo.CellY);
     identity->AreMemoPointsChanged = true;
     handler.SendSysMessage("Saved location as a Memo Point for Warp skill."); // WARPPOINT_SUCCESS

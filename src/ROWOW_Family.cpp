@@ -19,8 +19,8 @@
 //  Copyright (c) rAthena Dev Teams - Licensed under GNU GPL.  For more information, see LICENCE in rAthena's main folder
 
 // Marriage and adoption (Nathan 2026-11-11), the only way to a Baby job in pre-renewal RO.  The family is the RO identity's (its save slot's: rAthena's
-// char_id is the identity's ID), so a character's three slots each have their own, and a reset identity is a new RO character with none (the others'
-// links to it go too).  Partner and child are other characters' save slots.  It's kept for every identity in one table under FamilyMutex
+// char_id is the identity's ID), so a character's three slots each have their own.  A deleted identity has none (the others' links to it go too); a
+// reset one keeps its own (MW-DEV chunk W3b phase B, O-223: a reset child starts again as a Baby Novice).  Partner and child are other characters' save slots.  It's kept for every identity in one table under FamilyMutex
 // (mod_rowow_identity_family, written at each change), not on the player: a marriage, divorce or adoption changes two or three identities at once.
 // - Marriage: the Prontera church's official script (npc/other/marriage.txt: Marry Happy's application, then Bishop Vomars, groom first, in a party of
 //   two) and its script commands (marriage, wedding, getpartnerid...).  The rings 2634 and 2635 grant WE_MALE, WE_FEMALE and WE_CALLPARTNER while worn
@@ -78,8 +78,9 @@ namespace
             identityID, family->PartnerID, family->FatherID, family->MotherID, family->ChildID, family->IsRingRemovalPending == true ? 1 : 0);
     }
 
-    // pc_try_adopt's answers, as the parent who asked is told (rAthena's are client messages; these say what's needed)
-    std::string GetAdoptRefusalText(int32 response, std::string const& babyName)
+    // pc_try_adopt's answers, as the parent who asked is told (rAthena's are client messages; these say what's needed).  className: the child's
+    // Ragnarok class (answer 10's)
+    std::string GetAdoptRefusalText(int32 response, std::string const& babyName, std::string const& className = std::string())
     {
         switch (response)
         {
@@ -91,6 +92,8 @@ namespace
             case ROWOW_ADOPT_MORE_CHILDREN: return "You can't adopt more than one child.";
             case ROWOW_ADOPT_LEVEL_70: return "You and your partner must both be at least base level 70 to adopt a child.";
             case ROWOW_ADOPT_MARRIED: return "You can't adopt a married character.";
+            // MW-DEV chunk R1 (research 32 D1504): a Novice on a line whose next job has no Baby job (Gunslinger, Ninja, Star Gladiator, Soul Linker)
+            case ROWOW_ADOPT_NO_BABY_LINE: return babyName + "'s " + className + " line has no Baby jobs: a Baby " + className + " could never leave the Novice.";
             default: return "The adoption failed.";
         }
     }
@@ -129,7 +132,11 @@ void ROWOWMod::LoadFamilyData()
             family.IsRingRemovalPending = fields[5].Get<uint8>() != 0;
         } while (result->NextRow());
     }
-    if (QueryResult result = CharacterDatabase.Query("SELECT `identity`, `guid` FROM `mod_rowow_identity_slot`"))
+    // MW-DEV chunk R2 (R2-PLAN B3): whose identity each is, from every record of it: the save slot rows (a read-only record), the links and the placement
+    // rows (an identity in no save slot: a class's new one, one a GM unlinked), in one read.  A save slot row wins where two disagree (the answer of before
+    // R2 for an identity in a save slot; GetIdentityCharacterGUID's own read takes the slot row first too)
+    if (QueryResult result = CharacterDatabase.Query("SELECT `identity`, `guid`, 0 AS `record_order` FROM `mod_rowow_identity_slot` UNION SELECT `identity`, `guid`, 1 FROM "
+        "`mod_rowow_class_identity` UNION SELECT `identity`, `guid`, 2 FROM `mod_rowow_identity_placement` ORDER BY `record_order` DESC"))
     {
         do
         {
@@ -165,7 +172,8 @@ ROWOWFamily ROWOWMod::GetFamily(Player* player)
 
 ObjectGuid::LowType ROWOWMod::GetIdentityCharacterGUID(ObjectGuid::LowType identityID)
 {
-    // Slot 1's identity is the character's GUID; the others' are in mod_rowow_identity_slot (cached when loaded and when linked)
+    // Slot 1's identity is the character's GUID; the others' are in mod_rowow_identity_slot, mod_rowow_class_identity or mod_rowow_identity_placement
+    // (cached when loaded, MW-DEV chunk R2: from all three, and when linked).  The name is kept (R2-PLAN C5; 15e 6.4 called it GetIdentityOwnerGUID)
     if (identityID == 0)
         return 0;
     if (identityID < ROWOW_IDENTITY_ID_SLOT_START)
@@ -177,7 +185,12 @@ ObjectGuid::LowType ROWOWMod::GetIdentityCharacterGUID(ObjectGuid::LowType ident
         if (guidIter != CharacterGUIDsByIdentityID.end())
             return guidIter->second;
     }
-    QueryResult result = CharacterDatabase.Query("SELECT `guid` FROM `mod_rowow_identity_slot` WHERE `identity` = {}", identityID);
+    // MW-DEV stage 10 chunk 10.3: or a Ragnarok class's identity in no save slot (mod_rowow_class_identity); MW-DEV chunk R1: or one named only by its
+    // placement row (a GM unlinked it: mod_rowow_identity_placement, the identity -> character index)
+    // (MW-DEV chunk R2's fix batch, R2-REVIEW N4: the slot row first, then the link, then the placement row, by an explicit order)
+    QueryResult result = CharacterDatabase.Query("SELECT `guid`, 0 AS `record_order` FROM `mod_rowow_identity_slot` WHERE `identity` = {} UNION SELECT `guid`, 1 FROM "
+        "`mod_rowow_class_identity` WHERE `identity` = {} UNION SELECT `guid`, 2 FROM `mod_rowow_identity_placement` WHERE `identity` = {} ORDER BY `record_order` LIMIT 1",
+        identityID, identityID, identityID);
     if (!result)
         return 0;
     ObjectGuid::LowType characterGUID = result->Fetch()[0].Get<uint32>();
@@ -197,7 +210,7 @@ std::string ROWOWMod::GetIdentityCharacterName(ObjectGuid::LowType identityID)
 
 Player* ROWOWMod::FindIdentityPlayer(ObjectGuid::LowType identityID, bool isInFormRequired)
 {
-    // map_charid2sd: the identity's character online with that save slot in use (and in the RO world, when asked: rAthena's map server only has those)
+    // map_charid2sd: the identity's character online with that identity in use (and in the RO world, when asked: rAthena's map server only has those)
     ObjectGuid::LowType characterGUID = GetIdentityCharacterGUID(identityID);
     if (characterGUID == 0)
         return nullptr;
@@ -254,7 +267,7 @@ void ROWOWMod::RemoveWeddingRings(Player* player)
     // A worn ring is taken off where it's worn and destroyed there (the RO bags needn't be on the character: the partner can cause this)
     for (uint32 position : wornPositions)
     {
-        Item* ring = player->GetWorldEquipmentItem(ROWOW_MAP_WORLD, GetWornSlot(position));
+        Item* ring = GetIdentityEquippedItem(player, position); // MW-DEV4 chunk R8b-3: by the index (world equipment or the class's equipment)
         PCUnequipItem(player, position, 1 | ROWOW_UNEQUIP_IN_PLACE);
         if (ring != nullptr)
         {
@@ -271,8 +284,6 @@ void ROWOWMod::RemoveWeddingRings(Player* player)
         if (count > 0)
             player->DestroyItemCount(itemTemplateIDIter->second, count, true);
     }
-    if (wornPositions.empty() == false)
-        SendEquipmentToClient(player, *identity, false);
 }
 
 bool ROWOWMod::PCMarriage(Player* sd, Player* dstsd)
@@ -323,7 +334,7 @@ bool ROWOWMod::PCDivorce(Player* sd)
     if (sd == nullptr)
         return false;
     ROWOWIdentity* identity = GetIdentity(sd);
-    if (identity->Exists == false)
+    if (identity->Exists == false || identity->IdentityID == 0) // (MW-DEV chunk R3, K1: never the empty identity)
         return false;
     ObjectGuid::LowType partnerID = 0;
     {
@@ -375,6 +386,7 @@ bool ROWOWMod::PCDivorce(Player* sd)
 int32 ROWOWMod::PCTryAdopt(Player* p1, Player* p2, Player* baby, bool isAnswer)
 {
     // pc_try_adopt, in its order.  isAnswer: the child's own yes (its adopt_invite is the one asked, cleared before pc_adoption)
+    // MergedWorlds: Baby jobs are always on (Nathan, O-039, 2026-12-08), so adoption is never refused for the setting (ROWOW.BabyJobs is gone)
     if (p1 == nullptr || p2 == nullptr || baby == nullptr || IsInROForm(p1) == false || IsInROForm(p2) == false || IsInROForm(baby) == false)
         return ROWOW_ADOPT_CHARACTER_NOT_FOUND;
     ROWOWIdentity* identity1 = GetIdentity(p1);
@@ -413,12 +425,20 @@ int32 ROWOWMod::PCTryAdopt(Player* p1, Player* p2, Player* baby, bool isAnswer)
         return ROWOW_ADOPT_MARRIED;
     if (IsAdoptableJob(babyIdentity->JobID) == false)
         return ROWOW_ADOPT_NOT_NOVICE;
+    // MW-DEV chunk R1 (research 32 D1504, O-038's default): a linked child whose class line goes on past where a Baby stops (a Novice on the Gunslinger,
+    // Ninja, Star Gladiator or Soul Linker line) would stay a Novice for ever: refused, before the popup (the request asks this first)
+    if (IsBabyLineDeadEnd(baby, *babyIdentity) == true)
+        return ROWOW_ADOPT_NO_BABY_LINE;
     return ROWOW_ADOPT_ALLOWED;
 }
 
 void ROWOWMod::SendAdoptRefusal(Player* player, Player* baby, int32 response)
 {
-    SendText(player, GetAdoptRefusalText(response, baby != nullptr ? baby->GetName() : std::string("The child")));
+    // MW-DEV chunk R1: answer 10 names the child's class (D1504)
+    std::string className;
+    if (response == ROWOW_ADOPT_NO_BABY_LINE && baby != nullptr)
+        IsBabyLineDeadEnd(baby, *GetIdentity(baby), &className);
+    SendText(player, GetAdoptRefusalText(response, baby != nullptr ? baby->GetName() : std::string("The child"), className));
 }
 
 bool ROWOWMod::PCAdoptRequest(Player* parent, Player* baby)
@@ -433,11 +453,21 @@ bool ROWOWMod::PCAdoptRequest(Player* parent, Player* baby)
         return false;
     }
     ROWOWFamily family = GetFamily(parent);
-    Player* partner = family.PartnerID != 0 ? FindIdentityPlayer(family.PartnerID, true) : nullptr;
+    // MW-DEV stage 10 chunk 10.2: the partner on the parent's RO map (unless from the NPC world update): this runs on the parent's map thread from a
+    // script, and must not read the identity of a partner another map thread is changing.  A partner elsewhere is "not found", as one offline
+    Player* partner = family.PartnerID == 0 ? nullptr : (IsInNpcWorldUpdate == true ? FindIdentityPlayer(family.PartnerID, true) :
+        FindFamilyPlayerOnMap(parent, family.PartnerID));
     int32 response = family.PartnerID == 0 ? ROWOW_ADOPT_MARRIED_AND_PARTY : PCTryAdopt(parent, partner, baby, false);
     if (response != ROWOW_ADOPT_ALLOWED)
     {
         SendAdoptRefusal(parent, baby, response);
+        // MW-DEV chunk R1 (research 32 3.3): answer 10 is told to the child as well, before any popup
+        if (response == ROWOW_ADOPT_NO_BABY_LINE)
+        {
+            std::string className;
+            IsBabyLineDeadEnd(baby, *GetIdentity(baby), &className);
+            SendText(baby, GetAdoptRefusalText(response, baby->GetName(), className));
+        }
         return false;
     }
     {
@@ -447,8 +477,14 @@ bool ROWOWMod::PCAdoptRequest(Player* parent, Player* baby)
         invite.PartnerGUID = partner->GetGUID().GetCounter();
         invite.ExpireTime = uint64(GameTime::GetGameTimeMS().count()) + ROWOW_ADOPT_INVITE_TIME_IN_MS;
     }
-    // clif_Adopt_request
-    SendAddonText(baby, fmt::format("ROWOWADOPT\tQ\t{}\t{}", parent->GetName(), partner->GetName()));
+    // clif_Adopt_request.  MW-DEV chunk R6 (research 15e V.5, D573): then "\t<the no-rebirth sentence>", where the child's line ends as a Baby, which the
+    // popup adds to its "This can't be undone." (an addon without it reads three fields and shows its own text).  The child's identity is read here as
+    // PCTryAdopt just read it.  The sentence names registry rows (mw_class, mw_class_stage), editable in the database: no field or line breaks, no escapes
+    std::string babyLineEndText = GetBabyLineEndText(baby, *GetIdentity(baby));
+    for (char& textChar : babyLineEndText)
+        if (textChar == '\t' || textChar == '\n' || textChar == '\r' || textChar == '|')
+            textChar = ' ';
+    SendAddonText(baby, fmt::format("ROWOWADOPT\tQ\t{}\t{}\t{}", parent->GetName(), partner->GetName(), babyLineEndText));
     SendText(baby, parent->GetName() + " and " + partner->GetName() + " want to adopt you.");
     SendText(parent, "You asked " + baby->GetName() + " to be your child.");
     SendText(partner, parent->GetName() + " asked " + baby->GetName() + " to be your child.");
@@ -502,7 +538,10 @@ bool ROWOWMod::PCAdoption(Player* p1, Player* p2, Player* baby)
     if (response != ROWOW_ADOPT_ALLOWED)
     {
         SendAdoptRefusal(p1, baby, response);
-        SendText(baby, "The adoption failed: " + GetAdoptRefusalText(response, baby->GetName()));
+        std::string className;
+        if (response == ROWOW_ADOPT_NO_BABY_LINE)
+            IsBabyLineDeadEnd(baby, *GetIdentity(baby), &className);
+        SendText(baby, "The adoption failed: " + GetAdoptRefusalText(response, baby->GetName(), className));
         return false;
     }
     ROWOWIdentity* babyIdentity = GetIdentity(baby);
@@ -518,7 +557,7 @@ bool ROWOWMod::PCAdoption(Player* p1, Player* p2, Player* baby)
     uint32 jobLevel = babyIdentity->JobLevel;
     uint32 jobExp = babyIdentity->JobExp;
     uint16 oldJobID = babyIdentity->JobID;
-    PCJobChange(baby, uint16(babyJobID));
+    PCJobChange(baby, uint16(babyJobID), false, true); // MW-DEV chunk R1 (research 32 D1503): the one adoption change of the line rule (T250)
     if (babyIdentity->JobID != uint16(babyJobID))
     {
         SendText(p1, "The adoption failed: " + baby->GetName() + "'s job couldn't change.");
@@ -526,6 +565,7 @@ bool ROWOWMod::PCAdoption(Player* p1, Player* p2, Player* baby)
     }
     babyIdentity->JobLevel = jobLevel;
     babyIdentity->JobExp = jobExp;
+    MarkROProgression(baby); // MW-DEV chunk 35-R1b (M9): the baby's job, job level and job exp
 
     Player* father = ROWOWGetOwnGender(p1) == GENDER_MALE ? p1 : p2;
     Player* mother = father == p1 ? p2 : p1;
@@ -577,17 +617,16 @@ bool ROWOWMod::PCAdoption(Player* p1, Player* p2, Player* baby)
         SendText(player, text);
         SendFamilyToClient(player);
     }
-    std::string newJobName = newJob != nullptr ? newJob->Name : "Baby";
-    std::replace(newJobName.begin(), newJobName.end(), '_', ' '); // Baby_Swordman as Baby Swordman
+    std::string newJobName = newJob != nullptr ? GetJobDisplayName(uint16(babyJobID)) : "Baby"; // Baby_Swordman as Baby Swordman
     SendText(baby, "You are now a " + newJobName + ", with your levels, stats and skills.");
     return true;
 }
 
 void ROWOWMod::ClearIdentityFamily(ObjectGuid::LowType identityID, CharacterDatabaseTransaction trans)
 {
-    // A reset or deleted identity is a new RO character (or none): it has no family, and the others' links to it go.  Its partner is divorced and loses its
-    // ring as a divorce takes it (char_delete's char_divorce_char_sql); its parents no longer have a child; its child no longer has that parent (it stays a
-    // Baby: rAthena keeps an adopted child's job)
+    // A deleted identity is no RO character: it has no family, and the others' links to it go (MW-DEV chunk W3b phase B, O-162/O-223: a reset keeps the
+    // family, so only the character delete calls this).  Its partner is divorced and loses its ring as a divorce takes it (char_delete's
+    // char_divorce_char_sql); its parents no longer have a child; its child no longer has that parent (it stays a Baby: rAthena keeps an adopted child's job)
     std::vector<ObjectGuid::LowType> changedIDs;
     {
         std::lock_guard<std::mutex> lock(FamilyMutex);
@@ -720,8 +759,10 @@ void ROWOWMod::UpdateFamily(Player* player)
         SendText(player, "Your marriage is over: your wedding ring is gone.");
         SendFamilyToClient(player);
     }
+    // The caller's own map is its true id (an astral twin's or the physical map's): TELE_TO_EXACT_MAP, so a member on the other plane comes to the caller's
+    // (SHARED.md section 12's stored place)
     if (call.Destination.IsSet == true && player->IsAlive() == true && HasMapFlag(player, "nowarp") == false &&
-        player->TeleportTo(call.Destination.MapID, call.Destination.X, call.Destination.Y, call.Destination.Z, call.Destination.O) == true)
+        player->TeleportTo(call.Destination.MapID, call.Destination.X, call.Destination.Y, call.Destination.Z, call.Destination.O, TELE_TO_EXACT_MAP) == true)
         PlayTeleportLooks(player); // UNT_CALLFAMILY's pc_setpos(..., CLR_TELEPORT)
 }
 
@@ -754,11 +795,11 @@ namespace
             int32 rate = std::abs(ROWOWSkill::GetLevelValue(isHP == true ? skill->HPRateCost : skill->SPRateCost, skillLevel));
             if (rate == 0)
                 return;
-            uint32 current = isHP == true ? src->GetHealth() : src->GetPower(POWER_MANA);
-            uint32 maximum = isHP == true ? src->GetMaxHealth() : src->GetMaxPower(POWER_MANA);
+            uint32 current = isHP == true ? src->GetHealth() : src->GetPower(ROWOWMod::SPPower(src));
+            uint32 maximum = isHP == true ? src->GetMaxHealth() : src->GetMaxPower(ROWOWMod::SPPower(src));
             if (current <= maximum / uint32(rate))
                 return;
-            int64 gain = int64(isHP == true ? target->GetMaxHealth() : target->GetMaxPower(POWER_MANA)) * rate / 100; // The earned is the same % of the target HP than it costed the caster. [Skotlex]
+            int64 gain = int64(isHP == true ? target->GetMaxHealth() : target->GetMaxPower(ROWOWMod::SPPower(target))) * rate / 100; // The earned is the same % of the target HP than it costed the caster. [Skotlex]
             ROWOW->StatusHeal(target, isHP == true ? gain : 0, isHP == true ? 0 : gain, 0, src, ROWOW->GetSkillSpellID(SkillID, skillLevel));
             ROWOW->ClifSkillNoDamage(src, target, SkillID, skillLevel);
         }

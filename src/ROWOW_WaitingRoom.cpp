@@ -245,6 +245,7 @@ int32 ROWOWMod::ChatJoinChatSub(Player* player, uint32 roomID, std::string const
     GetUnitCell(player, x, y);
     int32 range = BattleConfig.AreaSize + 1;
     std::string event;
+    uint8 eventPlane = MAP_PLANE_PHYSICAL;
     {
         std::lock_guard<std::mutex> lock(NpcStateMutex);
         auto roomIter = WaitingRoomsByNpcID.find(roomID);
@@ -254,7 +255,9 @@ int32 ROWOWMod::ChatJoinChatSub(Player* player, uint32 roomID, std::string const
         uint32 mapID = room.IsPlayerRoom == true ? room.MapID : (npc != nullptr ? npc->MapID : 0);
         int32 roomX = room.IsPlayerRoom == true ? room.X : (npc != nullptr ? npc->X : 0);
         int32 roomY = room.IsPlayerRoom == true ? room.Y : (npc != nullptr ? npc->Y : 0);
-        if (mapID != player->GetMapId() || std::abs(x - roomX) > range || std::abs(y - roomY) > range || GetMapKey(mapID, x, y) != GetMapKey(mapID, roomX, roomY) ||
+        // (A player's room is on its owner's true map; an NPC's map is data, so an astral twin's player meets it on the twin: DataMapId)
+        if (mapID != (room.IsPlayerRoom == true ? player->GetMapId() : DataMapId(player->GetMapId())) || std::abs(x - roomX) > range || std::abs(y - roomY) > range ||
+            GetMapKey(mapID, x, y) != GetMapKey(mapID, roomX, roomY) ||
             (room.IsPlayerRoom == false && (npc == nullptr || npc->IsEnabled == false)))
             return ROWOW_ENTERROOM_FULL;
         if ((room.IsPlayerRoom == true ? int32(room.Users.size()) : int32(room.Users.size()) + 1) >= room.Limit)
@@ -265,20 +268,25 @@ int32 ROWOWMod::ChatJoinChatSub(Player* player, uint32 roomID, std::string const
             return ROWOW_ENTERROOM_TOO_LOW_LEVEL;
         if (int32(identity->BaseLevel) > room.MaxLevel)
             return ROWOW_ENTERROOM_TOO_HIGH_LEVEL;
-        if (int64(player->GetMoney()) < room.Zeny)
+        if (int64(GetZeny(player)) < room.Zeny) // (MW-DEV chunk W4, T227 b)
             return ROWOW_ENTERROOM_NO_ZENY;
         if (room.KickList.find(player->GetGUID()) != room.KickList.end())
             return ROWOW_ENTERROOM_KICKED;
         room.Users.push_back(MakeWaitingRoomUser(player, x, y));
         identity->ChatRoomID = roomID;
         if (room.IsPlayerRoom == false && int32(room.Users.size()) >= room.Trigger)
+        {
             event = room.Event;
+            // MW-DEV4 T1261 (gap G4, I7): the event runs on the plane of the longest-waiting user (the first warpwaitingpc takes).  The room is
+            // shared by both planes; a user's MapID is its true map (a map change leaves the room)
+            eventPlane = MapWorlds::GetPlaneOfMap(room.Users.front().MapID);
+        }
     }
     player->StopMoving(); // unit_stop_walking
     identity->SentWaitingRoomMessage.clear();
     PCUpdateMoveLock(player);
     if (event.empty() == false)
-        QueueNpcEvent(event); // npc_event_do, at the next world update
+        QueueNpcEvent(event, eventPlane); // npc_event_do, at the next world update
     return ROWOW_ENTERROOM_SUCCESS;
 }
 
@@ -420,7 +428,7 @@ bool ROWOWMod::NpcIsNear(Player* player)
     // npc_isnear: a shown NPC within min_npc_vendchat_distance cells
     if (BattleConfig.MinNpcVendChatDistance <= 0)
         return false;
-    auto npcIDsIter = NpcIDsByMapID.find(player->GetMapId());
+    auto npcIDsIter = NpcIDsByMapID.find(DataMapId(player->GetMapId())); // (An astral twin's NPCs are its physical map's)
     if (npcIDsIter == NpcIDsByMapID.end())
         return false;
     int32 x = 0, y = 0;
@@ -461,16 +469,22 @@ void ROWOWMod::ChatTriggerEvent(ROWOWNpc const* npc)
 {
     // chat_triggerevent: the event, when the room has enough users and the event is enabled (the trigger's 0x80 bit off)
     std::string event;
+    uint8 eventPlane = MAP_PLANE_PHYSICAL;
     {
         std::lock_guard<std::mutex> lock(NpcStateMutex);
         auto roomIter = npc != nullptr ? WaitingRoomsByNpcID.find(npc->ID) : WaitingRoomsByNpcID.end();
         if (roomIter == WaitingRoomsByNpcID.end())
             return;
         if (int32(roomIter->second.Users.size()) >= roomIter->second.Trigger)
+        {
             event = roomIter->second.Event;
+            // MW-DEV4 T1261 (gap G4, I7a): the longest-waiting user's plane; an empty room (Trigger 0 once enabled) runs it on the physical plane
+            if (roomIter->second.Users.empty() == false)
+                eventPlane = MapWorlds::GetPlaneOfMap(roomIter->second.Users.front().MapID);
+        }
     }
     if (event.empty() == false)
-        QueueNpcEvent(event);
+        QueueNpcEvent(event, eventPlane);
 }
 
 void ROWOWMod::ChatSetEventEnabled(ROWOWNpc const* npc, bool isEnabled)
@@ -509,9 +523,9 @@ void ROWOWMod::WarpWaitingPlayer(ObjectGuid const& playerGUID, int64 zeny, std::
         return;
     if (zeny > 0)
     {
-        if (int64(player->GetMoney()) < zeny)
+        if (int64(GetZeny(player)) < zeny) // (MW-DEV chunk W4, T227 b; in the form here, checked above)
             return;
-        player->ModifyMoney(-int32(zeny));
+        ModifyZeny(player, -int32(zeny), "a waiting room's fee");
     }
     ChatLeaveChat(player, false); // Out of the room's list already: this ends what the room held it to
     WarpPlayerToCell(player, mapName, x, y);
@@ -592,7 +606,8 @@ void ROWOWMod::UpdatePlayerWaitingRooms(Player* player, uint32 diff)
                     GetMapKey(mapID, room.X, room.Y) != viewerMapKey)
                     continue;
             }
-            else if (npc == nullptr || npc->MapID != mapID || npc->IsEnabled == false || std::abs(npc->X - x) > BattleConfig.AreaSize ||
+            // (An NPC's map is data, a player room's the true map: an astral twin's player sees the NPC's room there too)
+            else if (npc == nullptr || npc->MapID != DataMapId(mapID) || npc->IsEnabled == false || std::abs(npc->X - x) > BattleConfig.AreaSize ||
                 std::abs(npc->Y - y) > BattleConfig.AreaSize || GetMapKey(mapID, npc->X, npc->Y) != viewerMapKey)
                 continue;
             ShownRoom shownRoom;
@@ -819,7 +834,7 @@ void ROWOWMod::RegisterWaitingRoomCommands()
                 {
                     // No zeny to cover the fee: it stays, and so does everyone after it
                     Player* player = ObjectAccessor::FindPlayer(user.PlayerGUID);
-                    if (player == nullptr || int64(player->GetMoney()) < zeny)
+                    if (player == nullptr || int64(GetZeny(player)) < zeny) // (MW-DEV chunk W4, T227 b)
                         break;
                 }
                 room.Users.erase(room.Users.begin());

@@ -26,6 +26,7 @@
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "ScriptMgr.h"
+#include "Timer.h"
 #include "WorldSession.h"
 
 #include "ROWOW.h"
@@ -53,22 +54,86 @@ void ROWOWMod::StorageStorageOpen(Player* player)
 InventoryResult ROWOWMod::StorageCanAddItem(Player* player, Item const* item, uint8 world)
 {
     // The Ragnarok tab takes what storage_additem does: an RO item (a companion pet's carrier isn't one) that RO's storage takes (itemdb_canstore).
-    // A Kafra reaches the Character and Account tabs too, so itemdb_canstore holds on them, and on every tab worn equipment stays out: it sits in the
-    // bags with its place in the identity, in the form or not, until it's taken off
+    // The character's own bank and the Account tab (both WORLD_BANK_ACCOUNT here) hold any world's items, so itemdb_canstore is the Ragnarok tab's
+    // alone (MWDevNotes research 19 D664).  On every tab worn equipment stays out: it sits in the bags with its place in the identity, in the form or
+    // not, until it's taken off
+    // MW-DEV chunk W3b (D586, T252 b; W3b review M2; Nathan's decision O-107 a, T316): an Adventurer's Bag never goes into
+    // the Character or the Account tab, an item slot or a bag slot (both are world 0 here: a world tab's bag slot is asked as world 0 too).  No page is
+    // excepted: the Ragnarok tab's own bags are put in its bag slots by StorageFillBagSlots (Player::StoreItem, never this test) and stay there
+    // (StorageIsFixedBag).  What is in a bank already stays (a load never asks this)
+    // MW-DEV chunk W4 (T253): the silent code, so only the module's line shows (OnPlayerCanBankItem: SendAdventurersBagRefusal), not the client's "account
+    // bank" text as well
+    if (IsAdventurersBagRefusedInBank(item, world) == true)
+        return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
     if (IsROItemTemplate(item->GetEntry()) == false)
         return world == WORLD_BANK_RAGNAROK ? EQUIP_ERR_WORLD_BANK_ITEM_NOT_ALLOWED : EQUIP_ERR_OK;
     if (GetIdentityEquipPosition(*GetIdentity(player), item->GetGUID().GetCounter()) != 0)
         return EQUIP_ERR_WORLD_BANK_ITEM_WORN;
-    if (GetROItem(item) == nullptr || ItemDBIsRestricted(item, &ROWOWItem::IsNoStorage) == true)
-        return EQUIP_ERR_ACCOUNT_BANK_ITEM_NOT_ALLOWED;
+    // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): RO items stay in Midgard, so the Character and Account tabs (world 0) take none, wherever the
+    // banker is; the Ragnarok tab is their bank.  The silent code, and OnPlayerCanBankItem's line.  A bag is let through here: a world tab's bag slot is
+    // asked as world 0 too (the Ragnarok tab's bag slots take general bags of any game), and the one RO bag known, the Adventurer's Bag, is refused
+    // above (inference: no other RO item template is a container).  What a bag holds is asked item by item (the core's CanPlaceItemInBankTab).  Old
+    // rows: an RO item already in the Character or Account tab stays there (a load never asks this) and may be taken out; out of Midgard it then goes
+    // where the core's carried rule puts it (Lane Core's C4: not into the Shared bags)
+    if (world == WORLD_BANK_ACCOUNT && item->IsBag() == false)
+        return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
+    if (world == WORLD_BANK_RAGNAROK && (GetROItem(item) == nullptr || ItemDBIsRestricted(item, &ROWOWItem::IsNoStorage) == true))
+    {
+        // MW-DEV chunk W4 (T253; W4-PLAN 5.2): rAthena's storage text, and the silent code (the client's text for 93 names the account bank, and 94's says
+        // the tab takes only Ragnarok Online items, which this is).  The line is OnPlayerCanBankItem's (fix batch N8: this test sends nothing)
+        return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
+    }
     return EQUIP_ERR_OK;
+}
+
+bool ROWOWMod::IsAdventurersBagRefusedInBank(Item const* item, uint8 world) const
+{
+    // MW-DEV chunk W3b (D586, T252 b, review M2): world 0 is the Character tab and the Account tab, their item slots and bag slots, and a world tab's bag
+    // slot.  Nathan's decision (O-107 a, TODO T316, 2026-12-08): an Adventurer's Bag goes nowhere in the Character and Account tabs (W2.11 D4 not needed)
+    return item != nullptr && StartBagItemTemplateID != 0 && item->GetEntry() == StartBagItemTemplateID && world == WORLD_BANK_ACCOUNT;
+}
+
+void ROWOWMod::SendAdventurersBagRefusal(Player* player) const
+{
+    // MW-DEV chunk W3b (D586).  Fix batch N1: no player can put one in the Ragnarok tab either (its item slots refuse every bag, its bag slots are asked as
+    // world 0), so the text names only the class's bag places.  N2: the core asks a bank or an equip test more than once per move, so it is sent once a
+    // second at most
+    if (player == nullptr || player->GetSession() == nullptr)
+        return;
+    ROWOWBagRefusalNotice* notice = player->CustomData.GetDefault<ROWOWBagRefusalNotice>("ROWOWBagRefusalNotice");
+    uint32 const now = getMSTime();
+    if (notice->IsSent == true && getMSTimeDiff(notice->SentAtMS, now) < 1000)
+        return;
+    notice->IsSent = true;
+    notice->SentAtMS = now;
+    ChatHandler(player->GetSession()).SendNotification("The Adventurer's Bags go only in a Ragnarok class's bag places.");
+}
+
+bool ROWOWMod::IsInMidgard(Player const* player) const
+{
+    // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): the map, as ROWOW.h says (an RO map, in the form or not)
+    return player != nullptr && IsROMap(player->GetMapId());
+}
+
+void ROWOWMod::SendStorageRefusal(Player* player, char const* text) const
+{
+    // MW-DEV chunk W4 (T253): storage_additem's refusal (msg_txt "This item cannot be stored."), once a second at most: the core asks a bank test more
+    // than once per move
+    if (player == nullptr || player->GetSession() == nullptr)
+        return;
+    ROWOWStorageRefusalNotice* notice = player->CustomData.GetDefault<ROWOWStorageRefusalNotice>("ROWOWStorageRefusalNotice");
+    uint32 const now = getMSTime();
+    if (notice->IsSent == true && getMSTimeDiff(notice->SentAtMS, now) < 1000)
+        return;
+    notice->IsSent = true;
+    notice->SentAtMS = now;
+    ChatHandler(player->GetSession()).SendNotification(text);
 }
 
 uint32 ROWOWMod::StorageGetZeny(Player* player)
 {
-    // In the form the character's money is its zeny, and out of it the money is gold
-    ROWOWIdentity* identity = GetIdentity(player);
-    return identity->IsInForm == true ? player->GetMoney() : identity->Zeny;
+    // In the form the character's money is its zeny, and out of it the money is gold (MW-DEV chunk W4: one accessor, T227 b)
+    return GetZeny(player);
 }
 
 std::string ROWOWMod::StorageCurrencyText(Player* player)
@@ -230,8 +295,9 @@ public:
 
     void OnPlayerLogin(Player* player) override
     {
-        // The account's Ragnarok tab, loaded with the character: its bought bag slots each get an Adventurer's Bag they lack
-        if (ROWOW->IsEnabled == false)
+        // The account's Ragnarok tab, loaded with the character: its bought bag slots each get an Adventurer's Bag they lack.  (MW-DEV chunk W3b fix batch
+        // S0: not for a character refused at login, which stores nothing)
+        if (ROWOW->IsEnabled == false || ROWOW->IsLoginRefused(player) == true)
             return;
         ROWOW->StorageFillBagSlots(player);
     }
@@ -245,7 +311,8 @@ public:
             ROWOW->StorageFillBagSlots(player);
         // Zeny changes with the tab showing, a Kafra's fee or a shop's sale, and every path ends in the money or the identity, so this watches them.  The
         // player's own map thread, and it only writes to its own session and identity
-        if (player->GetBankTabShowing() != WORLD_BANK_RAGNAROK + 1)
+        // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): out of Midgard the corner shows no zeny (OnPlayerBankCurrencyText), so nothing to resend
+        if (player->GetBankTabShowing() != WORLD_BANK_RAGNAROK + 1 || ROWOW->IsInMidgard(player) == false)
             return;
         if (ROWOW->StorageGetZeny(player) != ROWOW->GetIdentity(player)->StorageZenyShown)
             player->SendBankCurrencyText(WORLD_BANK_RAGNAROK);
@@ -267,6 +334,12 @@ public:
         InventoryResult storageResult = ROWOW->StorageCanAddItem(player, item, world);
         if (world == WORLD_BANK_RAGNAROK || storageResult != EQUIP_ERR_OK)
             result = storageResult;
+        if (ROWOW->IsAdventurersBagRefusedInBank(item, world) == true) // MW-DEV chunk W3b (D586)
+            ROWOW->SendAdventurersBagRefusal(player);
+        else if (world == WORLD_BANK_RAGNAROK && storageResult == InventoryResult(ROWOW_EQUIP_ERR_SILENT)) // MW-DEV chunk W4 (T253; fix batch N8)
+            ROWOW->SendStorageRefusal(player);
+        else if (world == WORLD_BANK_ACCOUNT && storageResult == InventoryResult(ROWOW_EQUIP_ERR_SILENT) && ROWOW->IsROItemTemplate(item->GetEntry()) == true)
+            ROWOW->SendStorageRefusal(player, "Ragnarok Online items go only in the Ragnarok tab."); // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3)
     }
 
     void OnPlayerCanBuyBankSlot(Player* player, bool& result) override
@@ -279,8 +352,10 @@ public:
 
     void OnPlayerBankCurrencyText(Player* player, uint8 world, std::string& text) override
     {
+        // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): zeny is seen only in Midgard.  At a banker out of it the Ragnarok tab's corner is empty
+        // (BankFrame.lua sets the text it is given; inference: an empty text shows nothing)
         if (ROWOW->IsEnabled == true && world == WORLD_BANK_RAGNAROK)
-            text = ROWOW->StorageCurrencyText(player);
+            text = ROWOW->IsInMidgard(player) == true ? ROWOW->StorageCurrencyText(player) : std::string();
     }
 
     void OnPlayerCanGuildBankItem(Player* player, Item const* item, InventoryResult& result) override
@@ -290,6 +365,13 @@ public:
             return;
         if (ROWOW->GetIdentityEquipPosition(*ROWOW->GetIdentity(player), item->GetGUID().GetCounter()) != 0)
             result = EQUIP_ERR_WORLD_BANK_ITEM_WORN;
+        else if (ROWOW->IsInMidgard(player) == false)
+        {
+            // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): RO items stay in Midgard, so one goes into the guild bank only there (Kafra's guild
+            // storage).  Taking one out has no hook (G4.md: for Lane Core)
+            ChatHandler(player->GetSession()).SendSysMessage("Ragnarok Online items can be put in the guild bank only in Midgard.");
+            result = InventoryResult(ROWOW_EQUIP_ERR_SILENT);
+        }
         else if (ROWOW->ItemDBIsRestricted(item, &ROWOWItem::IsNoGuildStorage) == true)
         {
             ChatHandler(player->GetSession()).SendSysMessage("This item cannot be stored in the guild's storage."); // msg_txt 264

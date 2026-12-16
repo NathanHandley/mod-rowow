@@ -83,7 +83,7 @@ bool ROWOWMod::BuyingStoreSetup(Player* player, uint8 slots)
         return false;
     }
     identity->BuyingStoreSlots = std::min<uint8>(slots, ROWOW_MAX_BUYINGSTORE_SLOTS);
-    SendAddonMessage(player, fmt::format("ROWOWBUYREQ\t{}\t{}", identity->BuyingStoreSlots, player->GetMoney()));
+    SendAddonMessage(player, fmt::format("ROWOWBUYREQ\t{}\t{}", identity->BuyingStoreSlots, GetZeny(player))); // (MW-DEV chunk W4, T227 b)
     return true;
 }
 
@@ -102,7 +102,7 @@ bool ROWOWMod::BuyingStoreCreate(Player* player, int64 zenyLimit, std::string co
     };
     if (items.empty() == true)
         return false; // canceled, or no items
-    if (slots == 0 || PCCantAct(player) == true || items.size() > slots || zenyLimit <= 0 || zenyLimit > int64(player->GetMoney()) || title.empty() == true)
+    if (slots == 0 || PCCantAct(player) == true || items.size() > slots || zenyLimit <= 0 || zenyLimit > int64(GetZeny(player)) || title.empty() == true)
         return failed(); // disabled or invalid input
     for (size_t index = 0; index < items.size(); index++)
     {
@@ -202,7 +202,7 @@ void ROWOWMod::BuyingStoreTrade(Player* player, Player* buyer, uint32 buyerID, s
     ROWOWBuyingStore& store = *buyerIdentity->BuyingStore;
 
     // buyer lost zeny in the mean time? fix the limit
-    store.ZenyLimit = std::min<int64>(store.ZenyLimit, buyer->GetMoney());
+    store.ZenyLimit = std::min<int64>(store.ZenyLimit, GetZeny(buyer)); // (MW-DEV chunk W4, T227 b: each player's zeny by its own form)
     std::vector<ROWOWStoreItem> storeItems;
     int64 zeny = 0;
     for (size_t index = 0; index < sales.size(); index++)
@@ -263,8 +263,8 @@ void ROWOWMod::BuyingStoreTrade(Player* player, Player* buyer, uint32 buyerID, s
         wanted->Amount -= sale.second;
 
         // pay up
-        buyer->ModifyMoney(-int32(saleZeny));
-        player->ModifyMoney(int32(saleZeny));
+        ModifyZeny(buyer, -int32(saleZeny), "a buying store purchase");
+        ModifyZeny(player, int32(saleZeny), "a buying store sale");
         store.ZenyLimit -= saleZeny;
 
         // notify clients (clif_buyingstore_delete_item, clif_buyingstore_update_item)
