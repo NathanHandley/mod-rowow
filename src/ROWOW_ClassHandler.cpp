@@ -400,6 +400,17 @@ namespace
         // MW-DEV chunk 10.10: a Ragnarok class may be the Primary (the core's gate asks this; a constant, any thread)
         bool CanBePrimary() const override { return true; }
 
+        // MW-DEV4 round 32 (Lane Core casesfv FV7; MWClasses.h IsWorldPlayedBy contract, 18.15a tri-state): whether the account plays Midgard, from its
+        // Ragnarok content flag (AccountHasRagnarokContent: the client's report or the GM .ro content override; true until the account reports, as the
+        // content gate).  Without this answer the core counted Midgard as not played for every account, so no Midgard card on the character list was
+        // loginable (reason 3).  The world thread (the character list callback, the login request); the account fact is read under its own lock
+        MWWorldPlayed IsWorldPlayedBy(uint32 accountId) const override
+        {
+            if (ROWOW->IsEnabled == false)
+                return MWWorldPlayed::NoAnswer;
+            return ROWOW->AccountHasRagnarokContent(accountId) == true ? MWWorldPlayed::Played : MWWorldPlayed::NotPlayed;
+        }
+
         // MW-DEV chunk 10.12: the border resolver's question for each Primary it would seat, on the destination map (CanSeatROClassOnMap)
         bool CanSeatClassOnMap(Player const* player, MWClassId cls, uint8 slot, uint32 mapId, std::string& reason) const override
         {
