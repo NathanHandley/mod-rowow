@@ -126,6 +126,35 @@ namespace
         return sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, classID));
     }
 
+    // MW-DEV4 F1 (the Integrator's first-visit ruling: a level is NEVER lowered): the one rule of the four sites that write a class record from an
+    // identity they link (LinkClassIdentity, the placement's fill, GM .ro placement link and swap).  A record of the class above the identity's level
+    // keeps its own level and xp: level and xp become the record's and true is returned (the caller still writes the record, so its refusal, undo and
+    // row stay; it logs KeptClassRecordWarn after its commit).  An equal or higher identity level: false, nothing changed
+    bool KeepHigherClassRecord(Player const* player, uint16 classID, uint8& level, uint32& xp)
+    {
+        MWClassRecordRow const* record = player->GetClassRecord(MW_WORLD_MIDGARD, classID);
+        if (record == nullptr || record->level <= level)
+            return false;
+        level = record->level;
+        xp = record->xp;
+        return true;
+    }
+
+    // Its WARN line: site nullptr for LinkClassIdentity (the brief's text exactly), else the site named at the end ("at the placement fill", ...)
+    void LogKeptClassRecord(Player const* player, uint16 classID, ObjectGuid::LowType identityID, uint8 identityLevel, uint8 recordLevel, char const* site)
+    {
+        LOG_WARN("module.ROWOW", "{} ({}): Ragnarok class {} {} linked to identity {} (level {}) below its class record's level {}: the record kept at {} (a level is never lowered{})",
+            player->GetName(), player->GetGUID().GetCounter(), classID, GetROClassName(classID), identityID, uint32(identityLevel), uint32(recordLevel), uint32(recordLevel),
+            site != nullptr ? Acore::StringFormat("; {}", site) : std::string());
+    }
+
+    // The GM commands' reply tail when the record was kept
+    std::string GetKeptClassRecordReplyText(uint8 identityLevel, uint8 recordLevel)
+    {
+        return Acore::StringFormat(" The class record was kept at level {} (the identity's base level {} is below it: a level is never lowered).", uint32(recordLevel),
+            uint32(identityLevel));
+    }
+
     // MW-DEV chunk R1: the owner's matrix order of a Ragnarok class (mw_class.list_order, research 15e 3.4), a class with none after the rest, then the
     // class ID.  The registry: any thread
     uint64 GetROClassListOrder(uint16 classID)
@@ -349,7 +378,13 @@ namespace
         {
             if (ROWOW->IsEnabled == false || cls.world != MW_WORLD_MIDGARD)
                 return;
-            ROWOW->LinkClassIdentity(player, *ROWOW->GetIdentity(player), cls.id, slot == MW_CLASS_SLOT_PRIMARY ? "taken as the Primary" : "taken as the Secondary");
+            bool const hadLink = ROWOW->GetClassLinks(player)->LinksByClassID.count(cls.id) != 0;
+            ObjectGuid::LowType const identityID = ROWOW->LinkClassIdentity(player, *ROWOW->GetIdentity(player), cls.id, slot == MW_CLASS_SLOT_PRIMARY ?
+                "taken as the Primary" : "taken as the Secondary");
+            // MW-DEV4 round 32 (SECMAKE): a Secondary's link made just now: its new identity is made now (memory and an async commit only), so its lent
+            // part (loaded by the session update, after its flush) is made.  An older link not made is made at the lent load instead
+            if (slot == MW_CLASS_SLOT_SECONDARY && identityID != 0 && hadLink == false)
+                ROWOW->MakeSecondaryLinkedIdentity(player, *ROWOW->GetIdentity(player), cls.id, identityID, "taken as the Secondary", false);
             ROWOW->GetClassLinks(player)->IsIdentitySelectPending = true;
             ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M10): CanSpendROSkillsNow reads it
         }
@@ -364,6 +399,32 @@ namespace
 
         // MW-DEV chunk 10.10: a Ragnarok class may be the Primary (the core's gate asks this; a constant, any thread)
         bool CanBePrimary() const override { return true; }
+
+        // MW-DEV4 round 32 (Lane Core casesfv FV7; MWClasses.h IsWorldPlayedBy contract, 18.15a tri-state): whether the account plays Midgard, from its
+        // Ragnarok content flag (AccountHasRagnarokContent: the client's report or the GM .ro content override; true until the account reports, as the
+        // content gate).  Without this answer the core counted Midgard as not played for every account, so no Midgard card on the character list was
+        // loginable (reason 3).  The world thread (the character list callback, the login request); the account fact is read under its own lock
+        MWWorldPlayed IsWorldPlayedBy(uint32 accountId) const override
+        {
+            if (ROWOW->IsEnabled == false)
+                return MWWorldPlayed::NoAnswer;
+            return ROWOW->AccountHasRagnarokContent(accountId) == true ? MWWorldPlayed::Played : MWWorldPlayed::NotPlayed;
+        }
+
+        // MW-DEV4 round 32 (18.19r's XS, agreed with Lane Two 2026-12-10, never built until now; the core's MWWorldStart::Resolve): Midgard's start for a
+        // character's FIRST entry by identity login: the start point a new RO identity gets (rAthena's start_point_pre: StartMapID and its cell, loaded
+        // at startup), as InitNewIdentity's save point.  Without it the core found no Midgard start and refused the login (reason 7).  Static data only
+        // (no Player, no per-character state: the contract), the world thread; the core validates the map and the coordinates
+        bool GetWorldStartPosition(ObjectGuid /*guid*/, uint8 /*sub*/, WorldLocation& loc) const override
+        {
+            if (ROWOW->IsEnabled == false || ROWOW->StartMapID == 0)
+                return false;
+            ROWOWPosition start;
+            if (ROWOW->GetCellPosition(ROWOW->StartMapID, ROWOW->StartCellX, ROWOW->StartCellY, start) == false)
+                return false;
+            loc.WorldRelocate(start.MapID, start.X, start.Y, start.Z, start.O);
+            return true;
+        }
 
         // MW-DEV chunk 10.12: the border resolver's question for each Primary it would seat, on the destination map (CanSeatROClassOnMap)
         bool CanSeatClassOnMap(Player const* player, MWClassId cls, uint8 slot, uint32 mapId, std::string& reason) const override
@@ -937,6 +998,12 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     }
     uint8 level = linkedFacts.IsMade == true ? uint8(std::clamp<uint32>(linkedFacts.BaseLevel, 1, 255)) : 1;
     uint32 xp = linkedFacts.IsMade == true ? linkedFacts.BaseExp : 0;
+    // MW-DEV4 F1 (the Integrator's first-visit ruling: a level is NEVER lowered): a class record already above the linked identity's level (a record
+    // with no identity behind it, Lane Core's casesfv FV9) keeps its level and xp; the record is still written (the same refusal, undo and row).  The
+    // identity keeps its own level; the reports below the record (ReportClassFacts) and the load's drift guard leave the record until the identity
+    // passes it.  An equal or higher identity level is linked as before
+    uint8 const linkedLevel = level;
+    bool const isRecordKept = KeepHigherClassRecord(player, classID, level, xp);
     int32 step = -1;
     uint16 memoClassID = 0;
     bool isMemoContradicted = false;
@@ -984,10 +1051,79 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     links->IsWornMigrationPending = true; // MW-DEV4 chunk R8b-5: the linked identity's old world-1 set migrates in session (Q31)
     if (identity.IdentityID == identityID)
         identity.ClassID = classID;
+    if (isRecordKept == true)
+        LogKeptClassRecord(player, classID, identityID, linkedLevel, level, nullptr);
     LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} {}: linked to {} identity {} (record level {} xp {}; its placement row: outcome 2)", player->GetName(), guid,
         classID, GetROClassName(classID), why, source == ROWOW_CLASS_LINK_SOURCE_ADOPTED ? Acore::StringFormat("its {} {} ({})", identityID == identity.IdentityID ?
         "in use" : "waiting", GetROJobNameText(linkedFacts.JobID), linkedFacts.JobID) : std::string("a new"), identityID, uint32(level), xp);
     return identityID;
+}
+
+void ROWOWMod::MakeSecondaryLinkedIdentity(Player* player, ROWOWIdentity& body, uint16 classID, ObjectGuid::LowType identityID, char const* why, bool isAtLentLoad)
+{
+    // MW-DEV4 round 32 (Lane RO, SECMAKE; the Integrator's ruling on Nathan's rule: the Secondary gets half the Primary's exp in every world, a fresh one
+    // too).  The gap: a class taken as the Secondary with a new identity left it not made until its own first entry into Midgard, so its lent part
+    // loaded not made and GainLentExp held every share.  Now the linked identity is made with a first entry's own rows (AppendLinkMadeIdentityRows) in
+    // one async transaction: no flush, read or wait here.
+    //   - OnClassActivated (the player's map thread) calls it for a link it has just made: source NEW there is a fresh ID (++LastIdentityID; an ID with a
+    //     marker or a pending set is never given out), so it has no row and is no reset identity: memory tests only.
+    //   - UpdateLentIdentity (isAtLentLoad: the world thread, the maps idle, after its flush) calls it when the part it loaded is not made (an older link,
+    //     a login with the Secondary seated): one marker read (IsIdentityCarriedSetCut) skips a reset identity, which its own first entry makes again
+    //     by the reset's rules (MakeNewIdentity: IsRemadeByReset).
+    // Only a link of source NEW (an adopted or placed identity is made already); never the identity in use (its first entry makes it: rows behind a
+    // loaded identity with Exists false would be overwritten by that entry's save); never one whose summary says made; once per ID per session
+    // (LinkMadeIdentityIDs).  Every INSERT is INSERT IGNORE.  Unlinking or clearing the Secondary leaves the row as a first entry's would stay.
+    // The rows' readers all flush first: the lent load (UpdateLentIdentity step 5, or the swap's own flush), the adoption (RunAdoption), the placement.
+    // The share credited before the lent load (CreditClassExperience, NOT_LOADED: E6's relative UPDATE, async) is queued after this commit on the same
+    // queue (CharacterDatabase.WorkerThreads 1), so it lands on the row.  A part in memory for this ID, loaded not made, is detached and its load asked
+    // again (flags only, as OnClassLentChanged), so no stale "not made" part stays
+    if (IsEnabled == false || player == nullptr || identityID == 0 || IsLoginRefused(player) == true)
+        return;
+    ROWOWClassLinks* links = GetClassLinks(player);
+    auto linkIter = links->LinksByClassID.find(classID);
+    if (linkIter == links->LinksByClassID.end() || linkIter->second.IdentityID != identityID || linkIter->second.Source != ROWOW_CLASS_LINK_SOURCE_NEW)
+        return;
+    ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
+    if (identityID == body.IdentityID)
+    {
+        if (body.Exists == false)
+            LOG_INFO("module.ROWOW", "{} ({}): Ragnarok Secondary {} {}: its new identity {} is the identity in use, so it is not made at the link (its first entry makes it; {})",
+                player->GetName(), guid, classID, GetROClassName(classID), identityID, why);
+        return;
+    }
+    if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"))
+        if (summaries->IsLoaded == true && summaries->ByID.count(identityID) != 0)
+            return;
+    if (links->LinkMadeIdentityIDs.insert(identityID).second == false)
+        return;
+    if (isAtLentLoad == true && IsIdentityCarriedSetCut(identityID) == true)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok Secondary {} {}: its identity {} has a carried-set marker and no row (reset), so it is not made at the lent load (its "
+            "first entry makes it again; {})", player->GetName(), guid, classID, GetROClassName(classID), identityID, why);
+        return;
+    }
+    std::unique_ptr<ROWOWIdentity> made = std::make_unique<ROWOWIdentity>();
+    made->IsLoaded = true;
+    made->IdentityID = identityID;
+    made->ClassID = classID;
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    bool const isMarkerAppended = AppendLinkMadeIdentityRows(player, body, *made, trans);
+    CharacterDatabase.CommitTransaction(trans);
+    if (isMarkerAppended == true)
+        NoteCarriedSetCutMarkerWritten(); // As SaveIdentity: told at the append (a failed transaction is no loss)
+    // Memory as a relog would read it: its summary (made), the progression mark, its class's adoption trigger (as MakeNewIdentity's)
+    if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"); summaries != nullptr && summaries->IsLoaded == true)
+        UpdateIdentitySummary(player, *made);
+    MarkROProgression(player);
+    links->RequestAdoption(classID);
+    if (body.Lent != nullptr && body.Lent->IdentityID == identityID && body.Lent->Exists == false)
+    {
+        body.Lent->IsLentDetached = true;
+        links->IsLentSelectPending = true;
+        links->LentRetryTick = 0;
+    }
+    LOG_INFO("module.ROWOW", "{} ({}): Ragnarok Secondary {} {}: its new identity {} made at the link (job {}, base {}, job {})", player->GetName(), guid, classID,
+        GetROClassName(classID), identityID, uint32(made->JobID), uint32(made->BaseLevel), uint32(made->JobLevel));
 }
 
 ObjectGuid::LowType ROWOWMod::AppendCreationClassLink(ObjectGuid::LowType guid, uint16 classID, uint32 linkedAt, CharacterDatabaseTransaction trans)
@@ -1722,11 +1858,14 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
         if (member.Outcome == ROWOW_PLACEMENT_OUTCOME_PLACED)
         {
             MWClassId const cls(MW_WORLD_MIDGARD, member.ClassID);
-            uint8 const level = uint8(std::clamp<uint32>(member.Facts.BaseLevel, 1, 255));
+            uint8 const placedLevel = uint8(std::clamp<uint32>(member.Facts.BaseLevel, 1, 255));
+            uint8 level = placedLevel;
+            uint32 xp = member.Facts.BaseExp;
+            bool const isRecordKept = KeepHigherClassRecord(player, member.ClassID, level, xp); // MW-DEV4 F1: a level is never lowered
             trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})", guid, member.ClassID,
                 member.IdentityID, row.UpdatedAt, uint32(ROWOW_CLASS_LINK_SOURCE_PLACEMENT));
             // R1's fix batch (R1-REVIEW S3): a record the core refuses (it logged why) is no link: the transaction is dropped, no row, no line
-            if (player->SetClassProgress(cls, level, member.Facts.BaseExp, trans) == false)
+            if (player->SetClassProgress(cls, level, xp, trans) == false)
             {
                 LOG_ERROR("module.ROWOW", "{} ({}): placement: the core refused Ragnarok class {} {}'s record for {}, so its link was not committed and it stays waiting (the next "
                     "login tries again)", player->GetName(), guid, member.ClassID, GetROClassName(member.ClassID), describeText);
@@ -1751,6 +1890,12 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
             MarkROProgression(player); // MW-DEV chunk 35-R1b fix batch (REVIEW N-1, M8): the placement's link, a row's source (its own, not only the core's SetClassProgress mark)
             if (member.IdentityID == identity->IdentityID)
                 identity->ClassID = member.ClassID;
+            if (isRecordKept == true)
+            {
+                LogKeptClassRecord(player, member.ClassID, member.IdentityID, placedLevel, level, "at the placement fill");
+                if (isGMRun == true)
+                    gmLines.push_back(Acore::StringFormat("identity {}:{}", member.IdentityID, GetKeptClassRecordReplyText(placedLevel, level)));
+            }
         }
         else
         {
@@ -1775,7 +1920,7 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
     return gmLines;
 }
 
-ROWOWClassReportResult ROWOWMod::ReportClassProgress(Player* player, ROWOWIdentity const& identity)
+ROWOWClassReportResult ROWOWMod::ReportClassProgress(Player* player, ROWOWIdentity const& identity, bool isLevelDropAllowed)
 {
     // The linked identity's base level and base exp to its class record.  Only the identity's own values in memory, never the unit's level or experience
     // (in or out of the form: TODO T193's lesson), and only for the identity this character has loaded.  A switch pending (the core refuses a report
@@ -1791,10 +1936,11 @@ ROWOWClassReportResult ROWOWMod::ReportClassProgress(Player* player, ROWOWIdenti
     // memory only (no DB read on the map thread: E6's kill credit reaches here through GainLentExp).  The rest is ReportClassFacts (below)
     if (identity.Exists == false || identity.IsLoaded == false)
         return ROWOW_CLASS_REPORT_SKIPPED;
-    return ReportClassFacts(player, identity.IdentityID, identity.ClassID, identity.BaseLevel, identity.BaseExp);
+    return ReportClassFacts(player, identity.IdentityID, identity.ClassID, identity.BaseLevel, identity.BaseExp, isLevelDropAllowed);
 }
 
-ROWOWClassReportResult ROWOWMod::ReportClassFacts(Player* player, ObjectGuid::LowType identityID, uint16 classID, uint32 baseLevel, uint32 baseExp)
+ROWOWClassReportResult ROWOWMod::ReportClassFacts(Player* player, ObjectGuid::LowType identityID, uint16 classID, uint32 baseLevel, uint32 baseExp,
+    bool isLevelDropAllowed)
 {
     // ReportClassProgress's conditions (above), for an identity's facts in memory or kept (ReportShedLentParts).  MW-DEV chunk 31-B23-F fix batch
     // (B23F-REVIEW MUST-1, S-1, N-2): the one rule for an identity that is NOT the body in use (a lent part, attached or detached; a part's kept
@@ -1808,7 +1954,11 @@ ROWOWClassReportResult ROWOWMod::ReportClassFacts(Player* player, ObjectGuid::Lo
     if (player->IsClassSwitchPending() == true)
     {
         if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
+        {
             links->IsReportPending = true;
+            if (isLevelDropAllowed == true) // MW-DEV4 F1 follow-up: the opt-out goes with the deferred report (ORed: any merged report that may lower)
+                links->ReportLevelDropIdentityIDs.insert(identityID);
+        }
         else
             LOG_WARN("module.ROWOW", "{} ({}): identity {}'s class progress waits for a class switch, but its links are not loaded: its record follows at its next load",
                 player->GetName(), player->GetGUID().GetCounter(), identityID);
@@ -1826,6 +1976,11 @@ ROWOWClassReportResult ROWOWMod::ReportClassFacts(Player* player, ObjectGuid::Lo
     uint8 const level = uint8(std::clamp<uint32>(baseLevel, 1, 255));
     MWClassRecordRow const* row = player->GetClassRecord(MW_WORLD_MIDGARD, classID);
     if (row != nullptr && row->level == level && row->xp == baseExp)
+        return ROWOW_CLASS_REPORT_AGREES;
+    // MW-DEV4 F1: a level is never lowered.  A record above the identity's level (kept by LinkClassIdentity) stays, level and xp, until the identity
+    // reaches it; no line and no pending flag (this runs at every exp gain).  Only the identity's own level going down lowers it (isLevelDropAllowed:
+    // a reset made again, a rebirth or level reset, a job's base level cap, a GM's .ro level or .mwclass level)
+    if (row != nullptr && row->level > level && isLevelDropAllowed == false)
         return ROWOW_CLASS_REPORT_AGREES;
     player->SetClassProgress(MWClassId(MW_WORLD_MIDGARD, classID), level, baseExp);
     return ROWOW_CLASS_REPORT_SENT;
@@ -1847,6 +2002,14 @@ void ROWOWMod::CheckClassProgressAtLoad(Player* player, ROWOWIdentity& identity)
     uint8 level = uint8(std::clamp<uint32>(identity.BaseLevel, 1, 255));
     if (row != nullptr && row->level == level && row->xp == identity.BaseExp)
         return;
+    // MW-DEV4 F1: a record above its identity's level is the one LinkClassIdentity kept (a level is never lowered): no drift, no ERROR, no report
+    if (row != nullptr && row->level > level)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {}'s record (level {}) is above its identity {} (base level {}): the record is kept until the identity reaches it "
+            "(a level is never lowered)", player->GetName(), player->GetGUID().GetCounter(), identity.ClassID, GetROClassName(identity.ClassID), uint32(row->level),
+            identity.IdentityID, identity.BaseLevel);
+        return;
+    }
     LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {}'s record ({}) differs from its identity {} (base level {} exp {}): the identity wins, the record is corrected",
         player->GetName(), player->GetGUID().GetCounter(), identity.ClassID, GetROClassName(identity.ClassID), row != nullptr ? Acore::StringFormat("level {} xp {}",
         uint32(row->level), row->xp) : std::string("none"), identity.IdentityID, identity.BaseLevel, identity.BaseExp);
@@ -1894,20 +2057,20 @@ void ROWOWMod::ReportShedLentParts(Player* player, ROWOWIdentity const& identity
         // newest, so it is the one reported.  Before the body's drift guard (the caller), so a lag the deferred report left is no ERROR there
         if (identity.IdentityID == report.IdentityID)
         {
-            ReportClassProgress(player, identity);
+            ReportClassProgress(player, identity, report.IsLevelDropAllowed); // MW-DEV4 F1 follow-up: a deferred drop's opt-out, kept by the shed
             continue;
         }
         // Lent again (attached or detached): its memory is the newest.  Should the rule hold it (its class now the seated Primary), the swap that
         // sheds it keeps its facts again
         if (identity.Lent != nullptr && identity.Lent->IdentityID == report.IdentityID)
         {
-            ReportClassProgress(player, *identity.Lent);
+            ReportClassProgress(player, *identity.Lent, report.IsLevelDropAllowed);
             continue;
         }
         // Not loaded: the kept facts.  (The map was swapped out empty above, and nothing in this loop sheds, so the put-back is the entry itself)
         MWClassRecordRow const* row = player->GetClassSet().loaded == true ? player->GetClassRecord(MW_WORLD_MIDGARD, classID) : nullptr;
         std::string const recordText = row != nullptr ? Acore::StringFormat("level {} xp {}", uint32(row->level), row->xp) : std::string("none");
-        ROWOWClassReportResult const result = ReportClassFacts(player, report.IdentityID, classID, report.BaseLevel, report.BaseExp);
+        ROWOWClassReportResult const result = ReportClassFacts(player, report.IdentityID, classID, report.BaseLevel, report.BaseExp, report.IsLevelDropAllowed);
         if (result == ROWOW_CLASS_REPORT_WAITS_PRIMARY || result == ROWOW_CLASS_REPORT_DEFERRED)
         {
             ROWOWLentReport& keptReport = links.LentReportsByClassID.emplace(classID, report).first->second;
@@ -1969,14 +2132,22 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
     if (links->IsReportPending == true)
     {
         links->IsReportPending = false;
-        ReportClassProgress(player, *identity);
+        // MW-DEV4 F1 follow-up: each identity's deferred opt-out (a rebirth, a GM's level down during the switch still lowers the record).  Taken here; a
+        // report deferred again puts its own back (ReportClassFacts), and a lent part held by WAITS_PRIMARY keeps it for its shed's entry
+        std::set<ObjectGuid::LowType> levelDropIDs;
+        levelDropIDs.swap(links->ReportLevelDropIdentityIDs);
+        ReportClassProgress(player, *identity, levelDropIDs.count(identity->IdentityID) != 0);
         // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S2): the lent part's waiting report too (GainLentExp and its level-ups set the same flag).
         // A made part still on the body, attached or not: MW-DEV chunk 31-B23-F (TODO T547), a switch that ended the lend detached it (the core's
         // OnClassLentChanged) but its facts are still its own, and the drop that takes it off runs later in this update (its shed keeps them for
         // ReportShedLentParts too).  ReportClassProgress skips a record that already agrees, and (fix batch, B23F-REVIEW MUST-1, N-2) its rule for an
         // identity not in use skips a part whose class was relinked or is now the seated Primary (its swap sheds it, the facts kept)
         if (identity->Lent != nullptr && identity->Lent->Exists == true)
-            ReportClassProgress(player, *identity->Lent);
+        {
+            bool const isLentDrop = levelDropIDs.count(identity->Lent->IdentityID) != 0;
+            if (ReportClassProgress(player, *identity->Lent, isLentDrop) == ROWOW_CLASS_REPORT_WAITS_PRIMARY && isLentDrop == true)
+                links->ReportLevelDropIdentityIDs.insert(identity->Lent->IdentityID);
+        }
     }
     // MW-DEV chunk W3b phase B (research 19 3.4 step 2, D588, D666; PHASEB-PLAN 5 and 6): (1) the adoption (one attempt per world tick for the server),
     // (2) a new identity's start store, (3) the refill of the adopted classes' empty bag places.  Before the closed-class mail and the identity select
@@ -2264,7 +2435,7 @@ bool ROWOWMod::SetClassLevelFromCore(Player* player, uint16 classID, uint8 level
     GrantMidgardAchievements(player);
     LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {}'s identity {} base level {} -> {} (the core's .mwclass level)", player->GetName(), player->GetGUID().GetCounter(),
         classID, GetROClassName(classID), identity->IdentityID, oldBaseLevel, newBaseLevel);
-    ReportClassProgress(player, *identity);
+    ReportClassProgress(player, *identity, true); // MW-DEV4 F1: a GM's level, down too
     return true;
 }
 
@@ -3226,7 +3397,11 @@ bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType ide
     CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
     trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})", guid, classID, identityID,
         row.UpdatedAt, uint32(ROWOW_CLASS_LINK_SOURCE_PLACEMENT));
-    if (player->SetClassProgress(cls, uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255)), facts.BaseExp, trans) == false) // (R1's fix batch, R1-REVIEW S3)
+    uint8 const linkedLevel = uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255));
+    uint8 level = linkedLevel;
+    uint32 xp = facts.BaseExp;
+    bool const isRecordKept = KeepHigherClassRecord(player, classID, level, xp); // MW-DEV4 F1: a level is never lowered
+    if (player->SetClassProgress(cls, level, xp, trans) == false) // (R1's fix batch, R1-REVIEW S3)
     {
         LOG_ERROR("module.ROWOW", "{} ({}): GM account {}'s .ro placement link of identity {} to Ragnarok class {} {}: the core refused the class record, so nothing was committed",
             player->GetName(), guid, accountID, identityID, classID, GetROClassName(classID));
@@ -3249,11 +3424,13 @@ bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType ide
     MarkROProgression(player); // MW-DEV chunk 35-R1b (M8)
     links->RequestAdoption(classID); // MW-DEV chunk W3b phase B: an adoption trigger
     links->IsWornMigrationPending = true; // MW-DEV4 chunk R8b-5: the linked identity's old world-1 set migrates in session
+    if (isRecordKept == true)
+        LogKeptClassRecord(player, classID, identityID, linkedLevel, level, "by GM placement link");
     LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement link: identity {} ({} {}, base {} exp {}) is Ragnarok class {} {}'s (record level {}; outcome 8)",
         player->GetName(), guid, accountID, identityID, facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.BaseExp, classID, GetROClassName(classID),
-        std::clamp<uint32>(facts.BaseLevel, 1, 255));
-    reply = Acore::StringFormat("Identity {} ({}, base {}) is now {}'s {} (outcome 8).", identityID, GetROJobNameText(facts.JobID), facts.BaseLevel, player->GetName(),
-        GetROClassName(classID));
+        uint32(level));
+    reply = Acore::StringFormat("Identity {} ({}, base {}) is now {}'s {} (outcome 8).{}", identityID, GetROJobNameText(facts.JobID), facts.BaseLevel, player->GetName(),
+        GetROClassName(classID), isRecordKept == true ? GetKeptClassRecordReplyText(linkedLevel, level) : std::string());
     return true;
 }
 
@@ -3458,7 +3635,13 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     trans->Append("DELETE FROM `mod_rowow_class_identity` WHERE `guid` = {} AND `class_id` = {} AND `identity` = {}", guid, classID, oldIdentityID);
     trans->Append("INSERT INTO `mod_rowow_class_identity` (`guid`, `class_id`, `identity`, `linked_at`, `source`) VALUES ({}, {}, {}, {}, {})", guid, classID, identityID, now,
         uint32(ROWOW_CLASS_LINK_SOURCE_PLACEMENT));
-    if (player->SetClassProgress(cls, uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255)), facts.BaseExp, trans) == false) // (R1's fix batch, R1-REVIEW S3)
+    // MW-DEV4 F1: a level is never lowered.  Only the class's record is written: the identity swapped out goes to no class (outcome 9, class 0), and
+    // its own next link (LinkClassIdentity, the fill, a GM link) keeps a higher record by this same rule
+    uint8 const linkedLevel = uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255));
+    uint8 level = linkedLevel;
+    uint32 xp = facts.BaseExp;
+    bool const isRecordKept = KeepHigherClassRecord(player, classID, level, xp);
+    if (player->SetClassProgress(cls, level, xp, trans) == false) // (R1's fix batch, R1-REVIEW S3)
     {
         LOG_ERROR("module.ROWOW", "{} ({}): GM account {}'s .ro placement swap of Ragnarok class {} {} (identity {} for {}): the core refused the class record, so nothing was "
             "committed", player->GetName(), guid, accountID, classID, GetROClassName(classID), identityID, oldIdentityID);
@@ -3484,11 +3667,13 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     links->ClosedClassIDsToMail.erase(classID);
     links->AdoptedClassIDs.erase(classID);
     links->RequestAdoption(classID); // The new identity's set is adopted by the session update (ROWS: the class is in no slot)
+    if (isRecordKept == true)
+        LogKeptClassRecord(player, classID, identityID, linkedLevel, level, "by GM placement swap");
     LOG_INFO("module.ROWOW", "{} ({}): GM account {}'s .ro placement swap: Ragnarok class {} {} is identity {}'s ({} {}, base {} exp {}; outcome 8) in place of identity {} (outcome 9; "
         "its class inventory's {} rows are its pending rows now); the new identity's set is adopted next", player->GetName(), guid, accountID, classID,
         GetROClassName(classID), identityID, facts.JobID, GetROJobNameText(facts.JobID), facts.BaseLevel, facts.BaseExp, oldIdentityID, rowsToPending.PendingRows.size());
-    reply = Acore::StringFormat("{}'s {} is now identity {} ({}, base {}; outcome 8); identity {} waits (outcome 9).", player->GetName(), GetROClassName(classID), identityID,
-        GetROJobNameText(facts.JobID), facts.BaseLevel, oldIdentityID);
+    reply = Acore::StringFormat("{}'s {} is now identity {} ({}, base {}; outcome 8); identity {} waits (outcome 9).{}", player->GetName(), GetROClassName(classID), identityID,
+        GetROJobNameText(facts.JobID), facts.BaseLevel, oldIdentityID, isRecordKept == true ? GetKeptClassRecordReplyText(linkedLevel, level) : std::string());
     return true;
 }
 

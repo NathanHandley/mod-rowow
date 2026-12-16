@@ -2577,7 +2577,7 @@ void ROWOWMod::EnterROForm(Player* player)
         MakeNewIdentity(player, *identity); // MW-DEV chunk W3b phase B: InitNewIdentity, IsNewIdentityPending, a reset's kept things (O-162)
         RecordJobHistory(player, *identity, identity->JobID);
         SendSpriteJobsToClient(player);
-        ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again, after a reset): its record follows
+        ReportClassProgress(player, *identity, identity->IsRemadeByReset); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again, after a reset): its record follows (MW-DEV4 F1: lowered only by a reset)
     }
 
     // The world travel spell's way back on the form's action bars is World Return (identities from before it had the travel spell itself, and since R4
@@ -2919,6 +2919,49 @@ void ROWOWMod::MakeNewIdentity(Player* player, ROWOWIdentity& identity)
             "are kept, and it gets no start items", player->GetName(), player->GetGUID().GetCounter(), identity.IdentityID, identity.JobID == ROWOW_JOB_BABY ?
             "Baby Novice (its family names a parent)" : "Novice", identity.CartNum);
     }
+}
+
+bool ROWOWMod::AppendLinkMadeIdentityRows(Player* player, ROWOWIdentity const& body, ROWOWIdentity& made, CharacterDatabaseTransaction trans) const
+{
+    // MW-DEV4 round 32 (Lane RO, SECMAKE): a Secondary's new identity made at its link (MakeSecondaryLinkedIdentity) with what a first entry writes to the
+    // identity's own rows: EnterROForm -> MakeNewIdentity -> InitNewIdentity (a level 1 Novice, base 1, job 1, no exp, the start status points, stats 1,
+    // HP and SP full, the start point as its save point, the hotbar's Auto Attack and World Return), then SaveIdentity's first save: its row, its
+    // carried-set marker (outcome 4, so the row never exists without it) and its two action rows.  The first save's other identity tables get only
+    // DELETEs of nothing for a new ID (skills, variables, statuses, cart, memo, tether, quests): none is written.  Not the character's rows
+    // (mod_rowow_identity_character, the job history), no item, no start store.  Two columns differ, because this identity is not in the form: in_form 0
+    // and no return position.  The head is the body's shared one, as a first entry's.  Zeny 0 (the lane review's rule): a link-made identity never
+    // mints zeny.  Shared zeny lives in the character's row, never read from an identity row; with none shared yet this row's 0 is what a later
+    // fallback could take, never StartZeny (the Primary's own first entry still gives StartZeny, InitNewIdentity on the body).  INSERT IGNORE
+    // throughout: never over a row there
+    made.CharacterGUID = player->GetGUID().GetCounter();
+    made.HairStyle = body.HairStyle;
+    made.HairColor = body.HairColor;
+    InitNewIdentity(made);
+    made.Zeny = 0;
+    uint32 const guid = made.IdentityID;
+    uint32 const now = uint32(GameTime::GetGameTime().count());
+    ROWOWPosition const& savePoint = made.SavePoint;
+    ROWOWPosition const& lastPosition = made.LastPosition;
+    ROWOWPosition const& returnPosition = made.ReturnPosition;
+    trans->Append("INSERT IGNORE INTO `mod_rowow_identity` (`guid`, `job`, `base_level`, `base_exp`, `job_level`, `job_exp`, `status_points`, `skill_points`, `str`, `agi`, `vit`, "
+        "`int`, `dex`, `luk`, `hp`, `sp`, `zeny`, `save_map`, `save_x`, `save_y`, `save_z`, `save_o`, `last_map`, `last_x`, `last_y`, `last_z`, `last_o`, `return_map`, "
+        "`return_x`, `return_y`, `return_z`, `return_o`, `hair_style`, `hair_color`, `in_form`, `option`, `fame`, `carried_set`, `updated`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, "
+        "{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+        guid, made.JobID, made.BaseLevel, made.BaseExp, made.JobLevel, made.JobExp, made.StatusPoints, made.SkillPoints,
+        made.Stats[0], made.Stats[1], made.Stats[2], made.Stats[3], made.Stats[4], made.Stats[5], made.HP, made.SP, made.Zeny,
+        GetPositionMapValue(savePoint), savePoint.X, savePoint.Y, savePoint.Z, savePoint.O, GetPositionMapValue(lastPosition), lastPosition.X, lastPosition.Y,
+        lastPosition.Z, lastPosition.O, GetPositionMapValue(returnPosition), returnPosition.X, returnPosition.Y, returnPosition.Z, returnPosition.O,
+        made.HairStyle, made.HairColor, made.IsInForm == true ? 1 : 0, made.Option, made.Fame, made.RecordedCarriedSet, now);
+    bool isMarkerAppended = false;
+    if (made.IsCarriedSetCutMarkerPending == true && AreCarriedSetCutTablesReady() == true)
+    {
+        trans->Append("INSERT IGNORE INTO `mod_rowow_identity_carried_migration` (`identity`, `guid`, `state_found`, `outcome`, `migrated_at`) VALUES ({}, {}, {}, {}, {})",
+            guid, player->GetGUID().GetCounter(), uint32(ROWOW_CARRIED_SET_NONE), uint32(ROWOW_CARRIED_CUT_OUTCOME_MADE_AFTER_CUT), now);
+        isMarkerAppended = true;
+    }
+    for (auto const& actionByButton : made.ActionsByButton)
+        trans->Append("INSERT IGNORE INTO `mod_rowow_identity_action` (`guid`, `button`, `action`) VALUES ({}, {}, {})", guid, actionByButton.first, actionByButton.second);
+    return isMarkerAppended;
 }
 
 void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity)
@@ -3414,7 +3457,7 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
     if (player->IsInCombat() == true || player->IsAlive() == false || player->IsBeingTeleported() == true)
         return false;
     MakeNewIdentity(player, *identity); // MW-DEV chunk W3b phase B: InitNewIdentity, IsNewIdentityPending, a reset's kept things (O-162)
-    ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again): its record follows
+    ReportClassProgress(player, *identity, identity->IsRemadeByReset); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again): its record follows (MW-DEV4 F1: lowered only by a reset)
     if (isHairPicked == true)
     {
         identity->HairStyle = uint8(hairStyle);
@@ -3797,7 +3840,8 @@ bool ROWOWMod::LoadLentIdentity(Player* player, ROWOWIdentity& body, ObjectGuid:
     // B23-PLAN 3 (N3): the world thread, after the caller's flush.  Never id 0, never the body's, never for a refused login.  Its own row's job, levels,
     // exp and points; its skill rows; its own variables that the tree reads (35-R1b's set: never its account's, never LIKE).  Nothing else: no stats, HP,
     // SP, zeny, positions, look, options, gear, statuses, cart, memo, tether, quests, pet, followers, family or markers.  No row: not made, lends nothing
-    // (no row is ever made for a lent part: 3.1).
+    // (no row is ever made for a lent part: 3.1).  MW-DEV4 round 32 (SECMAKE): a Secondary's NEW identity is made at its link instead
+    // (MakeSecondaryLinkedIdentity: at the link, before this load; or by UpdateLentIdentity after a load here found it not made); this load makes nothing.
     // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S1): every read is anchored, so a null result is a failed read and never "nothing there": the
     // row through a one-row LEFT JOIN (a null guid is "not made"), the skills and the variables through 35-R1b's LEFT JOIN from the identity's row
     // (IssueSkillViewRead, its S-4).  A failed read attaches nothing (a made part with a half-read tree would have its skills wiped by its next
@@ -3977,7 +4021,14 @@ void ROWOWMod::ShedLentPart(Player* player, ROWOWIdentity& body, char const* why
     // same class replaces the entry (newer facts).  Memory only
     if (body.Lent->Exists == true && body.Lent->ClassID != 0 && body.Lent->IdentityID != 0)
         if (ROWOWClassLinks* links = GetClassLinksInMemory(player))
-            links->LentReportsByClassID[body.Lent->ClassID] = ROWOWLentReport{ body.Lent->IdentityID, body.Lent->BaseLevel, body.Lent->BaseExp };
+        {
+            // MW-DEV4 F1 follow-up: a deferred report's opt-out (a drop of its level) goes into the kept entry, ORed with an older entry of the same identity
+            ROWOWLentReport report{ body.Lent->IdentityID, body.Lent->BaseLevel, body.Lent->BaseExp };
+            auto oldIter = links->LentReportsByClassID.find(body.Lent->ClassID);
+            bool const wasDrop = oldIter != links->LentReportsByClassID.end() && oldIter->second.IdentityID == report.IdentityID && oldIter->second.IsLevelDropAllowed == true;
+            report.IsLevelDropAllowed = links->ReportLevelDropIdentityIDs.erase(report.IdentityID) != 0 || wasDrop == true;
+            links->LentReportsByClassID[body.Lent->ClassID] = report;
+        }
     body.Lent->IsLentDetached = true;
     body.LentSkillLevelsByID.clear();
     LOG_INFO("module.ROWOW", "{} ({}): the lent identity {} lends nothing from now on, for {}", player->GetName(), player->GetGUID().GetCounter(), body.Lent->IdentityID,
@@ -4088,7 +4139,10 @@ void ROWOWMod::UpdateLentIdentity(Player* player, ROWOWIdentity& body, char cons
     {
         if (loadPoint != ROWOW_LENT_LOAD_SWAP)
             FlushCharacterWrites(player->GetGUID().GetCounter());
-        LoadLentIdentity(player, body, wantedID);
+        // MW-DEV4 round 32 (SECMAKE): a part loaded not made (a Secondary seated at login, linked before round 32, or by the login's repair) is made now;
+        // the next session update reloads it made (MakeSecondaryLinkedIdentity detaches it and asks the load again)
+        if (LoadLentIdentity(player, body, wantedID) == true && body.Lent != nullptr && body.Lent->IdentityID == wantedID && body.Lent->Exists == false)
+            MakeSecondaryLinkedIdentity(player, body, body.Lent->ClassID, wantedID, why != nullptr ? why : "the lent load", true);
     }
     MarkROProgression(player);
     // Step 7: one line
@@ -4287,6 +4341,9 @@ void ROWOWMod::LeaveROForm(Player* player)
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->IsInForm == false)
         return;
+    // MW-DEV4 chunk 18.16: the last Midgard look, while the form and its RO gear are still on (only when still on an RO map: a trip off the RO world
+    // wrote it in OnPlayerBeforeTeleport, before the map changed)
+    WriteLookSnapshot(player, "the form's end");
 
     // The form's values to keep, and its statuses (leaving the RO world is RO's logout, also to its party, and its pet stays behind).  The arrival
     // invincibility is the form's

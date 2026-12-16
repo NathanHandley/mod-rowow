@@ -2635,12 +2635,13 @@ struct ROWOWLentReport
     uint32 BaseLevel = 1;
     uint32 BaseExp = 0;
     bool IsWaitLogged = false; // MW-DEV chunk R7a2 fix batch (R7a2-REVIEW N6): its WAITS_PRIMARY DEBUG line is written once, when the wait starts
+    bool IsLevelDropAllowed = false; // MW-DEV4 F1 follow-up: a deferred report of this identity may lower its record (ReportClassFacts' opt-out, kept)
 };
 // MW-DEV chunk 31-B23-F fix batch (B23F-REVIEW MUST-1, S-1, N-2): what a report of an identity's class facts did (ReportClassFacts, ReportClassProgress)
 enum ROWOWClassReportResult : uint8
 {
     ROWOW_CLASS_REPORT_SKIPPED        = 0, // Nothing to report (the module off, no class, the class set not loaded, the identity not made or loaded)
-    ROWOW_CLASS_REPORT_AGREES         = 1, // The record already holds it
+    ROWOW_CLASS_REPORT_AGREES         = 1, // The record already holds it, or (MW-DEV4 F1) holds a higher level that this report may not lower
     ROWOW_CLASS_REPORT_SENT           = 2, // SetClassProgress was called
     ROWOW_CLASS_REPORT_DEFERRED       = 3, // A class switch is pending: IsReportPending is set (the pending block reports the body and the lent part)
     ROWOW_CLASS_REPORT_WAITS_PRIMARY  = 4, // Not the body in use, and its class is the seated Primary: not reported until it is the body
@@ -2662,6 +2663,9 @@ struct ROWOWClassLinks : public DataMap::Base
     bool IsFormEntryPending = false;
     uint64 FormEntryRetryTick = 0;
     bool IsReportPending = false; // A report the core refused for now (a class switch pending): sent again at the next update
+    // MW-DEV4 F1 follow-up: the identities whose deferred report may lower the record (isLevelDropAllowed, ORed over the reports that merged into the
+    // one pending flag); taken by the pending block, or by the shed of a lent part into its kept entry (ROWOWLentReport::IsLevelDropAllowed)
+    std::set<ObjectGuid::LowType> ReportLevelDropIdentityIDs;
     // MW-DEV stage 10 chunk 10.5: the classes a change of roles or alignment closed (OnClassClosed), whose identity's worn set (W3b) the session
     // update mails (MailClosedClassIdentity) once the player is settled; and the saves asked for while the identity had something unsaved.  Memory
     // only: a logout drops them, and the next login (IsClosedCheckPending) or change of roles or alignment offers such a class again
@@ -2685,6 +2689,10 @@ struct ROWOWClassLinks : public DataMap::Base
     // Cleared when a load or drop finishes, or when nothing is wanted and nothing is loaded
     bool IsLentSelectPending = false;
     uint64 LentRetryTick = 0;
+    // MW-DEV4 round 32 (SECMAKE): the Secondary identities MakeSecondaryLinkedIdentity has made (or tried to) this session: once each, so a failed async
+    // commit is not retried every update (the class taken again or the next login tries again).  The map thread (a class taken) or the world thread
+    // (the lent load, the maps idle): never at once
+    std::set<ObjectGuid::LowType> LinkMadeIdentityIDs;
     // MW-DEV chunk 31-B23-F (TODO T547): IsLentCheckPending, a made lent part was loaded (LoadLentIdentity): its class record is compared with it by the
     // session update (CheckLentClassProgressAtLoad), as IsCheckPending does for the body.  LentReportsByClassID, by class ID: a made part that stopped
     // lending (ShedLentPart, both drops), whose record the session update brings to its facts (ReportShedLentParts).  Memory only; the world thread
@@ -3037,6 +3045,9 @@ public:
     // RO illusions: while one is the player's transform, the player shows its display for the weapon and shield held
     ROWOWIllusion const* GetActiveIllusion(Player* player) const;
     uint32 GetIllusionDisplayIDForPlayer(Player* player, ROWOWIllusion const& illusion) const;
+    // MW-DEV4 chunk 66g-1 (66e design E4, D807): a weapon type's look key, its sprite list (the choices GetIllusionDisplayIDForPlayer tries, in order),
+    // so types drawn alike share it; 0 for a type no job has a sprite for (fist, instrument, whip, book) or none.  A constant table: any thread
+    static uint32 GetWeaponSpriteLookKey(uint8 weaponType);
     void RefreshIllusionDisplay(Player* player);
 
     // RO illusions show the headgear worn in the head, neck and shoulder slots through hidden auras that attach the headgear models
@@ -3062,6 +3073,20 @@ public:
     uint32 GetIdentityLookIllusionSpellID(Player* player, bool isRiding); // 0 with none
     uint32 GetIdentityLookHeadSpellID(Player* player); // 0 with none
     bool HasJobIllusion(ROWOWJob const* job, bool isMale) const; // The job has a sprite in the gender (a Bard's has no female one)
+    // MW-DEV4 chunk 18.16 (ROWOW_LookSnapshot.cpp; Integrator ruling 2026-12-15, Lane Two's SCOPE-D4 v1): the Midgard look snapshot for character
+    // select, 62 bytes, written from a Midgard session only (the form on, on an RO map) and sent as the framed list's world 1 look
+    uint32 GetMidgardLookKey(ItemTemplate const* proto, uint8 slot) const; // 66g-1's look key (E4), one rule for the handler and the snapshot; 0 for none
+    static uint16 GetMidgardLookViewKey(uint32 lookKey, uint8 slot); // The snapshot's u16 view of a look key
+    bool BuildLookSnapshot(Player* player, std::vector<uint8>& bytes, std::string& reason); // False (with the reason) when there is no body to draw
+    static bool IsLookSnapshotValid(std::vector<uint8> const& bytes); // 62 bytes, version 1, 6 slots of 8
+    bool IsLookSnapshotReady = false; // The table exists (CheckLookSnapshotTable at startup); off, nothing is written or read
+    void CheckLookSnapshotTable(); // At startup: one error line and the feature off without mod_rowow_look_snapshot
+    void WriteLookSnapshot(Player* player, char const* when); // Its own async upsert (never the save's transaction); skips unchanged bytes
+    void DeleteLookSnapshot(ObjectGuid::LowType guidLow); // A character delete: its own async statement (never the delete's transaction)
+    void AddLookSnapshotsToEnum(std::vector<ObjectGuid> const& guids, std::unordered_map<uint32, std::map<uint8, std::vector<uint8>>>& looks); // World thread
+    std::vector<uint8> ReadStoredLookSnapshot(ObjectGuid::LowType guidLow); // The row's bytes, empty with none (a blocking read: GM command only)
+    static std::vector<std::string> DescribeLookSnapshot(std::vector<uint8> const& bytes); // Decoded, for .ro looksnapshot
+    std::vector<uint8> GetLastWrittenLookSnapshot(Player* player); // This session's last written bytes, empty with none
 
     // The job history and the sprite picked.  The client's options page hears both under the ROWOWSPRITE prefix (see SendSpriteJobsToClient)
     std::vector<uint16> GetJobHistoryJobIDs(uint16 jobID) const; // The jobs passed through to reach a job, itself included
@@ -3646,14 +3671,18 @@ public:
     // level and experience: every change is reported through Player::SetClassProgress (ReportClassProgress), and at a load the identity wins.  An
     // identity with no link (unaligned) plays and changes jobs exactly as before
     void RegisterClassHandler(); // At startup (OnAfterConfigLoad): the world handler, the travel spells character-wide, the .mwclass info lines
+    // MW-DEV4 chunk 66g-1 (ROWOW_Appearance.cpp; 66g-PLAN 2.1): world 1's MWAppearanceHandler on the core's registry, so RO items are learned
+    void RegisterAppearanceHandler(); // At startup (OnAfterConfigLoad), only when the module is on
     ROWOWClassLinks* GetClassLinks(Player* player); // The character's links, read at the first call (a blocking read)
     uint16 GetIdentityClassID(Player* player, ObjectGuid::LowType identityID); // The class an identity is linked to, 0 for none
     static uint16 GetActiveROClassID(Player const* player); // The Ragnarok class in the Primary or the Secondary slot, 0 for none
     void SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& identity); // GetIdentity's: the active class's identity is the one loaded
     // The linked identity's base level and exp to its class record.  MW-DEV chunk 31-B23-F fix batch: ReportClassFacts, the same from kept facts, with
-    // the one rule for an identity that is not the body in use (its class still linked to it, and not the seated Primary)
-    ROWOWClassReportResult ReportClassProgress(Player* player, ROWOWIdentity const& identity);
-    ROWOWClassReportResult ReportClassFacts(Player* player, ObjectGuid::LowType identityID, uint16 classID, uint32 baseLevel, uint32 baseExp);
+    // the one rule for an identity that is not the body in use (its class still linked to it, and not the seated Primary).  MW-DEV4 F1: a report
+    // never lowers the record's level unless isLevelDropAllowed (the identity's own level went down: a reset, a rebirth, a job's cap, a GM's level)
+    ROWOWClassReportResult ReportClassProgress(Player* player, ROWOWIdentity const& identity, bool isLevelDropAllowed = false);
+    ROWOWClassReportResult ReportClassFacts(Player* player, ObjectGuid::LowType identityID, uint16 classID, uint32 baseLevel, uint32 baseExp,
+        bool isLevelDropAllowed = false);
     void UpdateClassIdentity(Player* player); // The player's update: the checks and the identity select a load or a switch left pending
     // D45: a linked identity's next step only.  MW-DEV chunk R1 (research 32 D1502, D1503): an adult to the next adult, a Baby to the next Baby (not a
     // transcendent step), an adult to the Baby job of its own step only when fromAdoption (PCAdoption alone), a Baby to an adult never
@@ -3694,6 +3723,16 @@ public:
     // MW-DEV chunk R1: isInUseRowsLoaded false from the login's repair (SelectActiveClassIdentityAtLoad), which runs before the identity in use's rows
     // are loaded: its job, levels and memo are read from its rows then
     ObjectGuid::LowType LinkClassIdentity(Player* player, ROWOWIdentity& identity, uint16 classID, char const* why, bool isInUseRowsLoaded = true);
+    // MW-DEV4 round 32 (Lane RO, SECMAKE; the Integrator's ruling): a Ragnarok Secondary's identity of a link of source NEW, not made yet, is made with
+    // what a first entry writes to the identity's own rows (InitNewIdentity's values, zeny 0), so its lent part loads made and is credited (GainLentExp).
+    // Two callers: OnClassActivated for a link it just made (the player's map thread: memory only, a fresh ID has no row), and UpdateLentIdentity when
+    // the part it loaded is not made (isAtLentLoad: the world thread, after its flush; one marker read so a reset identity is left to its first entry).
+    // Never the identity in use, never one whose summary says made, once per session per ID (ROWOWClassLinks::LinkMadeIdentityIDs); no item.  Its rows
+    // go in one async transaction (CommitTransaction): every reader of them flushes first (the lent load, the adoption, the placement)
+    void MakeSecondaryLinkedIdentity(Player* player, ROWOWIdentity& body, uint16 classID, ObjectGuid::LowType identityID, char const* why, bool isAtLentLoad);
+    // Its rows, beside SaveIdentity's (ROWOW_Identity.cpp): made is InitNewIdentity's, the body's head copied first, zeny 0.  INSERT IGNORE throughout.
+    // True: the carried-set marker was appended (the caller tells NoteCarriedSetCutMarkerWritten)
+    bool AppendLinkMadeIdentityRows(Player* player, ROWOWIdentity const& body, ROWOWIdentity& made, CharacterDatabaseTransaction trans) const;
     // MW-DEV chunk 18.6 (18.6-PLAN 2.1, 2.2; the core's 18.4a create block, section 2 = MW_CREATE_SECTION_RAGNAROK: hair style, hair color).  The
     // world thread, the creation's session callback; startup data only, no lock, no read (ROWOW_Identity.cpp).
     // CheckCreateSections: the PlayerScript hook CanCreateCharacterWithSections (after the core's own checks; a not-offered world is dropped already).
