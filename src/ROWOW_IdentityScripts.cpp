@@ -17,6 +17,7 @@
 #include "Chat.h"
 #include "CommandScript.h"
 #include "Creature.h"
+#include "DBCStores.h"
 #include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "GossipDef.h"
@@ -26,10 +27,12 @@
 #include "MWExperience.h"
 #include "MWMetaMgr.h"
 #include "MWModuleGuardians.h"
+#include "MWWorldStart.h"
 #include "MWWorlds.h"
 #include "Mail.h"
 #include "MailScript.h"
 #include "Map.h"
+#include "MapWorlds.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -1171,15 +1174,18 @@ public:
     // teleport (the player isn't in the world, so OnPlayerBeforeTeleport never saw it).  savedSpot is S*, the core's corrected saved spot (a
     // battleground's entry point, a flight's last node, else the saved position): it takes the place of the departure spot OnPlayerBeforeTeleport
     // reads off the player.  The world thread inside Player::LoadFromDB, after OnPlayerLoadFromDB; the class set is still the saved world's, so the
-    // identity in use is the one the load puts in use for it (GetIdentity: the login's own load, as OnPlayerLogin's).  Memory only, written by the
-    // identity's next save or put away, no query here:
+    // identity in use is the one the load puts in use for it.  GetIdentity is the login's own load (its rows are read here when no hook read them
+    // before, as OnPlayerLogin's would); the positions are set in memory only, written by the identity's next save or put away:
     // - Into Midgard: the identity in use (out of Midgard the empty one, ID 0) gets S* as its return position, as a departure into the RO world does;
-    //   the Midgard class the core seats then takes it over (SwapIdentityInUse's tripReturnPosition, AppendPendingTripReturnPosition when the swap
-    //   waits), so World Return goes back to S*, not the bind point
+    //   the Midgard identity that comes into use then takes it over (SwapIdentityInUse's tripReturnPosition, from UseMidgardPrimaryIdentityAtArrival or
+    //   the session update's UseClassIdentity after the core's seat; AppendPendingTripReturnPosition when the swap waits), so World Return goes back to
+    //   S*, not the bind point.  S* inside a dungeon or raid is its go-back trigger, as the core folds its own return to S* (PlayerLoginIdentity.cpp,
+    //   18.19 review S3) and mod-cityofheroes its hero's (FoldInstancedSpot): World Return never opens an instance.  With no valid go-back trigger the
+    //   return position is kept
     // - Out of Midgard: a made identity in use gets S* as its last position (the travel spell's way back in), as a departure off the RO world or a
     //   login put out of it without the content (ROWOW_ContentPlayerScript::OnPlayerLogin) does.  The form saved on comes off at the arrival
-    //   (CompleteROFormChange's WasInFormAtLoad, OnPlayerMapChanged), as for any login off an RO map; its pet, shop, chat room and skills left with the
-    //   logout already
+    //   (OnPlayerMapChanged at the login's AddPlayerToMap, before the core's seat: CompleteROFormChange's WasInFormAtLoad), as for any login off an RO
+    //   map; its pet, shop, chat room and skills left with the logout already
     // Nothing for a login that touches no Midgard, or one refused (IsLoginRefused: nothing of its identity is put in use or saved)
     void OnPlayerLoginIdentityLeft(Player* player, uint8 savedWorld, WorldLocation const& savedSpot, uint8 newWorld) override
     {
@@ -1188,13 +1194,33 @@ public:
         if (ROWOW->IsLoginRefused(player) == true)
             return;
         bool const isEntering = newWorld == MW_WORLD_MIDGARD;
+        char const* const direction = isEntering == true ? "enters" : "leaves";
+        char const* const kind = isEntering == true ? "return" : "last";
         // S* is on an RO map exactly when the saved world is Midgard; one that isn't (no RO map left, a map moved) is kept out of the identity
         if (ROWOW->IsROMap(savedSpot.GetMapId()) == isEntering)
         {
             LOG_INFO("module.ROWOW", "ROWOW login identity: {} ({}) {} Midgard by login (saved world {}, world {}): S* map {} is {}an RO map; its {} position is kept",
-                player->GetName(), player->GetGUID().GetCounter(), isEntering == true ? "enters" : "leaves", uint32(savedWorld), uint32(newWorld),
-                savedSpot.GetMapId(), isEntering == true ? "" : "not ", isEntering == true ? "return" : "last");
+                player->GetName(), player->GetGUID().GetCounter(), direction, uint32(savedWorld), uint32(newWorld), savedSpot.GetMapId(),
+                isEntering == true ? "" : "not ", kind);
             return;
+        }
+        WorldLocation spot(savedSpot);
+        std::string foldNote;
+        if (MapEntry const* savedSpotEntry = sMapStore.LookupEntry(savedSpot.GetMapId()); isEntering == true && savedSpotEntry != nullptr &&
+            savedSpotEntry->Instanceable() == true)
+        {
+            // The go-back trigger's map on S*'s plane, as the core's own fold
+            AreaTriggerTeleport const* goBack = sObjectMgr->GetGoBackTrigger(savedSpot.GetMapId());
+            if (goBack != nullptr)
+                spot.WorldRelocate(MapWorlds::GetMapOfPlane(goBack->target_mapId, MapWorlds::GetPlaneOfMap(savedSpot.GetMapId())), goBack->target_X,
+                    goBack->target_Y, goBack->target_Z, goBack->target_Orientation);
+            if (goBack == nullptr || MWWorldStart::IsValidStart(MapWorlds::GetWorldOfMap(spot.GetMapId()), spot) == false)
+            {
+                LOG_INFO("module.ROWOW", "ROWOW login identity: {} ({}) enters Midgard by login (saved world {}, world 1): S* is on instanced map {} with no valid "
+                    "go-back trigger; its return position is kept", player->GetName(), player->GetGUID().GetCounter(), uint32(savedWorld), savedSpot.GetMapId());
+                return;
+            }
+            foldNote = Acore::StringFormat(" (instanced map {}: its go-back trigger)", savedSpot.GetMapId());
         }
         ROWOWIdentity* identity = ROWOW->GetIdentity(player);
         if (isEntering == false && identity->Exists == false)
@@ -1205,14 +1231,14 @@ public:
         }
         ROWOWPosition& position = isEntering == true ? identity->ReturnPosition : identity->LastPosition;
         position.IsSet = true;
-        position.MapID = savedSpot.GetMapId();
-        position.X = savedSpot.GetPositionX();
-        position.Y = savedSpot.GetPositionY();
-        position.Z = savedSpot.GetPositionZ();
-        position.O = savedSpot.GetOrientation();
-        LOG_INFO("module.ROWOW", "ROWOW login identity: {} ({}) {} Midgard by login (saved world {}, world {}): identity {}'s {} position is S* map {} {:.1f} {:.1f} {:.1f}",
-            player->GetName(), player->GetGUID().GetCounter(), isEntering == true ? "enters" : "leaves", uint32(savedWorld), uint32(newWorld), identity->IdentityID,
-            isEntering == true ? "return" : "last", position.MapID, position.X, position.Y, position.Z);
+        position.MapID = spot.GetMapId();
+        position.X = spot.GetPositionX();
+        position.Y = spot.GetPositionY();
+        position.Z = spot.GetPositionZ();
+        position.O = spot.GetOrientation();
+        LOG_INFO("module.ROWOW", "ROWOW login identity: {} ({}) {} Midgard by login (saved world {}, world {}): identity {}'s {} position is S*{} map {} {:.1f} {:.1f} {:.1f}",
+            player->GetName(), player->GetGUID().GetCounter(), direction, uint32(savedWorld), uint32(newWorld), identity->IdentityID, kind, foldNote,
+            position.MapID, position.X, position.Y, position.Z);
     }
 
     void OnPlayerSaveCharacterValues(Player* player, CharacterDatabaseTransaction trans, PlayerSaveValues& values) override
