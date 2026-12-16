@@ -943,6 +943,18 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     }
     uint8 level = linkedFacts.IsMade == true ? uint8(std::clamp<uint32>(linkedFacts.BaseLevel, 1, 255)) : 1;
     uint32 xp = linkedFacts.IsMade == true ? linkedFacts.BaseExp : 0;
+    // MW-DEV4 F1 (the Integrator's first-visit ruling: a level is NEVER lowered): a class record already above the linked identity's level (a record
+    // with no identity behind it, Lane Core's casesfv FV9) keeps its level and xp; the record is still written (the same refusal, undo and row).  The
+    // identity keeps its own level; the reports below the record (ReportClassFacts) and the load's drift guard leave the record until the identity
+    // passes it.  An equal or higher identity level is linked as before
+    uint8 const linkedLevel = level;
+    bool isRecordKept = false;
+    if (MWClassRecordRow const* record = player->GetClassRecord(MW_WORLD_MIDGARD, classID); record != nullptr && record->level > level)
+    {
+        level = record->level;
+        xp = record->xp;
+        isRecordKept = true;
+    }
     int32 step = -1;
     uint16 memoClassID = 0;
     bool isMemoContradicted = false;
@@ -990,6 +1002,9 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     links->IsWornMigrationPending = true; // MW-DEV4 chunk R8b-5: the linked identity's old world-1 set migrates in session (Q31)
     if (identity.IdentityID == identityID)
         identity.ClassID = classID;
+    if (isRecordKept == true)
+        LOG_WARN("module.ROWOW", "{} ({}): Ragnarok class {} {} linked to identity {} (level {}) below its class record's level {}: the record kept at {} (a level is never lowered)",
+            player->GetName(), guid, classID, GetROClassName(classID), identityID, uint32(linkedLevel), uint32(level), uint32(level));
     LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {} {}: linked to {} identity {} (record level {} xp {}; its placement row: outcome 2)", player->GetName(), guid,
         classID, GetROClassName(classID), why, source == ROWOW_CLASS_LINK_SOURCE_ADOPTED ? Acore::StringFormat("its {} {} ({})", identityID == identity.IdentityID ?
         "in use" : "waiting", GetROJobNameText(linkedFacts.JobID), linkedFacts.JobID) : std::string("a new"), identityID, uint32(level), xp);
@@ -1848,7 +1863,7 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
     return gmLines;
 }
 
-ROWOWClassReportResult ROWOWMod::ReportClassProgress(Player* player, ROWOWIdentity const& identity)
+ROWOWClassReportResult ROWOWMod::ReportClassProgress(Player* player, ROWOWIdentity const& identity, bool isLevelDropAllowed)
 {
     // The linked identity's base level and base exp to its class record.  Only the identity's own values in memory, never the unit's level or experience
     // (in or out of the form: TODO T193's lesson), and only for the identity this character has loaded.  A switch pending (the core refuses a report
@@ -1864,10 +1879,11 @@ ROWOWClassReportResult ROWOWMod::ReportClassProgress(Player* player, ROWOWIdenti
     // memory only (no DB read on the map thread: E6's kill credit reaches here through GainLentExp).  The rest is ReportClassFacts (below)
     if (identity.Exists == false || identity.IsLoaded == false)
         return ROWOW_CLASS_REPORT_SKIPPED;
-    return ReportClassFacts(player, identity.IdentityID, identity.ClassID, identity.BaseLevel, identity.BaseExp);
+    return ReportClassFacts(player, identity.IdentityID, identity.ClassID, identity.BaseLevel, identity.BaseExp, isLevelDropAllowed);
 }
 
-ROWOWClassReportResult ROWOWMod::ReportClassFacts(Player* player, ObjectGuid::LowType identityID, uint16 classID, uint32 baseLevel, uint32 baseExp)
+ROWOWClassReportResult ROWOWMod::ReportClassFacts(Player* player, ObjectGuid::LowType identityID, uint16 classID, uint32 baseLevel, uint32 baseExp,
+    bool isLevelDropAllowed)
 {
     // ReportClassProgress's conditions (above), for an identity's facts in memory or kept (ReportShedLentParts).  MW-DEV chunk 31-B23-F fix batch
     // (B23F-REVIEW MUST-1, S-1, N-2): the one rule for an identity that is NOT the body in use (a lent part, attached or detached; a part's kept
@@ -1900,6 +1916,11 @@ ROWOWClassReportResult ROWOWMod::ReportClassFacts(Player* player, ObjectGuid::Lo
     MWClassRecordRow const* row = player->GetClassRecord(MW_WORLD_MIDGARD, classID);
     if (row != nullptr && row->level == level && row->xp == baseExp)
         return ROWOW_CLASS_REPORT_AGREES;
+    // MW-DEV4 F1: a level is never lowered.  A record above the identity's level (kept by LinkClassIdentity) stays, level and xp, until the identity
+    // reaches it; no line and no pending flag (this runs at every exp gain).  Only the identity's own level going down lowers it (isLevelDropAllowed:
+    // a reset made again, a rebirth or level reset, a job's base level cap, a GM's .ro level or .mwclass level)
+    if (row != nullptr && row->level > level && isLevelDropAllowed == false)
+        return ROWOW_CLASS_REPORT_AGREES;
     player->SetClassProgress(MWClassId(MW_WORLD_MIDGARD, classID), level, baseExp);
     return ROWOW_CLASS_REPORT_SENT;
 }
@@ -1920,6 +1941,14 @@ void ROWOWMod::CheckClassProgressAtLoad(Player* player, ROWOWIdentity& identity)
     uint8 level = uint8(std::clamp<uint32>(identity.BaseLevel, 1, 255));
     if (row != nullptr && row->level == level && row->xp == identity.BaseExp)
         return;
+    // MW-DEV4 F1: a record above its identity's level is the one LinkClassIdentity kept (a level is never lowered): no drift, no ERROR, no report
+    if (row != nullptr && row->level > level)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {}'s record (level {}) is above its identity {} (base level {}): the record is kept until the identity reaches it "
+            "(a level is never lowered)", player->GetName(), player->GetGUID().GetCounter(), identity.ClassID, GetROClassName(identity.ClassID), uint32(row->level),
+            identity.IdentityID, identity.BaseLevel);
+        return;
+    }
     LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok class {} {}'s record ({}) differs from its identity {} (base level {} exp {}): the identity wins, the record is corrected",
         player->GetName(), player->GetGUID().GetCounter(), identity.ClassID, GetROClassName(identity.ClassID), row != nullptr ? Acore::StringFormat("level {} xp {}",
         uint32(row->level), row->xp) : std::string("none"), identity.IdentityID, identity.BaseLevel, identity.BaseExp);
@@ -2337,7 +2366,7 @@ bool ROWOWMod::SetClassLevelFromCore(Player* player, uint16 classID, uint8 level
     GrantMidgardAchievements(player);
     LOG_INFO("module.ROWOW", "{} ({}): Ragnarok class {} {}'s identity {} base level {} -> {} (the core's .mwclass level)", player->GetName(), player->GetGUID().GetCounter(),
         classID, GetROClassName(classID), identity->IdentityID, oldBaseLevel, newBaseLevel);
-    ReportClassProgress(player, *identity);
+    ReportClassProgress(player, *identity, true); // MW-DEV4 F1: a GM's level, down too
     return true;
 }
 

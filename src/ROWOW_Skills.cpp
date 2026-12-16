@@ -1072,7 +1072,7 @@ void ROWOWMod::PCJobChange(Player* player, uint16 jobID, bool isGMChange, bool f
         identity->BaseLevel = job->MaxBaseLevel;
         identity->BaseExp = 0;
         PCResetState(*identity);
-        ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's base level is its Ragnarok class record's
+        ReportClassProgress(player, *identity, true); // MW-DEV stage 10 chunk 10.3: a linked identity's base level is its Ragnarok class record's (MW-DEV4 F1: the job's cap lowers it)
     }
 
     // Give or reduce transcendent status points
@@ -1297,7 +1297,7 @@ void ROWOWMod::PCResetLvl(Player* player, int32 type)
     }
     RefreshROForm(player);
     SendSkillsToClient(player, *identity, true);
-    ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's base level is its Ragnarok class record's (its peak stays)
+    ReportClassProgress(player, *identity, true); // MW-DEV stage 10 chunk 10.3: a linked identity's base level is its Ragnarok class record's (its peak stays; MW-DEV4 F1: a reset lowers it)
 }
 
 std::vector<uint16> ROWOWMod::GetSkillTreeJobIDs(uint16 jobID) const

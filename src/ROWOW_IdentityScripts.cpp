@@ -4836,7 +4836,7 @@ public:
         }
         ROWOW->RefreshROForm(player);
         ROWOW->GrantMidgardAchievements(player);
-        ROWOW->ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a linked identity's level is its Ragnarok class record's
+        ROWOW->ReportClassProgress(player, *identity, true); // MW-DEV stage 10 chunk 10.3: a linked identity's level is its Ragnarok class record's (MW-DEV4 F1: a GM's level, down too)
         if (player->IsGameMaster() == true && (identity->BaseLevel >= ROWOW_ACHIEVEMENT_MIDGARD_PATHFINDER_BASE_LEVEL ||
             ROWOW->IsMidgardWorldwalkerJob(identity->JobID, identity->JobLevel) == true))
             handler->SendSysMessage("In GM mode no Midgard achievement is earned: they come as soon as GM mode is off (.gm off).");

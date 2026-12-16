@@ -2640,7 +2640,7 @@ struct ROWOWLentReport
 enum ROWOWClassReportResult : uint8
 {
     ROWOW_CLASS_REPORT_SKIPPED        = 0, // Nothing to report (the module off, no class, the class set not loaded, the identity not made or loaded)
-    ROWOW_CLASS_REPORT_AGREES         = 1, // The record already holds it
+    ROWOW_CLASS_REPORT_AGREES         = 1, // The record already holds it, or (MW-DEV4 F1) holds a higher level that this report may not lower
     ROWOW_CLASS_REPORT_SENT           = 2, // SetClassProgress was called
     ROWOW_CLASS_REPORT_DEFERRED       = 3, // A class switch is pending: IsReportPending is set (the pending block reports the body and the lent part)
     ROWOW_CLASS_REPORT_WAITS_PRIMARY  = 4, // Not the body in use, and its class is the seated Primary: not reported until it is the body
@@ -3674,9 +3674,11 @@ public:
     static uint16 GetActiveROClassID(Player const* player); // The Ragnarok class in the Primary or the Secondary slot, 0 for none
     void SelectActiveClassIdentityAtLoad(Player* player, ROWOWIdentity& identity); // GetIdentity's: the active class's identity is the one loaded
     // The linked identity's base level and exp to its class record.  MW-DEV chunk 31-B23-F fix batch: ReportClassFacts, the same from kept facts, with
-    // the one rule for an identity that is not the body in use (its class still linked to it, and not the seated Primary)
-    ROWOWClassReportResult ReportClassProgress(Player* player, ROWOWIdentity const& identity);
-    ROWOWClassReportResult ReportClassFacts(Player* player, ObjectGuid::LowType identityID, uint16 classID, uint32 baseLevel, uint32 baseExp);
+    // the one rule for an identity that is not the body in use (its class still linked to it, and not the seated Primary).  MW-DEV4 F1: a report
+    // never lowers the record's level unless isLevelDropAllowed (the identity's own level went down: a reset, a rebirth, a job's cap, a GM's level)
+    ROWOWClassReportResult ReportClassProgress(Player* player, ROWOWIdentity const& identity, bool isLevelDropAllowed = false);
+    ROWOWClassReportResult ReportClassFacts(Player* player, ObjectGuid::LowType identityID, uint16 classID, uint32 baseLevel, uint32 baseExp,
+        bool isLevelDropAllowed = false);
     void UpdateClassIdentity(Player* player); // The player's update: the checks and the identity select a load or a switch left pending
     // D45: a linked identity's next step only.  MW-DEV chunk R1 (research 32 D1502, D1503): an adult to the next adult, a Baby to the next Baby (not a
     // transcendent step), an adult to the Baby job of its own step only when fromAdoption (PCAdoption alone), a Baby to an adult never

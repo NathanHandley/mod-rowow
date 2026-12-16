@@ -2577,7 +2577,7 @@ void ROWOWMod::EnterROForm(Player* player)
         MakeNewIdentity(player, *identity); // MW-DEV chunk W3b phase B: InitNewIdentity, IsNewIdentityPending, a reset's kept things (O-162)
         RecordJobHistory(player, *identity, identity->JobID);
         SendSpriteJobsToClient(player);
-        ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again, after a reset): its record follows
+        ReportClassProgress(player, *identity, identity->IsRemadeByReset); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again, after a reset): its record follows (MW-DEV4 F1: lowered only by a reset)
     }
 
     // The world travel spell's way back on the form's action bars is World Return (identities from before it had the travel spell itself, and since R4
@@ -3457,7 +3457,7 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
     if (player->IsInCombat() == true || player->IsAlive() == false || player->IsBeingTeleported() == true)
         return false;
     MakeNewIdentity(player, *identity); // MW-DEV chunk W3b phase B: InitNewIdentity, IsNewIdentityPending, a reset's kept things (O-162)
-    ReportClassProgress(player, *identity); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again): its record follows
+    ReportClassProgress(player, *identity, identity->IsRemadeByReset); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again): its record follows (MW-DEV4 F1: lowered only by a reset)
     if (isHairPicked == true)
     {
         identity->HairStyle = uint8(hairStyle);
