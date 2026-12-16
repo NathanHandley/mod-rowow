@@ -234,10 +234,52 @@ uint8 ROWOWMod::GetWornClassSlot(Player const* player, ROWOWIdentity const& iden
     return MAX_MW_CLASS_SLOTS;
 }
 
+uint8 ROWOWMod::GetWornItemClassSlot(Player const* player, Item const* item)
+{
+    // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): the class slot that wears a worn item, by its group's choice (derived, never
+    // stored): a stock slot's item is its group's (a stock slot's number is its group's), the ammunition in effect group 21's.  MAX_MW_CLASS_SLOTS for
+    // an item worn nowhere or in a group no class chose
+    if (player == nullptr || item == nullptr)
+        return MAX_MW_CLASS_SLOTS;
+    uint8 group = ROWOW_EQUIP_GROUP_NONE;
+    if (item->IsEquipped() == true && item->GetBagSlot() == INVENTORY_SLOT_BAG_0 && item->GetSlot() < EQUIPMENT_SLOT_END)
+        group = item->GetSlot();
+    else if (player->GetClassContainerItemInEffect(ROWOW_EQUIP_GROUP_AMMO) == item)
+        group = ROWOW_EQUIP_GROUP_AMMO;
+    if (group == ROWOW_EQUIP_GROUP_NONE)
+        return MAX_MW_CLASS_SLOTS;
+    uint8 const choice = player->GetEquipmentChoice(group);
+    if (choice == MW_EQUIP_CHOICE_NONE || choice > MAX_MW_CLASS_SLOTS)
+        return MAX_MW_CLASS_SLOTS;
+    return uint8(choice - 1);
+}
+
+uint16 ROWOWMod::GetWornItemClassID(Player const* player, Item const* item)
+{
+    // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): the Ragnarok class (MWClassId::id of world Midgard) seated in the slot that wears
+    // the item; 0 when no class does or the class is of another world
+    uint8 const classSlot = GetWornItemClassSlot(player, item);
+    if (classSlot >= MAX_MW_CLASS_SLOTS)
+        return 0;
+    MWActiveClass const& cls = classSlot == MW_CLASS_SLOT_PRIMARY ? player->GetPrimaryClass() : (classSlot == MW_CLASS_SLOT_SECONDARY ?
+        player->GetSecondaryClass() : player->GetBonusClass());
+    return cls.IsSet() && cls.cls.world == MW_WORLD_MIDGARD ? cls.cls.id : uint16(0);
+}
+
+bool ROWOWMod::IsOwnWornItem(Player const* player, ROWOWIdentity const& identity, Item const* item)
+{
+    // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): whether the identity's own class wears the item (its group chosen by the identity's
+    // class slot).  An item whose wearer can't be told (no choice, not found) counts as the identity's own, so it is judged as before the correction
+    uint8 const owner = GetWornItemClassSlot(player, item);
+    return owner >= MAX_MW_CLASS_SLOTS || owner == GetWornClassSlot(player, identity);
+}
+
 void ROWOWMod::RebuildWornIndexFromClass(Player* player, ROWOWIdentity& identity) const
 {
-    // MW-DEV4 chunk R8b-1 (R8b-PLAN 3.2): the derived index.  Only what the class wears counts (its chosen groups), as in WoW.  A group the worn headgear
-    // covers, or an item whose positions are already taken, is left out with an error (the core refuses both from R8a on: A1, INVTYPE_2HWEAPON)
+    // MW-DEV4 chunk R8b-1 (R8b-PLAN 3.2): the derived index.  A group the worn headgear covers, or an item whose positions are already taken, is left
+    // out with an error (the core refuses both from R8a on: A1, INVTYPE_2HWEAPON).  MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): what
+    // every group's choice wears counts, whichever class slot (the Primary, the Secondary or the Bonus) chose it, as the core's WoW stats do; the
+    // identity's class must still be seated.  Each entry's wearing class is derived from its group's choice (GetWornItemClassSlot)
     identity.ItemGUIDsByEquipPosition.clear();
     // MW-DEV4 chunk R8b-3: every build is the baseline OnPlayerUpdate's backstop compares with (CheckWornIndexFromClass)
     identity.WornIndexSignature = GetWornIndexSignature(player, identity);
@@ -249,13 +291,19 @@ void ROWOWMod::RebuildWornIndexFromClass(Player* player, ROWOWIdentity& identity
     uint32 takenPositions = 0;
     for (ROWOWEquipGroupPositions const& entry : ROWOWEquipGroups)
     {
-        if (player->GetEquipmentChoice(entry.Group) != classSlot + 1)
+        // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): any class's choice, not only this class's slot
+        if (player->GetEquipmentChoice(entry.Group) == MW_EQUIP_CHOICE_NONE)
             continue;
         Item* item = entry.Group < MW_EQUIP_GROUP_NO_STOCK_FIRST ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, entry.Group) :
             player->GetClassContainerItemInEffect(entry.Group);
         if (item == nullptr)
             continue;
         ROWOWItem const* roItem = GetROItem(item);
+        // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): an item that is no Ragnarok item has no RO data and is left out silently (no
+        // error line on every rebuild); its WoW stats are the core's.  No RO/non-RO mixed pair can reach here: Midgard seats only Ragnarok classes
+        // (DIRECTION 2026-12-15, Integrator ruling on Q1), so a non-RO item in a group is a stray one, not another world's class's choice
+        if (roItem == nullptr)
+            continue;
         uint32 locations = roItem != nullptr ? roItem->Locations : 0;
         uint32 equipPosition = GetROEquipPositionOfGroup(entry.Group, locations);
         if (roItem == nullptr || (coveredGroupMask & (uint32(1) << entry.Group)) != 0 || (takenPositions & equipPosition) != 0)
@@ -276,7 +324,9 @@ void ROWOWMod::RebuildWornIndexFromClass(Player* player, ROWOWIdentity& identity
 
 uint64 ROWOWMod::GetWornIndexSignature(Player const* player, ROWOWIdentity const& identity)
 {
-    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3, the backstop): what RebuildWornIndexFromClass reads, as one number (11 groups; cheap enough for each update)
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3, the backstop): what RebuildWornIndexFromClass reads, as one number (11 groups; cheap enough for each update).
+    // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): every group's choice and its worn item, whichever class chose it, so a choice
+    // flip is seen even when neither side's item is an RO item (MarkWornIndexDirty ignores those)
     uint8 classSlot = GetWornClassSlot(player, identity);
     uint64 signature = 0x9E3779B97F4A7C15ull ^ classSlot;
     if (classSlot >= MAX_MW_CLASS_SLOTS)
@@ -284,9 +334,11 @@ uint64 ROWOWMod::GetWornIndexSignature(Player const* player, ROWOWIdentity const
     for (ROWOWEquipGroupPositions const& entry : ROWOWEquipGroups)
     {
         Item const* item = nullptr;
-        if (player->GetEquipmentChoice(entry.Group) == classSlot + 1)
+        uint8 const choice = player->GetEquipmentChoice(entry.Group);
+        if (choice != MW_EQUIP_CHOICE_NONE)
             item = entry.Group < MW_EQUIP_GROUP_NO_STOCK_FIRST ? player->GetItemByPos(INVENTORY_SLOT_BAG_0, entry.Group) :
                 player->GetClassContainerItemInEffect(entry.Group);
+        signature = (signature * 1000003ull) ^ choice;
         signature = (signature * 1000003ull) ^ (item != nullptr ? uint64(item->GetGUID().GetCounter()) : 0ull);
     }
     return signature;
@@ -307,9 +359,34 @@ InventoryResult ROWOWMod::TakeWornItemOffFromClass(Player* player, Item* item, b
     // pattern, Player::_AutoUnequipCoveredIfNeed).  The caller holds the forced scope for a forced one
     if (item == nullptr)
         return EQUIP_ERR_ITEM_NOT_FOUND;
+    // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16), Integrator ruling on Q2: a forced take-off of an item another class's choice
+    // wears (the Secondary's, the Bonus's) sends it to that class's own container, never to the selected inventory's bags: the core's choice change
+    // to none (SetEquipmentChoice: the item to its own class's container, the group's choice then 0, as the core's own send-home does).  The core
+    // may refuse it (dead, a class switch, armor in combat, a running arena: CanUnequipItem); then the take-off below, as before, logged
+    if (isAsked == false)
+    {
+        uint8 const owner = GetWornItemClassSlot(player, item);
+        uint8 const group = item->IsEquipped() == true ? item->GetSlot() : uint8(ROWOW_EQUIP_GROUP_AMMO);
+        if (owner < MAX_MW_CLASS_SLOTS && owner != GetWornClassSlot(player, *GetIdentity(player)))
+        {
+            ROWOWForcedEquipScope forcedScope(player);
+            std::string reason;
+            InventoryResult homeResult = player->SetEquipmentChoice(group, MW_EQUIP_CHOICE_NONE, &reason);
+            if (homeResult == EQUIP_ERR_OK && GetWornItem(player, item->GetGUID().GetCounter()) == nullptr)
+            {
+                LOG_INFO("module.ROWOW", "TakeWornItemOffFromClass: {}'s worn item {} (entry {}) came off group {} to its own class slot {}'s container; the group's choice is now 0",
+                    player->GetName(), item->GetGUID().GetCounter(), item->GetEntry(), uint32(group), uint32(owner));
+                return EQUIP_ERR_OK;
+            }
+            if (homeResult != EQUIP_ERR_OK)
+                LOG_INFO("module.ROWOW", "TakeWornItemOffFromClass: {}'s worn item {} (entry {}) of class slot {} could not go to its own container ({}{}{}): taken off as before",
+                    player->GetName(), item->GetGUID().GetCounter(), item->GetEntry(), uint32(owner), uint32(homeResult), reason.empty() ? "" : ": ", reason);
+        }
+    }
     if (item->IsEquipped() == false)
     {
-        uint8 classSlot = GetWornClassSlot(player, *GetIdentity(player));
+        // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): group 21's own class slot (its choice), not the identity's
+        uint8 classSlot = GetWornItemClassSlot(player, item);
         if (classSlot >= MAX_MW_CLASS_SLOTS || player->GetClassContainerItemInEffect(ROWOW_EQUIP_GROUP_AMMO) != item)
             return EQUIP_ERR_ITEM_NOT_FOUND;
         InventoryResult result = player->TakeOffClassEquipmentItem(classSlot, ROWOW_EQUIP_GROUP_AMMO, bag, bagSlot);
