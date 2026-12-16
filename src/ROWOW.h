@@ -3502,6 +3502,10 @@ public:
     bool IsCompanionPetSpell(SpellInfo const* spellInfo) const; // Any companion pet's summon (a minipet's), RO's or not
     bool IsROCompanionPetCarrier(ItemTemplate const* itemTemplate) const; // An item teaching an RO companion pet, which the form can use (the only carrier it can)
     bool IsSoldForZeny(uint32 itemTemplateID) const; // An RO item or an RO companion pet's carrier: an RO shop's, sold and bought back for zeny in the form only
+    // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): the one test of "an RO item" for G4 (RO items stay in Midgard) and C4's
+    // CanInventoryHoldWorldItem: an RO item (mod_rowow_item) or an RO companion pet's carrier in the RO item range (the converter's "Pet Carrier" templates)
+    bool IsRagnarokWorldItem(uint32 itemTemplateID) const;
+    bool IsRagnarokWorldItem(ItemTemplate const* itemTemplate) const;
 
     // RO status (ROWOW_Status.cpp): the port of rAthena's pre-renewal status calculation for a player (status.cpp)
     void CalculateIdentityStatus(Player* player, ROWOWIdentity& identity) const; // status_calc_pc_sub

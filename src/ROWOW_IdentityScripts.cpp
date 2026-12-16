@@ -85,7 +85,8 @@ namespace
             uint32 count = 0;
             packetCopy >> itemGUID >> count;
             Item* item = player->GetItemByGuid(itemGUID);
-            if (item != nullptr && ROWOW->IsROItemTemplate(item->GetEntry()) == true && ROWOW->IsInMidgard(player) == false)
+            // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): a Pet Carrier too (IsRagnarokWorldItem)
+            if (item != nullptr && ROWOW->IsRagnarokWorldItem(item->GetEntry()) == true && ROWOW->IsInMidgard(player) == false)
                 return "Ragnarok Online items can be put up for auction only in Midgard.";
             if (item != nullptr && ROWOW->ItemDBIsRestricted(item, &ROWOWItem::IsNoAuction) == true)
                 return "This item cannot be auctioned.";
@@ -271,7 +272,8 @@ namespace
             return false; // The handler answers it
         // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): RM1 back, by the map (IsInMidgard), not the form.  An RO item comes out of the mail only in
         // Midgard; out of it the mail keeps it (10.5's closed-class mail and the core's "Kept in Midgard" overflow mail wait in the box too)
-        if (ROWOW->IsROItemTemplate(itemTemplateID) == true && ROWOW->IsInMidgard(player) == false)
+        // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): a Pet Carrier too (IsRagnarokWorldItem)
+        if (ROWOW->IsRagnarokWorldItem(itemTemplateID) == true && ROWOW->IsInMidgard(player) == false)
         {
             SendMailTakeRefusal(player, mailID, MAIL_ITEM_TAKEN, "Ragnarok Online items can be taken from the mail only in Midgard.");
             return true;
