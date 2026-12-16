@@ -67,9 +67,10 @@ InventoryResult ROWOWMod::StorageCanAddItem(Player* player, Item const* item, ui
         return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
     // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): a Pet Carrier (IsRagnarokWorldItem, no RO
     // item row) stays in Midgard too, so the Character and Account tabs (world 0) refuse it as they do an RO item below (the silent code,
-    // OnPlayerCanBankItem's line).  The Ragnarok tab's answer for it is unchanged (not an RO item: refused), so no tab takes a carrier from a player
-    if (IsROItemTemplate(item->GetEntry()) == false && world == WORLD_BANK_ACCOUNT && item->IsBag() == false && IsRagnarokWorldItem(item->GetEntry()) == true)
-        return InventoryResult(ROWOW_EQUIP_ERR_SILENT);
+    // OnPlayerCanBankItem's line).  The Ragnarok tab, RO items' own bank, takes it (Lane RO's follow-up: an RO item may not be left with no bank tab
+    // at all, and C4's departure walk deposits Midgard items there before the mail): a carrier is no worn equipment and has no storage restriction
+    if (IsROItemTemplate(item->GetEntry()) == false && item->IsBag() == false && IsRagnarokWorldItem(item->GetEntry()) == true)
+        return world == WORLD_BANK_ACCOUNT ? InventoryResult(ROWOW_EQUIP_ERR_SILENT) : EQUIP_ERR_OK;
     if (IsROItemTemplate(item->GetEntry()) == false)
         return world == WORLD_BANK_RAGNAROK ? EQUIP_ERR_WORLD_BANK_ITEM_NOT_ALLOWED : EQUIP_ERR_OK;
     if (GetIdentityEquipPosition(*GetIdentity(player), item->GetGUID().GetCounter()) != 0)
@@ -346,7 +347,7 @@ public:
         else if (world == WORLD_BANK_ACCOUNT && storageResult == InventoryResult(ROWOW_EQUIP_ERR_SILENT) && ROWOW->IsROItemTemplate(item->GetEntry()) == true)
             ROWOW->SendStorageRefusal(player, "Ragnarok Online items go only in the Ragnarok tab."); // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3)
         else if (world == WORLD_BANK_ACCOUNT && storageResult == InventoryResult(ROWOW_EQUIP_ERR_SILENT) && ROWOW->IsRagnarokWorldItem(item->GetEntry()) == true)
-            ROWOW->SendStorageRefusal(player, "Ragnarok Online pet carriers stay in Midgard: no bank tab takes them."); // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items)
+            ROWOW->SendStorageRefusal(player, "Ragnarok Online pet carriers go only in the Ragnarok tab."); // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items)
     }
 
     void OnPlayerCanBuyBankSlot(Player* player, bool& result) override
