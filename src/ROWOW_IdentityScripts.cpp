@@ -1167,6 +1167,54 @@ public:
         return true;
     }
 
+    // MW-DEV4 round 33 (18.19r, OnPlayerLoginIdentityLeft; PLAN s1815 Rev 1 S7, Q-R2): a login by world identity crossed into or out of Midgard with no
+    // teleport (the player isn't in the world, so OnPlayerBeforeTeleport never saw it).  savedSpot is S*, the core's corrected saved spot (a
+    // battleground's entry point, a flight's last node, else the saved position): it takes the place of the departure spot OnPlayerBeforeTeleport
+    // reads off the player.  The world thread inside Player::LoadFromDB, after OnPlayerLoadFromDB; the class set is still the saved world's, so the
+    // identity in use is the one the load puts in use for it (GetIdentity: the login's own load, as OnPlayerLogin's).  Memory only, written by the
+    // identity's next save or put away, no query here:
+    // - Into Midgard: the identity in use (out of Midgard the empty one, ID 0) gets S* as its return position, as a departure into the RO world does;
+    //   the Midgard class the core seats then takes it over (SwapIdentityInUse's tripReturnPosition, AppendPendingTripReturnPosition when the swap
+    //   waits), so World Return goes back to S*, not the bind point
+    // - Out of Midgard: a made identity in use gets S* as its last position (the travel spell's way back in), as a departure off the RO world or a
+    //   login put out of it without the content (ROWOW_ContentPlayerScript::OnPlayerLogin) does.  The form saved on comes off at the arrival
+    //   (CompleteROFormChange's WasInFormAtLoad, OnPlayerMapChanged), as for any login off an RO map; its pet, shop, chat room and skills left with the
+    //   logout already
+    // Nothing for a login that touches no Midgard, or one refused (IsLoginRefused: nothing of its identity is put in use or saved)
+    void OnPlayerLoginIdentityLeft(Player* player, uint8 savedWorld, WorldLocation const& savedSpot, uint8 newWorld) override
+    {
+        if (ROWOW->IsEnabled == false || player == nullptr || (savedWorld == MW_WORLD_MIDGARD) == (newWorld == MW_WORLD_MIDGARD))
+            return;
+        if (ROWOW->IsLoginRefused(player) == true)
+            return;
+        bool const isEntering = newWorld == MW_WORLD_MIDGARD;
+        // S* is on an RO map exactly when the saved world is Midgard; one that isn't (no RO map left, a map moved) is kept out of the identity
+        if (ROWOW->IsROMap(savedSpot.GetMapId()) == isEntering)
+        {
+            LOG_INFO("module.ROWOW", "ROWOW login identity: {} ({}) {} Midgard by login (saved world {}, world {}): S* map {} is {}an RO map; its {} position is kept",
+                player->GetName(), player->GetGUID().GetCounter(), isEntering == true ? "enters" : "leaves", uint32(savedWorld), uint32(newWorld),
+                savedSpot.GetMapId(), isEntering == true ? "" : "not ", isEntering == true ? "return" : "last");
+            return;
+        }
+        ROWOWIdentity* identity = ROWOW->GetIdentity(player);
+        if (isEntering == false && identity->Exists == false)
+        {
+            LOG_INFO("module.ROWOW", "ROWOW login identity: {} ({}) leaves Midgard by login (to world {}): identity {} in use is not made; no last position",
+                player->GetName(), player->GetGUID().GetCounter(), uint32(newWorld), identity->IdentityID);
+            return;
+        }
+        ROWOWPosition& position = isEntering == true ? identity->ReturnPosition : identity->LastPosition;
+        position.IsSet = true;
+        position.MapID = savedSpot.GetMapId();
+        position.X = savedSpot.GetPositionX();
+        position.Y = savedSpot.GetPositionY();
+        position.Z = savedSpot.GetPositionZ();
+        position.O = savedSpot.GetOrientation();
+        LOG_INFO("module.ROWOW", "ROWOW login identity: {} ({}) {} Midgard by login (saved world {}, world {}): identity {}'s {} position is S* map {} {:.1f} {:.1f} {:.1f}",
+            player->GetName(), player->GetGUID().GetCounter(), isEntering == true ? "enters" : "leaves", uint32(savedWorld), uint32(newWorld), identity->IdentityID,
+            isEntering == true ? "return" : "last", position.MapID, position.X, position.Y, position.Z);
+    }
+
     void OnPlayerSaveCharacterValues(Player* player, CharacterDatabaseTransaction trans, PlayerSaveValues& values) override
     {
         // The character row keeps the character's own values (the core writes them while the form is on: MW-DEV stage 10 chunk 10.2), and the
