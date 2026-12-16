@@ -2183,6 +2183,7 @@ bool ROWOWMod::CanRaiseROStatusNow(Player* player, ROWOWIdentity const& identity
 
 void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
 {
+    // Descope (DIRECTION 2026-12-15): the R7a out-of-form status is dormant outside Midgard (no RO identity is in use there since R3 and C1); kept, not reverted
     // "ROWOWSTATUS\t<job>\t<base level>,<base exp>,<next base exp>,<job level>,<job exp>,<next job exp>,<status points>,<skill points>\t
     // <STR>,..,<LUK>\t<bonus STR>,..\t<raise cost STR>,..\t<the status window's right side>", the window's values as rAthena's
     // pre-renewal clif_couplestatus (the bonus is the battle status's stat over the base stat: job bonus, gear and statuses) and
