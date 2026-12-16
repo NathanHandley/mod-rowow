@@ -765,6 +765,7 @@ public:
         // unit_remove_map's skill_clear_unitgroup and vending_closevending (no autotrade), its pet going with it, and party_send_logout
         if (ROWOW->IsEnabled == false || ROWOW->IsInROForm(player) == false)
             return;
+        ROWOW->WriteLookSnapshot(player, "logout"); // MW-DEV4 chunk 18.16: the logout's save wrote it already, unless that save wrote nothing
         ROWOW->VendingCloseVending(player);
         ROWOW->BuyingStoreClose(player);
         ROWOW->SkillClearUnitGroup(player);
@@ -884,6 +885,14 @@ public:
         }
     }
 
+    // MW-DEV4 chunk 18.16 (E:\MW\SHARED.md section 11; the core's look seam, MW-DEV 18.15a): the framed character list's world 1 look, the Midgard look
+    // snapshot of each listed character with a valid v1 row (ROWOW_LookSnapshot.cpp).  Phase 1 (OnPlayerCharEnumLooksQuery) is not used: a module has no
+    // prepared statement for its own table, so the rows are read here (AddLookSnapshotsToEnum's FALLBACK note).  World thread
+    void OnPlayerCharEnumLooks(MWEnumQueryHolder const& /*holder*/, std::vector<ObjectGuid> const& guids, MWEnumLooks& looks) override
+    {
+        ROWOW->AddLookSnapshotsToEnum(guids, looks);
+    }
+
     void OnPlayerDeleteFromDB(CharacterDatabaseTransaction trans, uint32 guid) override
     {
         // The character's RO rows go with it, or a character given its GUID would inherit them.  A pet's row is its egg's, which may outlive the character
@@ -901,6 +910,7 @@ public:
             "SUBSTRING_INDEX(SUBSTRING_INDEX(`egg`.`enchantments`, ' ', {}), ' ', -1) COLLATE utf8mb4_bin = CAST(`pet`.`PetID` + {} AS CHAR) COLLATE utf8mb4_bin)",
             ownerIDs, guid, uint32(ROWOW_ITEM_PET_ENCHANTMENT_SLOT) * 3 + 1, ROWOW_ITEM_PET_ENCHANTMENT_START);
         ROWOW->DeleteCharacterIdentityRows(guid, trans);
+        ROWOW->DeleteLookSnapshot(guid); // MW-DEV4 chunk 18.16: its own statement, outside trans (a missing table never fails the delete)
         ROWOW->LoadFameLists(guid);
     }
 
@@ -1108,6 +1118,9 @@ public:
                 ROWOW->ChatLeaveChat(player, false); // unit_remove_map's, on the same map too
             if (mapid != player->GetMapId())
             {
+                // MW-DEV4 chunk 18.16: off the RO world, the last Midgard look while the form and its RO gear are still on (before the map changes)
+                if (ROWOW->IsROMap(mapid) == false)
+                    ROWOW->WriteLookSnapshot(player, "leaving Midgard");
                 ROWOW->SkillClearUnitGroup(player);
                 ROWOW->SkillClearTimerSkill(player);
                 std::string const companionsBefore = ROWOW->GetCompanionsText(player); // MW-DEV stage 10 chunk 10.11's fix batch, for the log below
@@ -1164,6 +1177,7 @@ public:
         ROWOW->SaveIdentity(player, trans, values.IsInventorySaved);
         ROWOW->AppendPendingTripReturnPosition(player, trans); // MW-DEV chunk R3's fix batch (R3-REVIEW S1 b): a deferred Midgard entry's way back
         ROWOW->AppendLentIdentityRows(player, trans); // MW-DEV chunk 31-B23 (B23-PLAN 4.2): the lent part's narrow rows, in the same transaction
+        ROWOW->WriteLookSnapshot(player, "the save"); // MW-DEV4 chunk 18.16: the Midgard look, its own statement (not trans), in a Midgard session only
     }
 
     bool OnPlayerCanLoseDurability(Player* player) override
@@ -1862,6 +1876,7 @@ public:
             { "hpregen",  HandleROHPRegenCommand, SEC_PLAYER,    Console::No },
             { "spregen",  HandleROSPRegenCommand, SEC_PLAYER,    Console::No },
             { "hidelook", HandleROHideLookCommand, SEC_PLAYER,   Console::No },
+            { "looksnapshot", HandleROLookSnapshotCommand, SEC_GAMEMASTER, Console::No }, // MW-DEV4 chunk 18.16: the Midgard look snapshot, decoded
             { "enter",    HandleROEnterCommand,  SEC_PLAYER,     Console::No },
             { "content",  HandleROContentCommand, SEC_GAMEMASTER, Console::Yes },
             { "pendingmail", HandleROPendingMailCommand, SEC_ADMINISTRATOR, Console::Yes }, // MW-DEV4 O-295 (2): offline only, writes mail
@@ -4203,6 +4218,50 @@ public:
 
     // The equipment window's hide buttons (Nathan 2026-11-18): ".ro hidelook <mask>" hides the visual slots of its ROWOW_HIDDEN_LOOK_* bits (0, the
     // default, shows them all).  The answer is the ROWOWLOOKHIDE message
+    // MW-DEV4 chunk 18.16: GM .ro looksnapshot [$player], the Midgard look snapshot of a character (the target, or yourself), decoded: online, the bytes
+    // built now (when it is in a Midgard session) and the last ones this session wrote; online or not, the stored row (a blocking read), for the rig
+    static bool HandleROLookSnapshotCommand(ChatHandler* handler, Optional<PlayerIdentifier> target)
+    {
+        if (IsModuleOffRefused(handler) == true)
+            return false;
+        if (!target)
+            target = PlayerIdentifier::FromTargetOrSelf(handler);
+        if (!target)
+        {
+            handler->SendErrorMessage("No such character (name one, or target a player).");
+            return false;
+        }
+        handler->PSendSysMessage("Midgard look snapshot of {} ({}):", target->GetName(), target->GetGUID().GetCounter());
+        std::vector<uint8> stored = ROWOW->ReadStoredLookSnapshot(target->GetGUID().GetCounter());
+        if (Player* player = target->GetConnectedPlayer())
+        {
+            bool const isMidgardSession = ROWOW->IsInROForm(player) == true && ROWOW->IsROMap(player->GetMapId()) == true;
+            std::vector<uint8> current;
+            std::string reason;
+            if (isMidgardSession == false)
+                handler->SendSysMessage(" now: not in a Midgard session (nothing is written)");
+            else if (ROWOW->BuildLookSnapshot(player, current, reason) == false)
+                handler->PSendSysMessage(" now: none ({})", reason);
+            else
+            {
+                handler->SendSysMessage(" now:");
+                for (std::string const& line : ROWOWMod::DescribeLookSnapshot(current))
+                    handler->SendSysMessage(line);
+            }
+            std::vector<uint8> const lastWritten = ROWOW->GetLastWrittenLookSnapshot(player);
+            handler->PSendSysMessage(" last written this session: {}", lastWritten.empty() == true ? "none" : (lastWritten == stored ? "the stored row" : "differs from the stored row (its write may still be queued)"));
+        }
+        if (stored.empty() == true)
+            handler->SendSysMessage(" stored: no row");
+        else
+        {
+            handler->SendSysMessage(" stored:");
+            for (std::string const& line : ROWOWMod::DescribeLookSnapshot(stored))
+                handler->SendSysMessage(line);
+        }
+        return true;
+    }
+
     static bool HandleROHideLookCommand(ChatHandler* handler, Optional<uint32> hiddenLookMask)
     {
         Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;

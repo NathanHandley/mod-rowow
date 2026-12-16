@@ -3065,6 +3065,20 @@ public:
     uint32 GetIdentityLookIllusionSpellID(Player* player, bool isRiding); // 0 with none
     uint32 GetIdentityLookHeadSpellID(Player* player); // 0 with none
     bool HasJobIllusion(ROWOWJob const* job, bool isMale) const; // The job has a sprite in the gender (a Bard's has no female one)
+    // MW-DEV4 chunk 18.16 (ROWOW_LookSnapshot.cpp; Integrator ruling 2026-12-15, Lane Two's SCOPE-D4 v1): the Midgard look snapshot for character
+    // select, 62 bytes, written from a Midgard session only (the form on, on an RO map) and sent as the framed list's world 1 look
+    uint32 GetMidgardLookKey(ItemTemplate const* proto, uint8 slot) const; // 66g-1's look key (E4), one rule for the handler and the snapshot; 0 for none
+    static uint16 GetMidgardLookViewKey(uint32 lookKey, uint8 slot); // The snapshot's u16 view of a look key
+    bool BuildLookSnapshot(Player* player, std::vector<uint8>& bytes, std::string& reason); // False (with the reason) when there is no body to draw
+    static bool IsLookSnapshotValid(std::vector<uint8> const& bytes); // 62 bytes, version 1, 6 slots of 8
+    bool IsLookSnapshotReady = false; // The table exists (CheckLookSnapshotTable at startup); off, nothing is written or read
+    void CheckLookSnapshotTable(); // At startup: one error line and the feature off without mod_rowow_look_snapshot
+    void WriteLookSnapshot(Player* player, char const* when); // Its own async upsert (never the save's transaction); skips unchanged bytes
+    void DeleteLookSnapshot(ObjectGuid::LowType guidLow); // A character delete: its own async statement (never the delete's transaction)
+    void AddLookSnapshotsToEnum(std::vector<ObjectGuid> const& guids, std::unordered_map<uint32, std::map<uint8, std::vector<uint8>>>& looks); // World thread
+    std::vector<uint8> ReadStoredLookSnapshot(ObjectGuid::LowType guidLow); // The row's bytes, empty with none (a blocking read: GM command only)
+    static std::vector<std::string> DescribeLookSnapshot(std::vector<uint8> const& bytes); // Decoded, for .ro looksnapshot
+    std::vector<uint8> GetLastWrittenLookSnapshot(Player* player); // This session's last written bytes, empty with none
 
     // The job history and the sprite picked.  The client's options page hears both under the ROWOWSPRITE prefix (see SendSpriteJobsToClient)
     std::vector<uint16> GetJobHistoryJobIDs(uint16 jobID) const; // The jobs passed through to reach a job, itself included

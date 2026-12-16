@@ -4287,6 +4287,9 @@ void ROWOWMod::LeaveROForm(Player* player)
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->IsInForm == false)
         return;
+    // MW-DEV4 chunk 18.16: the last Midgard look, while the form and its RO gear are still on (only when still on an RO map: a trip off the RO world
+    // wrote it in OnPlayerBeforeTeleport, before the map changed)
+    WriteLookSnapshot(player, "the form's end");
 
     // The form's values to keep, and its statuses (leaving the RO world is RO's logout, also to its party, and its pet stays behind).  The arrival
     // invincibility is the form's

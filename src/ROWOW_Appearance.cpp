@@ -83,31 +83,12 @@ namespace
             return mask & ROWOWLookSlotMask;
         }
 
-        // E4: same key in a slot, same draw.  Headgear and garment: (VisualType << 24) | ViewID.  Weapon: its type's sprite list (GetWeaponSpriteLookKey,
-        // so the types drawn alike fold: mace and two-handed mace, staff and two-handed staff, rifle and grenade launcher).  Shield: (5 << 24) | the
-        // shield type GetIllusionDisplayIDForPlayer draws (the view for a shield with a type 5 look of 1-4, else the plain shield)
+        // E4: same key in a slot, same draw.  The one rule is ROWOWMod::GetMidgardLookKey (ROWOW_LookSnapshot.cpp), shared with 18.16's Midgard look
+        // snapshot: headgear and garment (VisualType << 24) | ViewID, weapon its type's sprite list (GetWeaponSpriteLookKey), shield (5 << 24) | the
+        // shield type GetIllusionDisplayIDForPlayer draws
         uint32 GetLookKey(ItemTemplate const* proto, uint8 slot) const override
         {
-            ROWOWItem const* roItem = GetLookROItem(proto);
-            if (roItem == nullptr)
-                return 0;
-            auto visualIter = ROWOW->ItemVisualsByItemID.find(proto->ItemId);
-            ROWOWItemVisual const* visual = visualIter != ROWOW->ItemVisualsByItemID.end() ? &visualIter->second : nullptr;
-            switch (slot)
-            {
-                case EQUIPMENT_SLOT_MAINHAND:
-                    return ROWOWMod::GetWeaponSpriteLookKey(roItem->WeaponType);
-                case EQUIPMENT_SLOT_OFFHAND:
-                {
-                    uint32 shieldType = ROWOW_RO_SHIELD_TYPE_SHIELD;
-                    if (visual != nullptr && visual->VisualType == ROWOW_ITEM_VISUAL_TYPE_SHIELD && visual->ViewID >= ROWOW_RO_SHIELD_TYPE_GUARD
-                        && visual->ViewID <= ROWOW_RO_SHIELD_TYPE_MIRROR_SHIELD)
-                        shieldType = visual->ViewID;
-                    return (uint32(ROWOW_ITEM_VISUAL_TYPE_SHIELD) << 24) | shieldType;
-                }
-                default:
-                    return visual != nullptr ? (uint32(visual->VisualType) << 24) | (visual->ViewID & 0x00FFFFFFu) : 0;
-            }
+            return ROWOW->GetMidgardLookKey(proto, slot);
         }
 
         // D706: a headgear offered in several head slots draws over the others when applied in one of them
