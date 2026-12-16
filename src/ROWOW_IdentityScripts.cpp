@@ -1868,7 +1868,6 @@ public:
             { "status",   HandleROStatusCommand, SEC_PLAYER,     Console::No }, // MW-DEV chunk R7a: SEC_PLAYER (a player account must reach it)
             { "hair",     HandleROHairCommand,   SEC_PLAYER,     Console::No },
             { "approachpath", HandleROApproachPathCommand, SEC_PLAYER, Console::No },
-            { "view",     HandleROViewCommand,   SEC_PLAYER,     Console::No },
             { "create",   HandleROCreateCommand, SEC_PLAYER,     Console::No },
             { "spritejob", HandleROSpriteJobCommand, SEC_PLAYER, Console::No },
             { "pecomount", HandleROPecoMountCommand, SEC_PLAYER, Console::No },
@@ -4092,25 +4091,6 @@ public:
         return true;
     }
 
-    // The character window's Ragnarok page (the RO_Identity addon), out of the form: shown or closed (1 or 0), its character creation, its Enter button
-    static bool HandleROViewCommand(ChatHandler* handler, uint32 isViewing)
-    {
-        Player* player = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
-        if (player == nullptr)
-            return false;
-        // MW-DEV chunk W3b (research 19 option B): a stub until W5 takes the addon's calls out.  The page still opens with its values, equipment and head
-        // (ShowRagnarokPage), but nothing moves: a Ragnarok class's bags are its class inventory now
-        ROWOW->GetIdentity(player)->IsPageShown = isViewing != 0;
-        if (isViewing != 0)
-        {
-            ROWOW->ShowRagnarokPage(player);
-            handler->SendSysMessage("Your Ragnarok Online character's bags are its class's bags now: pick them in the bag selector.");
-        }
-        else
-            ROWOW->SendRagnarokPageToClient(player);
-        return true;
-    }
-
     // ".ro create <style> <color>" for the character's first identity; ".ro create" beside one in another save slot, whose head it has (a style and
     // color passed then are left aside: one head for every slot, Nathan 2026-11-09)
     static bool HandleROCreateCommand(ChatHandler* handler, Optional<uint32> style, Optional<uint32> color)
@@ -4121,7 +4101,6 @@ public:
         if (ROWOW->CreateIdentity(player, style.value_or(0), color.value_or(0)) == false)
         {
             handler->SendErrorMessage("Your Ragnarok Online character can't be made right now."); // MW-DEV chunk RO-H1b (R3-PROOF F-1): the reply
-            ROWOW->SendRagnarokPageToClient(player);
             return false;
         }
         return true;
