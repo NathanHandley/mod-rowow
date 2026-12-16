@@ -411,6 +411,21 @@ namespace
             return ROWOW->AccountHasRagnarokContent(accountId) == true ? MWWorldPlayed::Played : MWWorldPlayed::NotPlayed;
         }
 
+        // MW-DEV4 round 32 (18.19r's XS, agreed with Lane Two 2026-12-10, never built until now; the core's MWWorldStart::Resolve): Midgard's start for a
+        // character's FIRST entry by identity login: the start point a new RO identity gets (rAthena's start_point_pre: StartMapID and its cell, loaded
+        // at startup), as InitNewIdentity's save point.  Without it the core found no Midgard start and refused the login (reason 7).  Static data only
+        // (no Player, no per-character state: the contract), the world thread; the core validates the map and the coordinates
+        bool GetWorldStartPosition(ObjectGuid /*guid*/, uint8 /*sub*/, WorldLocation& loc) const override
+        {
+            if (ROWOW->IsEnabled == false || ROWOW->StartMapID == 0)
+                return false;
+            ROWOWPosition start;
+            if (ROWOW->GetCellPosition(ROWOW->StartMapID, ROWOW->StartCellX, ROWOW->StartCellY, start) == false)
+                return false;
+            loc.WorldRelocate(start.MapID, start.X, start.Y, start.Z, start.O);
+            return true;
+        }
+
         // MW-DEV chunk 10.12: the border resolver's question for each Primary it would seat, on the destination map (CanSeatROClassOnMap)
         bool CanSeatClassOnMap(Player const* player, MWClassId cls, uint8 slot, uint32 mapId, std::string& reason) const override
         {
