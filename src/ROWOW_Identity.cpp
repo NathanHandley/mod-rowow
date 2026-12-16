@@ -2921,6 +2921,48 @@ void ROWOWMod::MakeNewIdentity(Player* player, ROWOWIdentity& identity)
     }
 }
 
+bool ROWOWMod::AppendLinkMadeIdentityRows(Player* player, ROWOWIdentity const& body, ROWOWIdentity& made, CharacterDatabaseTransaction trans) const
+{
+    // MW-DEV4 round 32 (Lane RO, SECMAKE): a Secondary's new identity made at its link (MakeSecondaryLinkedIdentity) with what a first entry writes to the
+    // identity's own rows: EnterROForm -> MakeNewIdentity -> InitNewIdentity (a level 1 Novice, base 1, job 1, no exp, the start status points, stats 1,
+    // HP and SP full, the start point as its save point, the hotbar's Auto Attack and World Return), then SaveIdentity's first save: its row, its
+    // carried-set marker (outcome 4, so the row never exists without it) and its two action rows.  The first save's other identity tables get only
+    // DELETEs of nothing for a new ID (skills, variables, statuses, cart, memo, tether, quests): none is written.  Not the character's rows
+    // (mod_rowow_identity_character, the job history), no item, no start store.  Two columns differ, because this identity is not in the form: in_form 0
+    // and no return position.  The zeny and head are the body's shared ones, as a first entry's (its row's copy is read only while none is shared).
+    // INSERT IGNORE throughout: never over a row there (the caller read none)
+    made.CharacterGUID = player->GetGUID().GetCounter();
+    made.IsZenyShared = body.IsZenyShared;
+    made.Zeny = body.IsInForm == true ? player->GetMoney() : body.Zeny;
+    made.HairStyle = body.HairStyle;
+    made.HairColor = body.HairColor;
+    InitNewIdentity(made);
+    uint32 const guid = made.IdentityID;
+    uint32 const now = uint32(GameTime::GetGameTime().count());
+    ROWOWPosition const& savePoint = made.SavePoint;
+    ROWOWPosition const& lastPosition = made.LastPosition;
+    ROWOWPosition const& returnPosition = made.ReturnPosition;
+    trans->Append("INSERT IGNORE INTO `mod_rowow_identity` (`guid`, `job`, `base_level`, `base_exp`, `job_level`, `job_exp`, `status_points`, `skill_points`, `str`, `agi`, `vit`, "
+        "`int`, `dex`, `luk`, `hp`, `sp`, `zeny`, `save_map`, `save_x`, `save_y`, `save_z`, `save_o`, `last_map`, `last_x`, `last_y`, `last_z`, `last_o`, `return_map`, "
+        "`return_x`, `return_y`, `return_z`, `return_o`, `hair_style`, `hair_color`, `in_form`, `option`, `fame`, `carried_set`, `updated`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, "
+        "{}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+        guid, made.JobID, made.BaseLevel, made.BaseExp, made.JobLevel, made.JobExp, made.StatusPoints, made.SkillPoints,
+        made.Stats[0], made.Stats[1], made.Stats[2], made.Stats[3], made.Stats[4], made.Stats[5], made.HP, made.SP, made.Zeny,
+        GetPositionMapValue(savePoint), savePoint.X, savePoint.Y, savePoint.Z, savePoint.O, GetPositionMapValue(lastPosition), lastPosition.X, lastPosition.Y,
+        lastPosition.Z, lastPosition.O, GetPositionMapValue(returnPosition), returnPosition.X, returnPosition.Y, returnPosition.Z, returnPosition.O,
+        made.HairStyle, made.HairColor, made.IsInForm == true ? 1 : 0, made.Option, made.Fame, made.RecordedCarriedSet, now);
+    bool isMarkerAppended = false;
+    if (made.IsCarriedSetCutMarkerPending == true && AreCarriedSetCutTablesReady() == true)
+    {
+        trans->Append("INSERT IGNORE INTO `mod_rowow_identity_carried_migration` (`identity`, `guid`, `state_found`, `outcome`, `migrated_at`) VALUES ({}, {}, {}, {}, {})",
+            guid, player->GetGUID().GetCounter(), uint32(ROWOW_CARRIED_SET_NONE), uint32(ROWOW_CARRIED_CUT_OUTCOME_MADE_AFTER_CUT), now);
+        isMarkerAppended = true;
+    }
+    for (auto const& actionByButton : made.ActionsByButton)
+        trans->Append("INSERT IGNORE INTO `mod_rowow_identity_action` (`guid`, `button`, `action`) VALUES ({}, {}, {})", guid, actionByButton.first, actionByButton.second);
+    return isMarkerAppended;
+}
+
 void ROWOWMod::GiveNewIdentityStartItems(Player* player, ROWOWIdentity& identity)
 {
     // A new identity's start items, each to be worn put on in its RO equipment position.  Once.  MW-DEV chunk W3b (research 19 3.3 point 7, D666): no
@@ -3797,7 +3839,8 @@ bool ROWOWMod::LoadLentIdentity(Player* player, ROWOWIdentity& body, ObjectGuid:
     // B23-PLAN 3 (N3): the world thread, after the caller's flush.  Never id 0, never the body's, never for a refused login.  Its own row's job, levels,
     // exp and points; its skill rows; its own variables that the tree reads (35-R1b's set: never its account's, never LIKE).  Nothing else: no stats, HP,
     // SP, zeny, positions, look, options, gear, statuses, cart, memo, tether, quests, pet, followers, family or markers.  No row: not made, lends nothing
-    // (no row is ever made for a lent part: 3.1).
+    // (no row is ever made for a lent part: 3.1).  MW-DEV4 round 32 (SECMAKE): a Secondary's NEW identity is made at its link instead
+    // (MakeSecondaryLinkedIdentity, before this load), so it loads made here; this load itself still makes nothing.
     // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER S1): every read is anchored, so a null result is a failed read and never "nothing there": the
     // row through a one-row LEFT JOIN (a null guid is "not made"), the skills and the variables through 35-R1b's LEFT JOIN from the identity's row
     // (IssueSkillViewRead, its S-4).  A failed read attaches nothing (a made part with a half-read tree would have its skills wiped by its next

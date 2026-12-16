@@ -3713,6 +3713,14 @@ public:
     // MW-DEV chunk R1: isInUseRowsLoaded false from the login's repair (SelectActiveClassIdentityAtLoad), which runs before the identity in use's rows
     // are loaded: its job, levels and memo are read from its rows then
     ObjectGuid::LowType LinkClassIdentity(Player* player, ROWOWIdentity& identity, uint16 classID, char const* why, bool isInUseRowsLoaded = true);
+    // MW-DEV4 round 32 (Lane RO, SECMAKE; the Integrator's ruling): a Ragnarok class taken as the Secondary whose link (source NEW) names an identity not
+    // made yet: that identity is made at once, with what a first entry writes to the identity's own rows (InitNewIdentity's values), so its lent part
+    // loads made and is credited (GainLentExp).  Never the identity in use, never one made (its summary, else its row after a flush: nothing written);
+    // no item.  The class taken's thread (the player's map thread, OnClassActivated, after LinkClassIdentity): one waited commit of its own
+    void MakeSecondaryLinkedIdentity(Player* player, ROWOWIdentity& body, uint16 classID, ObjectGuid::LowType identityID, char const* why);
+    // Its rows, beside SaveIdentity's (ROWOW_Identity.cpp): made is InitNewIdentity's, the body's shared zeny and head copied first.  INSERT IGNORE
+    // throughout.  True: the carried-set marker was appended (the caller tells NoteCarriedSetCutMarkerWritten after its commit)
+    bool AppendLinkMadeIdentityRows(Player* player, ROWOWIdentity const& body, ROWOWIdentity& made, CharacterDatabaseTransaction trans) const;
     // MW-DEV chunk 18.6 (18.6-PLAN 2.1, 2.2; the core's 18.4a create block, section 2 = MW_CREATE_SECTION_RAGNAROK: hair style, hair color).  The
     // world thread, the creation's session callback; startup data only, no lock, no read (ROWOW_Identity.cpp).
     // CheckCreateSections: the PlayerScript hook CanCreateCharacterWithSections (after the core's own checks; a not-offered world is dropped already).

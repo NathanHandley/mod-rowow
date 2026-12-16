@@ -349,7 +349,11 @@ namespace
         {
             if (ROWOW->IsEnabled == false || cls.world != MW_WORLD_MIDGARD)
                 return;
-            ROWOW->LinkClassIdentity(player, *ROWOW->GetIdentity(player), cls.id, slot == MW_CLASS_SLOT_PRIMARY ? "taken as the Primary" : "taken as the Secondary");
+            ObjectGuid::LowType const identityID = ROWOW->LinkClassIdentity(player, *ROWOW->GetIdentity(player), cls.id, slot == MW_CLASS_SLOT_PRIMARY ?
+                "taken as the Primary" : "taken as the Secondary");
+            // MW-DEV4 round 32 (SECMAKE): a Secondary's new identity is made now, so its lent part (loaded by the session update, after this) is made
+            if (slot == MW_CLASS_SLOT_SECONDARY && identityID != 0)
+                ROWOW->MakeSecondaryLinkedIdentity(player, *ROWOW->GetIdentity(player), cls.id, identityID, "taken as the Secondary");
             ROWOW->GetClassLinks(player)->IsIdentitySelectPending = true;
             ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M10): CanSpendROSkillsNow reads it
         }
@@ -988,6 +992,75 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
         classID, GetROClassName(classID), why, source == ROWOW_CLASS_LINK_SOURCE_ADOPTED ? Acore::StringFormat("its {} {} ({})", identityID == identity.IdentityID ?
         "in use" : "waiting", GetROJobNameText(linkedFacts.JobID), linkedFacts.JobID) : std::string("a new"), identityID, uint32(level), xp);
     return identityID;
+}
+
+void ROWOWMod::MakeSecondaryLinkedIdentity(Player* player, ROWOWIdentity& body, uint16 classID, ObjectGuid::LowType identityID, char const* why)
+{
+    // MW-DEV4 round 32 (Lane RO, SECMAKE; the Integrator's ruling on Nathan's rule: the Secondary gets half the Primary's exp in every world, a fresh one
+    // too).  The gap: a class taken as the Secondary with a new identity left it not made until its own first entry into Midgard, so its lent part
+    // loaded not made and GainLentExp held every share.  Now, right after the link (the class taken's thread: the player's map thread), the linked
+    // identity is made with a first entry's own rows (AppendLinkMadeIdentityRows), in one waited commit of its own.  Only for a link of source NEW (an
+    // adopted or placed identity is made already), never for the identity in use (its first entry makes it: rows written behind a loaded identity with
+    // Exists false would be overwritten by that entry's save), never for one made: its summary in memory, else its row (ReadIdentityFacts) after a flush,
+    // so a relink or a second take writes nothing.  Unlinking or clearing the Secondary leaves the row as a first entry's would stay (no delete here).
+    // The lent part attaches through the usual load (UpdateLentIdentity, the session update: OnClassActivated sets IsIdentitySelectPending; it flushes
+    // and reads the row: made).  A part already in memory for this ID, loaded not made, is detached and its load asked again (flags only, as
+    // OnClassLentChanged), so no stale "not made" part stays
+    if (IsEnabled == false || player == nullptr || identityID == 0 || IsLoginRefused(player) == true)
+        return;
+    ROWOWClassLinks* links = GetClassLinks(player);
+    auto linkIter = links->LinksByClassID.find(classID);
+    if (linkIter == links->LinksByClassID.end() || linkIter->second.IdentityID != identityID || linkIter->second.Source != ROWOW_CLASS_LINK_SOURCE_NEW)
+        return;
+    ObjectGuid::LowType const guid = player->GetGUID().GetCounter();
+    if (identityID == body.IdentityID)
+    {
+        if (body.Exists == false)
+            LOG_INFO("module.ROWOW", "{} ({}): Ragnarok Secondary {} {}: its new identity {} is the identity in use, so it is not made at the link (its first entry makes it; {})",
+                player->GetName(), guid, classID, GetROClassName(classID), identityID, why);
+        return;
+    }
+    if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"))
+        if (summaries->IsLoaded == true && summaries->ByID.count(identityID) != 0)
+            return;
+    FlushCharacterWrites(guid);
+    if (ReadIdentityFacts({ identityID }).count(identityID) != 0)
+        return;
+    // A marker with no row is an identity reset (it keeps its marker, cart and family): its own first entry makes it again, by the reset's rules
+    // (MakeNewIdentity: IsRemadeByReset).  A new identity ID never has one (an ID with a marker is never given to a new identity)
+    if (IsIdentityCarriedSetCut(identityID) == true)
+    {
+        LOG_INFO("module.ROWOW", "{} ({}): Ragnarok Secondary {} {}: its identity {} has a carried-set marker and no row (reset), so it is not made at the link (its "
+            "first entry makes it again; {})", player->GetName(), guid, classID, GetROClassName(classID), identityID, why);
+        return;
+    }
+    std::unique_ptr<ROWOWIdentity> made = std::make_unique<ROWOWIdentity>();
+    made->IsLoaded = true;
+    made->IdentityID = identityID;
+    made->ClassID = classID;
+    CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+    bool const isMarkerAppended = AppendLinkMadeIdentityRows(player, body, *made, trans);
+    if (CharacterDatabase.AsyncCommitTransaction(trans).m_future.get() == false)
+    {
+        LOG_ERROR("module.ROWOW", "{} ({}): Ragnarok Secondary {} {}: its new identity {} could not be made at the link (the commit failed), so it stays not made and its "
+            "lent part lends nothing until its first entry or the class is taken again ({})", player->GetName(), guid, classID, GetROClassName(classID), identityID, why);
+        return;
+    }
+    if (isMarkerAppended == true)
+        NoteCarriedSetCutMarkerWritten();
+    // Memory as a relog would read it: its summary (made), the progression mark, its class's adoption trigger (as MakeNewIdentity's)
+    if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"); summaries != nullptr && summaries->IsLoaded == true)
+        UpdateIdentitySummary(player, *made);
+    MarkROProgression(player);
+    links->RequestAdoption(classID);
+    if (body.Lent != nullptr && body.Lent->IdentityID == identityID && body.Lent->Exists == false)
+    {
+        body.Lent->IsLentDetached = true;
+        links->IsLentSelectPending = true;
+        links->LentRetryTick = 0;
+    }
+    LOG_INFO("module.ROWOW", "{} ({}): Ragnarok Secondary {} {}: its new identity {} made at the link (job {}, base {}, job {})", player->GetName(), guid, classID,
+        GetROClassName(classID), identityID, uint32(made->JobID), uint32(made->BaseLevel), uint32(made->JobLevel));
 }
 
 ObjectGuid::LowType ROWOWMod::AppendCreationClassLink(ObjectGuid::LowType guid, uint16 classID, uint32 linkedAt, CharacterDatabaseTransaction trans)
