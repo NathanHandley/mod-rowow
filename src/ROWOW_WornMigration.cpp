@@ -395,6 +395,12 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
         links.WornMigrationSaveRequests = 0;
         return;
     }
+    // MW-DEV4 round 33 (Lane RO, UNSTOW-CHECK R-U2 backup): only in Midgard, belt and braces with C4 (Integrator).  A Ragnarok class seated out of
+    // Midgard (a GM forceset, a stale seat at a login before the arrival repair) would otherwise store BAGS items in the selected inventory, Shared
+    // included.  The pass stays pending, so it runs at the next update in Midgard (should the class be unseated first, it clears above, and the switch
+    // into Midgard marks it again: OnClassSwitchEnded)
+    if (IsROMap(player->GetMapId()) == false)
+        return;
     // MUST-2: the busy rules only (combat, death, teleport, trade, loot, cast, travel, reset, an NPC run), never the RO world or the form; the sets
     // loaded and the identity's set put in use; Q-LC1 rule 3: nothing that makes DistributeEquipInboxNow refuse after the commit
     if (GetIdentityBusyBlockedText(player, identity) != nullptr || player->IsWorldEquipmentLoaded() == false || identity.IsWorldEquipmentActivationPending == true ||
