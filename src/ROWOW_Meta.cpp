@@ -251,6 +251,71 @@ void ROWOWMod::OnROMetaBonusChanged(Player* player)
     RefreshROFormValues(player, *identity);
     SendROStatusToClient(player);
     identity->IsSkillSPCostsSent = false;
+    ReassertFollowersMaxHealth(player);
     LOG_DEBUG("module.ROWOW", "ROWOWMod::OnROMetaBonusChanged: player {} ({}): the RO status worked out again with the new Meta vector (refresh {})",
         player->GetName(), player->GetGUID().GetCounter(), identity->MetaBonusRefreshes);
+}
+
+float ROWOWMod::MetaOwnerTotal(Unit const* follower, MWMetaStat stat) const
+{
+    // A player-owned RO follower (homunculus, mercenary): its master's total, the master in the RO form (MetaTotal's guard).  Not the core's
+    // GetMetaControllerBonus: a mercenary is no owned summon of the core's, and the master is RO's own link (ROWOWFollowerOwner)
+    if (follower == nullptr || follower->IsCreature() == false || IsROFollower(follower) == false)
+        return 0.f;
+    return MetaTotal(GetFollowerMaster(follower), stat);
+}
+
+void ROWOWMod::MetaPetDamage(Unit const* src, ROWOWDamage& d)
+{
+    // 17 PetDamagePct (Q3, Q9: the homunculus and the mercenary; Blitz Beat and the alchemist's summons are the player's own skills): at the very end
+    // of battle_calc_attack, before the miss test, so 0 stays 0 and the miss branch is as it was.  RO's swings return before every core damage path
+    // (CalculateMeleeDamage), so the core's 17 never sees them: applied once, here
+    if (src == nullptr || src->IsCreature() == false || IsROFollower(src) == false)
+        return;
+    Player* master = GetFollowerMaster(src);
+    ROWOWIdentity* identity = master != nullptr ? master->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+    if (identity == nullptr || identity->IsInForm == false)
+        return;
+    int64 const pre = d.Damage + d.Damage2;
+    if (float const total = MetaTotal(master, MW_META_STAT_PET_DAMAGE_PCT); total != 0.f)
+    {
+        d.Damage = int64(MetaScale(double(d.Damage), total));
+        d.Damage2 = int64(MetaScale(double(d.Damage2), total));
+    }
+    identity->MetaLastPetDamagePre = pre;
+    identity->MetaLastPetDamagePost = d.Damage + d.Damage2;
+    identity->MetaLastPetFollowerType = GetFollowerType(src);
+    ++identity->MetaPetAttacks;
+}
+
+uint32 ROWOWMod::FollowerMetaMaxHP(Unit const* md, uint32 maxHP) const
+{
+    // 48 PetMaxHealthPct: RO's max HP x the master's factor (floor, at least 1).  Only what SetMaxHealth gets
+    float const total = MetaOwnerTotal(md, MW_META_STAT_PET_MAX_HEALTH_PCT);
+    if (total == 0.f)
+        return maxHP;
+    return std::max<uint32>(1, uint32(MetaScale(double(maxHP), total)));
+}
+
+void ROWOWMod::ApplyFollowerMaxHealth(Creature* md, uint32 roMaxHP)
+{
+    uint32 const maxHP = FollowerMetaMaxHP(md, roMaxHP);
+    if (md->GetMaxHealth() != maxHP)
+        md->SetMaxHealth(maxHP);
+    if (md->GetHealth() > maxHP)
+        md->SetHealth(maxHP);
+}
+
+void ROWOWMod::ReassertFollowersMaxHealth(Player* sd)
+{
+    // H1 fallback (Q3): after the core's pass over the controlled units (it ran before the hook), each follower's max HP as RO and 48 make it
+    for (ROWOWFollower const* fd : { static_cast<ROWOWFollower const*>(GetHomunculus(sd)), static_cast<ROWOWFollower const*>(GetMercenary(sd)) })
+    {
+        if (fd == nullptr)
+            continue;
+        Creature* md = GetFollowerCreature(sd, *fd);
+        ROWOWStatus const* status = md != nullptr ? GetROStatus(md) : nullptr;
+        if (status != nullptr)
+            ApplyFollowerMaxHealth(md, status->MaxHP);
+    }
 }

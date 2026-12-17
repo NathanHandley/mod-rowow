@@ -1267,9 +1267,11 @@ void ROWOWMod::StatusCalcBL(Unit* unit, std::bitset<ROWOW_SCB_MAX> flag)
         StatusCalcBLMain(creature, *baseStatus, GetStatusChange(unit), mobStatus->Status);
         if (mobStatus->Status.MaxHP != oldMaxHP && oldMaxHP != 0)
         {
-            creature->SetMaxHealth(mobStatus->Status.MaxHP);
-            if (creature->GetHealth() > mobStatus->Status.MaxHP) // !FIXME: Should perhaps a status_zap should be issued?
-                creature->SetHealth(mobStatus->Status.MaxHP);
+            // MW-DEV4 30-M5: a player's follower's with its master's Meta 48 (so its health is never cut to the unscaled maximum on the way)
+            uint32 const maxHP = IsROFollower(creature) == true ? FollowerMetaMaxHP(creature, mobStatus->Status.MaxHP) : mobStatus->Status.MaxHP;
+            creature->SetMaxHealth(maxHP);
+            if (creature->GetHealth() > maxHP) // !FIXME: Should perhaps a status_zap should be issued?
+                creature->SetHealth(maxHP);
         }
         creature->SetAttackTime(BASE_ATTACK, uint32(mobStatus->Status.AttackDelay));
         if (IsROFollower(creature) == true)

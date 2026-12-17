@@ -908,6 +908,7 @@ ROWOWDamage ROWOWMod::BattleCalcAttack(int32 attackType, Unit* src, Unit* target
             d.DmgLv = ROWOW_ATK_NONE;
             return d;
     }
+    MetaPetDamage(src, d); // MW-DEV4 30-M5 (Meta 17 PetDamagePct): a player's homunculus's or mercenary's damage x its master's factor, before the miss test
     if (d.Damage + d.Damage2 < 1)
     {
         // Miss/Absorbed

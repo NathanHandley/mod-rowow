@@ -2517,6 +2517,12 @@ struct ROWOWIdentity : public DataMap::Base
     uint64 MetaRegenHPGiven = 0;
     uint64 MetaRegenSPGiven = 0;
     uint32 MetaBonusRefreshes = 0;
+    // MW-DEV4 30-M5, memory only: the last BattleCalcAttack of a follower of this player (Meta 17): its damage before and after the factor, which
+    // follower (ROWOW_BL_HOM, ROWOW_BL_MER) and how many such attacks since the login (GM .ro meta)
+    int64 MetaLastPetDamagePre = 0;
+    int64 MetaLastPetDamagePost = 0;
+    int32 MetaLastPetFollowerType = 0;
+    uint32 MetaPetAttacks = 0;
 
     // A form change made before the character was in the world (arriving on a map), finished once it's in the world
     bool IsFormArrivalPending = false;
@@ -3742,6 +3748,17 @@ public:
     void RefreshFormRegenForMaxSP(Player* player, ROWOWIdentity& identity) const;
     void UpdateMetaRegen(Player* player, ROWOWIdentity& identity, uint32 diff, uint8 flag);
     void OnROMetaBonusChanged(Player* player);
+    // MW-DEV4 30-M5, the followers (17 PetDamagePct, 48 PetMaxHealthPct; plan H1, Q3): a homunculus or mercenary is a core Guardian (or summon) whose
+    // damage and maxima RO computes, so mod-rowow owns 17 and 48 for them.  MetaOwnerTotal: its master's total (the master in the RO form, on its map).
+    // MetaPetDamage: 17 at the end of BattleCalcAttack (and the last attack remembered on the master).  FollowerMetaMaxHP: RO's max HP x the master's
+    // factor (never stored: the base status, the create health and UNIT_MOD_HEALTH keep RO's own).  ApplyFollowerMaxHealth: SetMaxHealth with it.
+    // ReassertFollowersMaxHealth: every follower of the player again (the hook's fallback, after the core's _RefreshMetaControlledHealth ran
+    // Guardian::UpdateMaxHealth over RO's value; harmless once Lane Core's LC-1 skips such units)
+    float MetaOwnerTotal(Unit const* follower, MWMetaStat stat) const;
+    void MetaPetDamage(Unit const* src, ROWOWDamage& d);
+    uint32 FollowerMetaMaxHP(Unit const* md, uint32 maxHP) const;
+    void ApplyFollowerMaxHealth(Creature* md, uint32 roMaxHP);
+    void ReassertFollowersMaxHealth(Player* sd);
     // The depth key (research 15e 3.3, research 32 D1513): the step, base level, job level, an adult job before a Baby job, then the lower identity ID.
     // True when a is deeper than b.  The placement's and (MW-DEV chunk R2, D534) the look fallback's (GetWorldIdentityRagnarokLookSpellID)
     static bool IsIdentityDeeper(ObjectGuid::LowType aID, ROWOWIdentityFacts const& a, int32 aStep, ObjectGuid::LowType bID, ROWOWIdentityFacts const& b, int32 bStep);
