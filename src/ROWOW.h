@@ -2182,10 +2182,10 @@ struct ROWOWStartItem
 // effect since 18.24c (D622, D747: what they unlocked is free or closed for every character); HasMidgardPathfinder, HasMidgardWayfarer and
 // HasMidgardWorldwalker stay as plain queries (Wayfarer is the Ragnarok Secondary lock from 18.24a)
 #define ROWOW_ACHIEVEMENT_MIDGARD_PATHFINDER              5300 // Base level 10
-#define ROWOW_ACHIEVEMENT_MIDGARD_WAYFARER                5301 // Base level 30 (the Ragnarok Secondary lock from 18.24a)
+#define ROWOW_ACHIEVEMENT_MIDGARD_WAYFARER                5301 // Base level 50 (Nathan 2026-12-09 Q1: "granted at base level 50 achieved on a Ragnarok Job")
 #define ROWOW_ACHIEVEMENT_MIDGARD_WORLDWALKER             5302 // A Transcendent second job at Job level 70
 #define ROWOW_ACHIEVEMENT_MIDGARD_PATHFINDER_BASE_LEVEL   10
-#define ROWOW_ACHIEVEMENT_MIDGARD_WAYFARER_BASE_LEVEL     30
+#define ROWOW_ACHIEVEMENT_MIDGARD_WAYFARER_BASE_LEVEL     50 // MW-DEV4 GC1 (T280): was 30, the converter's text says Base level 50; the lock it was for is dropped (D10)
 // Midgard Worldwalker is no Base level's (Nathan 2026-11-11, was Base level 90): a Transcendent second job (Lord Knight .. Gypsy, their Peco forms
 // too) at its max Job level, 70 (IsMidgardWorldwalkerJob)
 
@@ -3284,7 +3284,7 @@ public:
     // The Midgard achievements (see ROWOW_ACHIEVEMENT_MIDGARD_*).  The three Has functions tell whether the character has earned the achievement,
     // nothing else (false too while the achievement isn't in the server's Achievement.dbc).  No effect since 18.24c (D622); repurposed later
     bool HasMidgardPathfinder(Player const* player) const; // Base level 10
-    bool HasMidgardWayfarer(Player const* player) const; // Base level 30 (the Ragnarok Secondary lock from 18.24a)
+    bool HasMidgardWayfarer(Player const* player) const; // Base level 50; a plain query (the Secondary lock from 18.24a is dropped, D10)
     bool HasMidgardWorldwalker(Player const* player) const; // Transcendent second job at Job level 70
     uint32 GetHighestBaseLevel(Player* player); // The highest Base level of the character's made identities (MW-DEV R2: the summaries; 0 with none)
     bool IsMidgardWorldwalkerJob(uint16 jobID, uint32 jobLevel) const; // A Transcendent second job at its max Job level (70)
