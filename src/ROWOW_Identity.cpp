@@ -1964,8 +1964,6 @@ bool ROWOWMod::SetSpriteJob(Player* player, int32 jobID)
         SaveIdentityCharacterColumns(*identity, "`sprite_job` = VALUES(`sprite_job`)"); // MW-DEV R2 fix batch (R2-REVIEW S1): an upsert
         if (player->IsInWorld() == true)
             RefreshROFormLook(player); // In the form, or out of it showing the Ragnarok identity (RefreshWorldIdentityLook)
-        if (identity->IsInForm == false && identity->IsPageShown == true)
-            SendRagnarokPageToClient(player);
     }
     SendSpriteJobsToClient(player);
     return true;
@@ -2473,12 +2471,34 @@ bool ROWOWMod::IsROCompanionPetCarrier(ItemTemplate const* itemTemplate) const
 bool ROWOWMod::IsSoldForZeny(uint32 itemTemplateID) const
 {
     // The RO items (mod_rowow_item), and the converter's RO companion carriers in the RO item range, which have no RO item row: their price is zeny
-    // (RO_ITEM_COMPANION_PET_SELL_PRICE_IN_ZENY, Nathan 2026-11-27), so they sell where RO items do
+    // (RO_ITEM_COMPANION_PET_SELL_PRICE_IN_ZENY, Nathan 2026-11-27), so they sell where RO items do.  MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): the
+    // same two tests as G4's gates, so the lists can't drift
+    return IsRagnarokWorldItem(itemTemplateID);
+}
+
+bool ROWOWMod::IsRagnarokWorldItem(uint32 itemTemplateID) const
+{
+    // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items).  An RO item (mod_rowow_item), or one of the converter's RO
+    // companion pet carriers ("Pet Carrier (<RO monster>)", in the RO item range with no RO item row).  Every G4 gate (RO items stay in Midgard) and C4's
+    // CanInventoryHoldWorldItem ask this.  Not the Adventurer's Bag (StartBagItemTemplateID: in the range, neither test), which the Ragnarok tab's bag
+    // slots hold; its own rules are IsAdventurersBagRefusedInBank and MayBagLeaveCarriedBagPlace
     if (IsROItemTemplate(itemTemplateID) == true)
         return true;
     if (MWWorlds::GetItemWorld(itemTemplateID) != MW_WORLD_MIDGARD)
         return false;
     return IsROCompanionPetCarrier(sObjectMgr->GetItemTemplate(itemTemplateID));
+}
+
+bool ROWOWMod::IsRagnarokWorldItem(ItemTemplate const* itemTemplate) const
+{
+    // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): the same test, for a template already at hand
+    if (itemTemplate == nullptr)
+        return false;
+    if (IsROItemTemplate(itemTemplate->ItemId) == true)
+        return true;
+    if (MWWorlds::GetItemWorld(itemTemplate->ItemId) != MW_WORLD_MIDGARD)
+        return false;
+    return IsROCompanionPetCarrier(itemTemplate);
 }
 
 void ROWOWMod::EnterROForm(Player* player)
@@ -3368,76 +3388,10 @@ bool ROWOWMod::IsStartBagMoveRefused(Player* player, uint8 sourceBag, uint8 sour
     return isStartBagAt(destinationBag, destinationSlot) == true && IsCarriedBagSlot(sourceBag, sourceSlot) == false;
 }
 
-void ROWOWMod::ShowRagnarokPage(Player* player)
-{
-    // The Ragnarok page is shown (.ro view 1; MW-DEV chunk R3: no save slot is picked any more): its values, the identity's equipment, cards and head.  MW-DEV
-    // chunk W3b: nothing is put on the character for it (the carried sets are gone; the page's "B" answer went with them)
-    ROWOWIdentity* identity = GetIdentity(player);
-    if (IsEnabled == false || identity->IsInForm == true)
-        return;
-    if (identity->Exists == false)
-    {
-        SendRagnarokPageToClient(player);
-        return;
-    }
-    UpdatePageAreaName(*identity);
-    SendRagnarokPageToClient(player);
-    SendItemCardsToClient(player, *identity, true);
-    SendHairToClient(player);
-}
-
-void ROWOWMod::SendRagnarokPageToClient(Player* player)
-{
-    // ROWOWPAGE: "N" with no identity yet in any save slot (the page then has the hair picked), "M<tab><hair style><tab><hair color>" with none in the
-    // slot in use but one in another (a new one here has their head: no hair to pick), else "C", then "<tab><illusion job key of the job sprite shown:
-    // GetIdentityLookJob><tab><job name><tab><base level><tab><job level><tab><zeny><tab><base exp><tab><HP><tab><SP><tab><STR>,<AGI>,<VIT>,<INT>,<DEX>,
-    // <LUK><tab><area>" (the HP and SP as saved: past any maximum for a new identity, which is full).  MW-DEV chunk R3: no save slot list (ROWOWSLOTS) is
-    // sent any more, and the empty identity gets "B" with its text (below; until R5 removes the page).  MW-DEV chunk
-    // W3b: "V" (the form's carried set on the character) and "B" (its bags couldn't be opened) are retired with the carried sets: never sent
-    ROWOWIdentity* identity = GetIdentity(player);
-    std::string addonMessage;
-    // MW-DEV chunk R3 (R3-PLAN C7; until R5 removes the page): with the empty identity in use the page has no character to show or make.  "B" with its text
-    // (the addon shows a "B" answer as a message with Try Again, never Create Character; W3b retired "B" for the bags, so no binary sends it for that)
-    if (identity->IdentityID == 0)
-        addonMessage = "ROWOWPAGE\tB\tTake a Ragnarok Online class to play one of your Ragnarok Online characters.";
-    else if (identity->Exists == false && HasOtherIdentity(player, *identity) == true)
-        addonMessage = fmt::format("ROWOWPAGE\tM\t{}\t{}", identity->HairStyle, identity->HairColor);
-    else if (identity->Exists == false)
-        addonMessage = "ROWOWPAGE\tN";
-    else
-    {
-        ROWOWJob const* job = GetJob(identity->JobID);
-        std::string lookJobKey = GetOutfitIllusionJobKey(player); // An outfit on is the body shown, the picture's too
-        if (lookJobKey.empty() == true)
-            lookJobKey = GetIdentityLookJobKey(player);
-        addonMessage = fmt::format("ROWOWPAGE\tC\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{},{},{},{},{},{}\t{}",
-            lookJobKey, job != nullptr ? GetJobDisplayName(identity->JobID) : "?", identity->BaseLevel, identity->JobLevel, identity->Zeny, identity->BaseExp,
-            identity->HP, identity->SP, identity->Stats[0], identity->Stats[1], identity->Stats[2], identity->Stats[3], identity->Stats[4], identity->Stats[5],
-            identity->PageAreaName);
-    }
-    SendFamilyToClient(player); // The slot's family (ROWOW_Family.cpp), which the page shows under the character
-    WorldPacket data;
-    ChatHandler::BuildChatPacket(data, CHAT_MSG_SYSTEM, LANG_ADDON, nullptr, nullptr, addonMessage);
-    player->SendDirectMessage(&data);
-}
-
-void ROWOWMod::UpdatePageAreaName(ROWOWIdentity& identity) const
-{
-    // Where the world travel spell takes the identity (where it left the RO world, else its save point: a new one's is the start point), as the area's name.
-    // The base map's area lookup may create the map and load its terrain, so only from the world thread (the page's commands), with the maps idle
-    ROWOWPosition const& position = identity.LastPosition.IsSet == true ? identity.LastPosition : identity.SavePoint;
-    identity.PageAreaName.clear();
-    if (position.IsSet == false)
-        return;
-    uint32 areaID = sMapMgr->GetAreaId(PHASEMASK_NORMAL, position.MapID, position.X, position.Y, position.Z);
-    if (AreaTableEntry const* area = sAreaTableStore.LookupEntry(areaID))
-        identity.PageAreaName = area->area_name[sWorld->GetDefaultDbcLocale()];
-}
-
 bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor)
 {
-    // The Ragnarok page's character creation (.ro create): a new Novice with the hair picked, given its start items (GiveNewIdentityStartItems: the worn
-    // ones now; MW-DEV chunk W3b phase B, A2: its bags and unworn items by the session update's start store, one code path with the arrival's), and saved.  It goes into the RO world by the page's Enter button, to the training ground
+    // The character creation (.ro create; a GM and debug command since T786 row C removed the Ragnarok page): a new Novice with the hair picked, given its start items (GiveNewIdentityStartItems: the worn
+    // ones now; MW-DEV chunk W3b phase B, A2: its bags and unworn items by the session update's start store, one code path with the arrival's), and saved.  It goes into the RO world by .ro enter, to the training ground
     ROWOWIdentity* identity = GetIdentity(player);
     if (IsEnabled == false || IsLoginRefused(player) == true || identity->Exists == true || identity->IsInForm == true || IsROMap(player->GetMapId()) == true)
         return false;
@@ -3445,7 +3399,6 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
     if (identity->IdentityID == 0)
     {
         ChatHandler(player->GetSession()).SendNotification("Take a Ragnarok Online class to play one of your Ragnarok Online characters.");
-        SendRagnarokPageToClient(player);
         return false;
     }
     // One head for every save slot (Nathan 2026-11-09): the hair is picked for the character's first identity only, and one made beside others has theirs.
@@ -3466,11 +3419,9 @@ bool ROWOWMod::CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor
     RecordJobHistory(player, *identity, identity->JobID);
     GiveNewIdentityStartItems(player, *identity);
     player->SaveToDB(false, false);
-    UpdatePageAreaName(*identity);
     LOG_INFO("module.ROWOW", "{} made a Ragnarok Online character on the Ragnarok page (hair {} {}, {})", player->GetName(), identity->HairStyle, identity->HairColor,
         isHairPicked == true ? "picked" : "the character's stored head");
     SendSpriteJobsToClient(player);
-    SendRagnarokPageToClient(player);
     SendItemCardsToClient(player, *identity, true);
     SendHairToClient(player);
     SendROStatusToClient(player); // MW-DEV chunk R7a (the R7a-PLAN 2.3 writer list): made out of the form (the Ragnarok page), its first status with its start gear

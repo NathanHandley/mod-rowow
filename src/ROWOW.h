@@ -2372,12 +2372,16 @@ struct ROWOWIdentity : public DataMap::Base
     uint8 HiddenLookMask = 0; // The visual slots whose items aren't drawn on the sprite (the equipment window's hide buttons, .ro hidelook; ROWOW_HIDDEN_LOOK_*)
     std::map<uint8, uint32> ActionsByButton; // The RO form's own action bars (packed action and type, as SMSG_ACTION_BUTTONS sends them)
     bool AreActionsChanged = false;
-    std::map<uint32, ObjectGuid::LowType> ItemGUIDsByEquipPosition; // The RO equipment worn, in world equipment's container (ROWOW_WorldEquipment.cpp): its index
+    // The RO equipment worn, in world equipment's container (ROWOW_WorldEquipment.cpp): its index.  MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16):
+    // with the class's equipment, the items worn by every group's choice (any class slot's); each entry's wearing class is its group's choice
+    // (GetWornItemClassSlot)
+    std::map<uint32, ObjectGuid::LowType> ItemGUIDsByEquipPosition;
     bool IsEquipmentChanged = false;
     // MW-DEV4 chunk R8b-2 (R8b-PLAN 3.3): an RO item went on or came off a stock slot or a class container (OnPlayerEquip, OnPlayerUnequip mark it
     // only, never at a load); the next update rebuilds the index from the class's groups (R8b-3).  Never set while GetROClassEquipmentGroupMask() is 0
     bool IsWornIndexDirty = false;
-    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3): the class's chosen RO groups' items as of the last build (GetWornIndexSignature), so OnPlayerUpdate
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3): the chosen RO groups' items (MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): every group's choice
+    // and item, whichever class chose it) as of the last build (GetWornIndexSignature), so OnPlayerUpdate
     // rebuilds after a change no hook reported (a choice change, a seat change, a destroy, a sale, a mail); IsWornIndexBuilt: built once
     uint64 WornIndexSignature = 0;
     bool IsWornIndexBuilt = false;
@@ -2545,11 +2549,6 @@ struct ROWOWIdentity : public DataMap::Base
     bool AreCompanionsAwayForTeleport = false;
     uint32 CompanionsAwayMapID = 0;
     uint32 CompanionsAwayInstanceID = 0;
-    // The character window's Ragnarok page is open on the client (.ro view 1 until .ro view 0).  MW-DEV chunk W3b: the page no longer puts any carried
-    // set on the character (the swap is gone: a Ragnarok class's bags are its class inventory, picked in the bag selector); an identity coming
-    // into use on an open page is shown (UseClassIdentity; MW-DEV chunk R3: the save-slot picker is gone)
-    bool IsPageShown = false;
-    std::string PageAreaName; // The page's MAP: the area the identity is in in the RO world, found when the page asks for its bags (world thread)
     uint64 WorldTravelRequestTick = 0; // When the Ragnarok page's Enter button asked for the world travel spell (.ro enter): a busy test (IsWorldTravelRequested)
     // MW-DEV chunk R3 (R3-REVIEW N2): when EnterROForm last logged its refusal for the empty or an unlinked identity (0: never).  Once per
     // ROWOW_FORM_REFUSAL_LOG_TIME_IN_MS: a character with no seatable class is refused at every CompleteROFormChange.  A swap makes the object again,
@@ -3360,18 +3359,11 @@ private:
     mutable bool CarriedSetCutMarkersState = false;
 public:
 
-    // The character window's Ragnarok page (the RO_Identity addon), out of the form: the identity's look, equipment and bags, making a new identity, and
-    // the way into the RO world.  The page tells the client under the ROWOWPAGE prefix (see SendRagnarokPageToClient)
-    // The page is shown (.ro view 1): its values, equipment, cards and head (MW-DEV chunk R3: no save slot is picked any more).  MW-DEV chunk W3b: nothing is put on
-    // the character (the carried sets are gone), so the page is never refused for a set; it says "B" only for the empty identity (MW-DEV chunk R3:
-    // nothing is in use; R3-REBASE-CHECK N3), else "C"
-    void ShowRagnarokPage(Player* player);
-    void SendRagnarokPageToClient(Player* player);
-    void UpdatePageAreaName(ROWOWIdentity& identity) const; // The page's MAP line (world thread only)
-    // The page's character creation (.ro create): a new Novice, with its start items.  The hair is picked for the character's first identity only: with
+    // Making a new identity and the way into the RO world, out of the form: GM and debug commands since T786 row C removed the character window's
+    // Ragnarok page.  The character creation (.ro create): a new Novice, with its start items.  The hair is picked for the character's first identity only: with
     // one in another save slot the new one has their head, whatever is passed
     bool CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor);
-    void StartWorldTravel(Player* player); // The page's Enter button (.ro enter): the world travel spell's 8 second cast into the RO world
+    void StartWorldTravel(Player* player); // .ro enter: the world travel spell's 8 second cast into the RO world
     bool IsWorldTravelRequested(Player* player) const; // .ro enter's request, or a travel cast under way: a class or identity change waits (R4)
     void SendWorldTravelSpellsToClient(Player* player, bool isTravelSpellNew = false) const; // The book shows the travel spell in every world (R4), World Return only in the RO world
 
@@ -3510,6 +3502,10 @@ public:
     bool IsCompanionPetSpell(SpellInfo const* spellInfo) const; // Any companion pet's summon (a minipet's), RO's or not
     bool IsROCompanionPetCarrier(ItemTemplate const* itemTemplate) const; // An item teaching an RO companion pet, which the form can use (the only carrier it can)
     bool IsSoldForZeny(uint32 itemTemplateID) const; // An RO item or an RO companion pet's carrier: an RO shop's, sold and bought back for zeny in the form only
+    // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): the one test of "an RO item" for G4 (RO items stay in Midgard) and C4's
+    // CanInventoryHoldWorldItem: an RO item (mod_rowow_item) or an RO companion pet's carrier in the RO item range (the converter's "Pet Carrier" templates)
+    bool IsRagnarokWorldItem(uint32 itemTemplateID) const;
+    bool IsRagnarokWorldItem(ItemTemplate const* itemTemplate) const;
 
     // RO status (ROWOW_Status.cpp): the port of rAthena's pre-renewal status calculation for a player (status.cpp)
     void CalculateIdentityStatus(Player* player, ROWOWIdentity& identity) const; // status_calc_pc_sub
@@ -3886,16 +3882,26 @@ public:
     static uint32 GetROEquipPositionOfGroup(uint8 group, uint32 locations);
     // The class slot (MW_CLASS_SLOT_*) seating the identity's Ragnarok class (ClassID), MAX_MW_CLASS_SLOTS for none
     static uint8 GetWornClassSlot(Player const* player, ROWOWIdentity const& identity);
-    // The index from the class's chosen groups (R8b-PLAN 3.2): each group whose choice is that class's slot gives its stock slot's item (group 21:
-    // the container item in effect).  Unchosen container items do not count.  Empty when the identity's class is not seated
+    // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): the wearing class of a worn item, by its group's choice (a stock slot's group, or
+    // group 21 for the ammunition in effect): its class slot (MAX_MW_CLASS_SLOTS for none), its Ragnarok class id (0 for none or another world's), and
+    // whether it is the identity's own class's (true too when the wearer can't be told)
+    static uint8 GetWornItemClassSlot(Player const* player, Item const* item);
+    static uint16 GetWornItemClassID(Player const* player, Item const* item);
+    static bool IsOwnWornItem(Player const* player, ROWOWIdentity const& identity, Item const* item);
+    // The index from the chosen groups (R8b-PLAN 3.2): each group with a choice gives its stock slot's item (group 21: the container item in effect).
+    // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): every group's choice counts, whichever class slot chose it (the Primary, the
+    // Secondary, the Bonus); a non-Ragnarok item is left out silently.  Unchosen container items do not count.  Empty when the identity's class is not seated
     void RebuildWornIndexFromClass(Player* player, ROWOWIdentity& identity) const;
-    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3, 3.5).  GetWornIndexSignature: the class slot and each RO group's worn item (choice that slot), memory only.
+    // MW-DEV4 chunk R8b-3 (R8b-PLAN 3.3, 3.5).  GetWornIndexSignature: the class slot and each RO group's choice and worn item (MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16):
+    // any class's choice), memory only.
     // UpdateWornIndexFromClass: the rebuild with its consequences, by the change against the old index: in the form the removed items'
     // UnEquipScripts and the added ones' EquipScripts, Enchant Deadly Poison ended with the right weapon, the ammo off when a new weapon does not shoot
     // it or a bow came off (ammo_unequip), then RefreshROForm (+ PCCheckAllowSkill in the form, the Ragnarok page's slots out of it).  The module's
     // own paths keep the index in step, so the hooks' mark finds no change.  CheckWornIndexFromClass: OnPlayerUpdate's (memory only, never
     // GetIdentity): a mark or a changed signature runs the update; the first build is a baseline (no scripts).  TakeWornItemOffFromClass: a worn
     // item off (a stock slot: to the bags, the place asked or anywhere, else when forced by mail; group 21: the core's TakeOffClassEquipmentItem).
+    // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): forced, an item another class slot's choice wears goes to that class's own container
+    // (the core's SetEquipmentChoice to none), else as above.
     // GetWornItemOfSlot: the worn item whose index entry's slot (lowest position) is slot
     static uint64 GetWornIndexSignature(Player const* player, ROWOWIdentity const& identity);
     void UpdateWornIndexFromClass(Player* player, ROWOWIdentity& identity);

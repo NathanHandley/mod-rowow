@@ -242,11 +242,16 @@ Player* ROWOWMod::FindFamilyPlayerOnMap(Player* player, ObjectGuid::LowType iden
 
 bool ROWOWMod::IsWearingWeddingRing(Player* player)
 {
-    // pc_isequipped(sd, WEDDING_RING_M) || pc_isequipped(sd, WEDDING_RING_F): RO's equipment is in the bags, by the positions it's worn in
+    // pc_isequipped(sd, WEDDING_RING_M) || pc_isequipped(sd, WEDDING_RING_F): RO's equipment is in the bags, by the positions it's worn in.
+    // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): marriage is the identity's, so only its own class's worn ring counts (not a ring
+    // another class slot's choice wears)
     ROWOWIdentity* identity = GetIdentity(player);
     for (auto const& itemGUIDByEquipPosition : identity->ItemGUIDsByEquipPosition)
     {
-        ROWOWItem const* roItem = GetROItem(GetWornItem(player, itemGUIDByEquipPosition.second));
+        Item* wornItem = GetWornItem(player, itemGUIDByEquipPosition.second);
+        if (IsOwnWornItem(player, *identity, wornItem) == false)
+            continue;
+        ROWOWItem const* roItem = GetROItem(wornItem);
         if (roItem != nullptr && (roItem->ItemID == ROWOW_ITEM_WEDDING_RING_M || roItem->ItemID == ROWOW_ITEM_WEDDING_RING_F))
             return true;
     }
@@ -257,10 +262,15 @@ void ROWOWMod::RemoveWeddingRings(Player* player)
 {
     // pc_divorce's pc_delitem of every WEDDING_RING_M and WEDDING_RING_F in the inventory, worn ones too (taken off first, so their skills go)
     ROWOWIdentity* identity = GetIdentity(player);
+    // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): only the identity's own class's worn rings (marriage is the identity's); a ring
+    // another class slot's choice wears stays worn
     std::vector<uint32> wornPositions;
     for (auto const& itemGUIDByEquipPosition : identity->ItemGUIDsByEquipPosition)
     {
-        ROWOWItem const* roItem = GetROItem(GetWornItem(player, itemGUIDByEquipPosition.second));
+        Item* wornItem = GetWornItem(player, itemGUIDByEquipPosition.second);
+        if (IsOwnWornItem(player, *identity, wornItem) == false)
+            continue;
+        ROWOWItem const* roItem = GetROItem(wornItem);
         if (roItem != nullptr && (roItem->ItemID == ROWOW_ITEM_WEDDING_RING_M || roItem->ItemID == ROWOW_ITEM_WEDDING_RING_F))
             wornPositions.push_back(itemGUIDByEquipPosition.first);
     }
@@ -281,6 +291,14 @@ void ROWOWMod::RemoveWeddingRings(Player* player)
         if (itemTemplateIDIter == ItemTemplateIDsByItemID.end())
             continue;
         uint32 count = player->GetItemCount(itemTemplateIDIter->second);
+        // MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16): a ring another class slot's choice wears is not counted, so it stays worn
+        // (DestroyItemCount walks the stock equipment slots last, after the carried places)
+        std::set<ObjectGuid::LowType> otherClassRings;
+        for (auto const& itemGUIDByEquipPosition : identity->ItemGUIDsByEquipPosition)
+            if (Item* wornItem = GetWornItem(player, itemGUIDByEquipPosition.second); wornItem != nullptr && wornItem->GetEntry() == itemTemplateIDIter->second &&
+                wornItem->IsEquipped() == true && IsOwnWornItem(player, *identity, wornItem) == false)
+                otherClassRings.insert(itemGUIDByEquipPosition.second);
+        count = count > uint32(otherClassRings.size()) ? count - uint32(otherClassRings.size()) : 0;
         if (count > 0)
             player->DestroyItemCount(itemTemplateIDIter->second, count, true);
     }

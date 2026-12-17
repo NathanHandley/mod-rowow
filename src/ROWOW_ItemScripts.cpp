@@ -82,8 +82,9 @@ public:
 
     bool OnPlayerCanSetTradeItem(Player* player, Item* tradedItem, uint8 /*tradeSlot*/) override
     {
-        // trade_tradeadditem's itemdb_cantrade, and a worn item comes off first
-        if (ROWOW->IsEnabled == false || tradedItem == nullptr || ROWOW->IsROItemTemplate(tradedItem->GetEntry()) == false)
+        // trade_tradeadditem's itemdb_cantrade, and a worn item comes off first.  MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): a Pet
+        // Carrier too (IsRagnarokWorldItem; it has no RO item row, so the RO item tests below let it through)
+        if (ROWOW->IsEnabled == false || tradedItem == nullptr || ROWOW->IsRagnarokWorldItem(tradedItem->GetEntry()) == false)
             return true;
         // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): RO items stay in Midgard, so one is traded only there (both traders are in reach, so on
         // one map)
@@ -108,7 +109,8 @@ public:
         // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): RO items stay in Midgard, so a bid or a buyout on one is placed only there (the won item
         // comes by mail, which HandleMailTake gates too).  Putting one up for auction has no hook (G4.md: for Lane Core); it reaches its buyer by mail.
         // The core answers ERR_AUCTION_RESTRICTED_ACCOUNT with this line beside it
-        if (ROWOW->IsEnabled == false || auction == nullptr || ROWOW->IsROItemTemplate(auction->item_template) == false || ROWOW->IsInMidgard(player) == true)
+        // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): a Pet Carrier too (IsRagnarokWorldItem)
+        if (ROWOW->IsEnabled == false || auction == nullptr || ROWOW->IsRagnarokWorldItem(auction->item_template) == false || ROWOW->IsInMidgard(player) == true)
             return true;
         ChatHandler(player->GetSession()).SendSysMessage("Ragnarok Online items can be bought at auction only in Midgard.");
         return false;
@@ -132,7 +134,8 @@ public:
         // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): RO items stay in Midgard, so one is mailed only from there (by the map, IsInMidgard).  A
         // return to the sender (HandleMailReturnToSender asks this hook for each of the mail's items, which are the mail's, not the bags') is let
         // through: the item never comes out of the mail, and its taker meets HandleMailTake's gate
-        if (ROWOW->IsEnabled == true && item != nullptr && ROWOW->IsROItemTemplate(item->GetEntry()) == true && ROWOW->IsInMidgard(player) == false &&
+        // MW-DEV4 round 33 (IsRagnarokWorldItem, Integrator ruling: Pet Carriers are RO items): a Pet Carrier too (IsRagnarokWorldItem)
+        if (ROWOW->IsEnabled == true && item != nullptr && ROWOW->IsRagnarokWorldItem(item->GetEntry()) == true && ROWOW->IsInMidgard(player) == false &&
             player->GetMItem(item->GetGUID().GetCounter()) != item)
         {
             ChatHandler(player->GetSession()).SendSysMessage("Ragnarok Online items can be mailed only from Midgard.");
