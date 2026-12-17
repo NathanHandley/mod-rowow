@@ -118,12 +118,20 @@ int32 ROWOWMod::MetaHeal(Unit const* src, int32 hp) const
     return int32(MetaScale(double(hp), MetaTotal(src, MW_META_STAT_HEALING_DONE_PCT)));
 }
 
-int32 ROWOWMod::MetaSPRestore(Unit const* src, int32 sp) const
+int32 ROWOWMod::MetaSPRestore(Unit* src, int32 sp)
 {
-    // 40 RestorationPowerPct: an SP-restoring skill's SP, the caster's factor (Potion Pitcher's SP, Q8; never natural regen, items or kill gains)
+    // 40 RestorationPowerPct: an SP-restoring skill's SP, the caster's factor (Potion Pitcher's SP, Q8; never natural regen, items or kill gains).  The
+    // caster's last one is remembered (GM .ro meta)
     if (sp <= 0)
         return sp;
-    return int32(MetaScale(double(sp), MetaTotal(src, MW_META_STAT_RESTORATION_POWER_PCT)));
+    int32 const restored = int32(MetaScale(double(sp), MetaTotal(src, MW_META_STAT_RESTORATION_POWER_PCT)));
+    if (ROWOWIdentity* identity = src != nullptr && src->IsPlayer() == true ? src->ToPlayer()->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr)
+    {
+        identity->MetaLastSPRestorePre = sp;
+        identity->MetaLastSPRestorePost = restored;
+        ++identity->MetaSPRestores;
+    }
+    return restored;
 }
 
 int32 ROWOWMod::MetaCritTakenTerm(Unit const* target) const

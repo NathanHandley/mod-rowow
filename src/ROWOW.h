@@ -2523,6 +2523,10 @@ struct ROWOWIdentity : public DataMap::Base
     int64 MetaLastPetDamagePost = 0;
     int32 MetaLastPetFollowerType = 0;
     uint32 MetaPetAttacks = 0;
+    // MW-DEV4 30-M5, memory only: the last SP-restoring skill this player cast (Meta 40, MetaSPRestore): its SP before and after the factor, and how many
+    int32 MetaLastSPRestorePre = 0;
+    int32 MetaLastSPRestorePost = 0;
+    uint32 MetaSPRestores = 0;
 
     // A form change made before the character was in the world (arriving on a map), finished once it's in the world
     bool IsFormArrivalPending = false;
@@ -3741,7 +3745,7 @@ public:
     int32 MetaCastTime(Unit const* src, int32 casttime) const;
     int32 PCSkillCooldown(Unit* src, uint16 skillID, uint16 skillLevel) const; // pc_get_skillcooldown with bSkillCooldown, then 46
     int32 MetaHeal(Unit const* src, int32 hp) const;
-    int32 MetaSPRestore(Unit const* src, int32 sp) const;
+    int32 MetaSPRestore(Unit* src, int32 sp); // (remembers the last one on the caster, for GM .ro meta)
     int32 MetaCritTakenTerm(Unit const* target) const;
     int32 MetaDebuffResistChance(Unit const* src, Unit const* bl, int32 type, uint8 flag) const;
     int64 MetaTargetedDuration(Unit const* src, Unit const* bl, int64 duration, uint8 flag) const;

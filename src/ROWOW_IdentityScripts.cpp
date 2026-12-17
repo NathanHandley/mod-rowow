@@ -4687,6 +4687,8 @@ public:
         say(fmt::format("rometa {} followers{} lastpet pre={} post={} type={} attacks={} total17={} total48={}", name, followers.empty() == true ? " none" : followers,
             identity->MetaLastPetDamagePre, identity->MetaLastPetDamagePost, identity->MetaLastPetFollowerType, identity->MetaPetAttacks,
             ROWOW->MetaTotal(player, MW_META_STAT_PET_DAMAGE_PCT), ROWOW->MetaTotal(player, MW_META_STAT_PET_MAX_HEALTH_PCT)));
+        say(fmt::format("rometa {} restore pre={} post={} count={} total40={}", name, identity->MetaLastSPRestorePre, identity->MetaLastSPRestorePost,
+            identity->MetaSPRestores, ROWOW->MetaTotal(player, MW_META_STAT_RESTORATION_POWER_PCT)));
         return true;
     }
 
