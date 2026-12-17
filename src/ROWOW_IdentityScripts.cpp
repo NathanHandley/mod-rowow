@@ -796,6 +796,15 @@ public:
         return ROWOW->IsInROForm(player) == false;
     }
 
+    // MW-DEV4 30-M5 (Lane RO; 30M5-PLAN 3.1): the Meta bonus vector changed.  The core worked out its own numbers first (UpdateAllStats, the speeds, the
+    // controlled units' max health), so in the form RO's status goes again with the new vector (ROWOWMod::OnROMetaBonusChanged).  This script has no
+    // hook list, so PLAYERHOOK_ON_META_BONUS_CHANGED is on with the rest
+    void OnPlayerMetaBonusChanged(Player* player) override
+    {
+        if (ROWOW->IsEnabled == true)
+            ROWOW->OnROMetaBonusChanged(player);
+    }
+
     bool OnPlayerCanUseClassAbilities(Player* player) override
     {
         // The form is an RO job, not the character's class: mod-everquest's class auras stay off it (they came back every 2 s)

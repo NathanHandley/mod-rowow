@@ -644,6 +644,10 @@ int64 ROWOWMod::StatusGetSCDef(Unit const* src, Unit const* bl, int32 type, int3
     rate = std::max(rate, scdb != nullptr ? scdb->MinRate : 0);
     if (rate < 10000 && (rate <= 0 || !(int32(urand(0, 9999)) < rate)))
         return 0;
+    // MW-DEV4 30-M5 (Meta 45 DebuffResistPts, Q5): an independent roll once the rate roll passed (the core's one roll for the hit): the victim's points
+    // of chance to shrug off a debuff from a hostile source
+    if (int32 metaResist = MetaDebuffResistChance(src, bl, type, flag); metaResist > 0 && int32(urand(0, 9999)) < metaResist)
+        return 0;
 
     // Duration cannot be reduced
     if ((flag & ROWOW_SCSTART_NOTICKDEF) != 0)
@@ -699,6 +703,10 @@ bool ROWOWMod::StatusChangeStart(Unit* src, Unit* bl, int32 type, int32 rate, in
     for (int32 failType : scdb->Fail)
         if (sc->HasSCE(failType) == true || sc->LastEffect == failType)
             return false;
+
+    // MW-DEV4 30-M5 (Meta 47 TargetedEffectDurationPct): what the player starts on another unit lasts x the factor, before the target's tick_def (the
+    // core's order: before diminishing returns).  Not LOADED, not an endless one, not a ground refresh's time left (NOMETADURATION)
+    duration = MetaTargetedDuration(src, bl, duration, flag);
 
     // Adjust tick according to status resistances
     if ((flag & (ROWOW_SCSTART_NOAVOID | ROWOW_SCSTART_LOADED)) == 0)

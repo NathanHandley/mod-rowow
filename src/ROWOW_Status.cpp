@@ -779,9 +779,11 @@ void ROWOWMod::CalculateIdentityStatus(Player* player, ROWOWIdentity& identity) 
     if (GetNonBabyJobID(identity.JobID) == ROWOW_JOB_SUPER_NOVICE && identity.JobLevel >= 70 && GetIdentityVariable(identity, ROWOW_PCDIECOUNTER_VAR) == 0)
         for (int32& skillStat : skillStats)
             skillStat += 10;
+    // MW-DEV4 30-M5 (Meta 51-56, RoStr .. RoLuk): one more term of the sum, the param_bonus position (after the job bonus, the passives and the gear,
+    // before every derived stat).  Not in identity.Stats, so the raise costs (PCNeedStatusPoint) are unchanged; the window's green "+N" shows it
     for (uint8 statIndex = 0; statIndex < ROWOW_STAT_COUNT; statIndex++)
         status.Stats[statIndex] = std::clamp<int32>(status.JobBonusStats[statIndex] + skillStats[statIndex] + int32(identity.Stats[statIndex]) +
-            status.Bonus.ParamBonus[statIndex] + status.Bonus.ParamEquip[statIndex], 0, USHRT_MAX);
+            status.Bonus.ParamBonus[statIndex] + status.Bonus.ParamEquip[statIndex] + MetaStatBonus(player, identity, statIndex), 0, USHRT_MAX);
 
     // The base ATK bonus of the weapon type held (bWeaponAtk)
     if (status.WeaponType < ROWOW_WEAPON_TYPE_MAX && status.Bonus.WeaponAtk[status.WeaponType] != 0)
@@ -1099,12 +1101,14 @@ void ROWOWMod::StatusCalcRegen(Unit const* unit, ROWOWStatus& status) const
     // status_calc_regen, for a player: the natural regen with the recovery rate bonuses, then (with the unit) the regen skills: Meditatio's
     // SP, Increase HP Recovery and Increase SP Recovery (and the Ninja's Ninpou) every 10 s standing still, Spiritual Cadence sitting, and
     // Moving HP-Recovery's walking regen
+    // MW-DEV4 30-M5 (plan 3.3, Q11): the SP maximum these amounts read is the unit's (Meta 35/36 scaled) while either is held, else RO's own
+    uint32 const maxSP = FormMaxSP(unit, status);
     int32 value = (status.Stats[ROWOW_STAT_VIT] / 5) + std::max<int32>(1, int32(status.MaxHP / 200));
     if (status.Bonus.HPRecovRate != 100)
         value = value * status.Bonus.HPRecovRate / 100;
     status.RegenHP = std::clamp<int32>(value, 0, SHRT_MAX);
 
-    value = 1 + (status.Stats[ROWOW_STAT_INT] / 6) + int32(status.MaxSP / 100);
+    value = 1 + (status.Stats[ROWOW_STAT_INT] / 6) + int32(maxSP / 100);
     if (status.Stats[ROWOW_STAT_INT] >= 120)
         value += ((status.Stats[ROWOW_STAT_INT] - 120) / 2) + 4;
     if (status.Bonus.SPRecovRate != 100)
@@ -1123,9 +1127,9 @@ void ROWOWMod::StatusCalcRegen(Unit const* unit, ROWOWStatus& status) const
     status.SkillRegenHP = std::clamp<int32>(value, 0, SHRT_MAX);
     value = 0;
     if ((skill = PCCheckSkill(unit, ROWOW_SKILL_MG_SRECOVERY)) > 0)
-        value += skill * 3 + skill * int32(status.MaxSP) / 500;
+        value += skill * 3 + skill * int32(maxSP) / 500;
     if ((skill = PCCheckSkill(unit, ROWOW_SKILL_NJ_NINPOU)) > 0)
-        value += skill * 3 + skill * int32(status.MaxSP) / 500;
+        value += skill * 3 + skill * int32(maxSP) / 500;
     status.SkillRegenSP = std::clamp<int32>(value, 0, SHRT_MAX);
     // Skill-related recovery (only when sit): Spiritual Cadence, and a Taekwon's Peaceful Break and Happy Break while resting with another
     // (Kaina powers up the Enjoyable Rest)
@@ -1140,12 +1144,12 @@ void ROWOWMod::StatusCalcRegen(Unit const* unit, ROWOWStatus& status) const
     value = 0;
     if ((skill = PCCheckSkill(unit, ROWOW_SKILL_TK_SPTIME)) > 0 && isRest == true)
     {
-        value += skill * 3 + skill * int32(status.MaxSP) / 500;
+        value += skill * 3 + skill * int32(maxSP) / 500;
         if ((skill = PCCheckSkill(unit, ROWOW_SKILL_SL_KAINA)) > 0) // Power up Enjoyable Rest
             value += (30 + 10 * skill) * value / 100;
     }
     if ((skill = PCCheckSkill(unit, ROWOW_SKILL_MO_SPIRITSRECOVERY)) > 0)
-        value += skill * 2 + skill * int32(status.MaxSP) / 500;
+        value += skill * 2 + skill * int32(maxSP) / 500;
     status.SitSkillRegenSP = std::clamp<int32>(value, 0, SHRT_MAX);
     status.IsRegenWalk = PCCheckSkill(unit, ROWOW_SKILL_SM_MOVINGRECOVERY) > 0;
 }
@@ -1827,6 +1831,9 @@ void ROWOWMod::UpdateNaturalRegen(Player* player, uint32 diff)
         identity->SitSkillRegenHPTimer = 0;
         identity->SitSkillRegenSPTimer = 0;
         identity->MergedSPRegenRemainder = 0.f;
+        identity->MetaRegenTimer = 0; // MW-DEV4 30-M5: the Meta regen tick too
+        identity->MetaRegenHPCarry = 0.0;
+        identity->MetaRegenSPCarry = 0.0;
         ClearClientManaRegen(player);
         return;
     }
@@ -1846,6 +1853,9 @@ void ROWOWMod::UpdateNaturalRegen(Player* player, uint32 diff)
     if (ROWOWStatusChange const* sc = GetStatusChange(static_cast<Unit const*>(player)); sc != nullptr &&
         (sc->Option & (ROWOW_OPTION_HIDE | ROWOW_OPTION_CLOAK | ROWOW_OPTION_CHASEWALK)) != 0)
         flag = 0;
+    // MW-DEV4 30-M5 (Meta 11 HealthRegenPct, 12 PowerRegenPct; plan Q2): the Meta tick, its own 1 s tick beside RO's formulas (the core's is vetoed in
+    // the form).  The flag as RO's statuses, Hiding and Cloaking leave it, read before the walking clear below (sitting and walking change nothing)
+    UpdateMetaRegen(player, *identity, diff, flag);
     int32 multi = player->IsSitState() == true ? 2 : 1; // Sitting doubles the natural HP and SP regen (not the five second rule's)
 
     // The regen skill a tick is named for in its recovery number (StatusHeal's flag&2: the first of the player's skills that give it)

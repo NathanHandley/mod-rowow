@@ -47,6 +47,7 @@ bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag);
 #include "ObjectGuid.h"
 #include "Optional.h"
 #include "MWWorlds.h"
+#include "MWMeta.h" // MW-DEV4 30-M5: the Meta stat ids the reads name (ROWOW_Meta.cpp)
 #include "SharedDefines.h"
 
 #include "DataMap.h"
@@ -2507,6 +2508,15 @@ struct ROWOWIdentity : public DataMap::Base
     std::string SentSkillSPCosts; // The skills' SP costs as last sent (ROWOWSPCOST, UpdateSkillSPCosts), and the time since they were last worked out
     bool IsSkillSPCostsSent = false;
     uint32 SkillSPCostTimer = 0;
+    // MW-DEV4 30-M5 (Lane RO), memory only: the Meta regen tick (11 HealthRegenPct, 12 PowerRegenPct; ROWOWMod::UpdateMetaRegen): its 1 s timer, the
+    // fraction owed and not yet given per pool, and what it gave since the login (GM .ro meta).  MetaBonusRefreshes: the status recalcs
+    // OnPlayerMetaBonusChanged made in the form (the PERF row)
+    uint32 MetaRegenTimer = 0;
+    double MetaRegenHPCarry = 0.0;
+    double MetaRegenSPCarry = 0.0;
+    uint64 MetaRegenHPGiven = 0;
+    uint64 MetaRegenSPGiven = 0;
+    uint32 MetaBonusRefreshes = 0;
 
     // A form change made before the character was in the world (arriving on a map), finished once it's in the world
     bool IsFormArrivalPending = false;
@@ -3704,6 +3714,34 @@ public:
     // total (each base-level run's MaxBaseLevel - 1 from the job table; a Baby's line is its first run), num those gained (the runs before a rebirth in
     // full).  den 0 (no answer) while the linked identity's job is not in memory.  The world handler's override; memory only
     void GetROClassMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const;
+    // MW-DEV4 30-M5 (Lane RO; scratch/lane/30m5/30M5-PLAN.md Revision 0; ROWOW_Meta.cpp): the Meta bonus vector's reads in Ragnarok combat, each the
+    // player's total in the RO form only (0 out of it, Q7), never stored into a base status.  MetaTotal: a player's total (0 for any other unit, and
+    // inside a MetaReadsOffScope on its thread: the GM print's "without" pass).  MetaScale: value x (100 + total) / 100 in double, never below 0.  The
+    // rest are the read sites' one-liners, named by stat: 51-56 MetaStatBonus, 8 MetaAttackMotion, 9 MetaCastTime, 46 PCSkillCooldown (and
+    // SkillDelayFix's end), 5 MetaHeal, 40 MetaSPRestore, 42 MetaCritTakenTerm (per mille), 45 MetaDebuffResistChance (per 10000), 47
+    // MetaTargetedDuration, 35/36 FormMaxSP and RefreshFormRegenForMaxSP, 11/12 UpdateMetaRegen; OnROMetaBonusChanged the hook's handler
+    struct MetaReadsOffScope
+    {
+        MetaReadsOffScope();
+        ~MetaReadsOffScope();
+        MetaReadsOffScope(MetaReadsOffScope const&) = delete;
+        MetaReadsOffScope& operator=(MetaReadsOffScope const&) = delete;
+    };
+    float MetaTotal(Unit const* unit, MWMetaStat stat) const;
+    static double MetaScale(double value, float total);
+    int32 MetaStatBonus(Player const* player, ROWOWIdentity const& identity, uint8 statIndex) const;
+    int32 MetaAttackMotion(Unit const* unit, int32 amotion) const;
+    int32 MetaCastTime(Unit const* src, int32 casttime) const;
+    int32 PCSkillCooldown(Unit* src, uint16 skillID, uint16 skillLevel) const; // pc_get_skillcooldown with bSkillCooldown, then 46
+    int32 MetaHeal(Unit const* src, int32 hp) const;
+    int32 MetaSPRestore(Unit const* src, int32 sp) const;
+    int32 MetaCritTakenTerm(Unit const* target) const;
+    int32 MetaDebuffResistChance(Unit const* src, Unit const* bl, int32 type, uint8 flag) const;
+    int64 MetaTargetedDuration(Unit const* src, Unit const* bl, int64 duration, uint8 flag) const;
+    uint32 FormMaxSP(Unit const* unit, ROWOWStatus const& status) const;
+    void RefreshFormRegenForMaxSP(Player* player, ROWOWIdentity& identity) const;
+    void UpdateMetaRegen(Player* player, ROWOWIdentity& identity, uint32 diff, uint8 flag);
+    void OnROMetaBonusChanged(Player* player);
     // The depth key (research 15e 3.3, research 32 D1513): the step, base level, job level, an adult job before a Baby job, then the lower identity ID.
     // True when a is deeper than b.  The placement's and (MW-DEV chunk R2, D534) the look fallback's (GetWorldIdentityRagnarokLookSpellID)
     static bool IsIdentityDeeper(ObjectGuid::LowType aID, ROWOWIdentityFacts const& a, int32 aStep, ObjectGuid::LowType bID, ROWOWIdentityFacts const& b, int32 bStep);

@@ -1799,6 +1799,9 @@ bool ROWOWMod::IsAttackCritical(ROWOWDamage& wd, Unit* src, Unit const* target, 
     }
     if (target->IsPlayer() == true && tstatus->Bonus.CriticalDef != 0)
         cri = cri * (100 - tstatus->Bonus.CriticalDef) / 100;
+    // MW-DEV4 30-M5 (Meta 42 CritChanceTakenPts): the target's points (per mille: 1 point = 10) after every attacker term, its LUK and bCriticalDef, so
+    // it shifts the final chance as the core's does
+    cri += MetaCritTakenTerm(target);
     return int32(urand(0, 999)) < cri;
 }
 
