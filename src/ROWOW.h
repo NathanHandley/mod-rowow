@@ -47,6 +47,7 @@ bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag);
 #include "ObjectGuid.h"
 #include "Optional.h"
 #include "MWWorlds.h"
+#include "MWMeta.h" // MW-DEV4 30-M5: the Meta stat ids the reads name (ROWOW_Meta.cpp)
 #include "SharedDefines.h"
 
 #include "DataMap.h"
@@ -2507,6 +2508,25 @@ struct ROWOWIdentity : public DataMap::Base
     std::string SentSkillSPCosts; // The skills' SP costs as last sent (ROWOWSPCOST, UpdateSkillSPCosts), and the time since they were last worked out
     bool IsSkillSPCostsSent = false;
     uint32 SkillSPCostTimer = 0;
+    // MW-DEV4 30-M5 (Lane RO), memory only: the Meta regen tick (11 HealthRegenPct, 12 PowerRegenPct; ROWOWMod::UpdateMetaRegen): its 1 s timer, the
+    // fraction owed and not yet given per pool, and what it gave since the login (GM .ro meta).  MetaBonusRefreshes: the status recalcs
+    // OnPlayerMetaBonusChanged made in the form (the PERF row)
+    uint32 MetaRegenTimer = 0;
+    double MetaRegenHPCarry = 0.0;
+    double MetaRegenSPCarry = 0.0;
+    uint64 MetaRegenHPGiven = 0;
+    uint64 MetaRegenSPGiven = 0;
+    uint32 MetaBonusRefreshes = 0;
+    // MW-DEV4 30-M5, memory only: the last BattleCalcAttack of a follower of this player (Meta 17): its damage before and after the factor, which
+    // follower (ROWOW_BL_HOM, ROWOW_BL_MER) and how many such attacks since the login (GM .ro meta)
+    int64 MetaLastPetDamagePre = 0;
+    int64 MetaLastPetDamagePost = 0;
+    int32 MetaLastPetFollowerType = 0;
+    uint32 MetaPetAttacks = 0;
+    // MW-DEV4 30-M5, memory only: the last SP-restoring skill this player cast (Meta 40, MetaSPRestore): its SP before and after the factor, and how many
+    int32 MetaLastSPRestorePre = 0;
+    int32 MetaLastSPRestorePost = 0;
+    uint32 MetaSPRestores = 0;
 
     // A form change made before the character was in the world (arriving on a map), finished once it's in the world
     bool IsFormArrivalPending = false;
@@ -3704,6 +3724,49 @@ public:
     // total (each base-level run's MaxBaseLevel - 1 from the job table; a Baby's line is its first run), num those gained (the runs before a rebirth in
     // full).  den 0 (no answer) while the linked identity's job is not in memory.  The world handler's override; memory only
     void GetROClassMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const;
+    // MW-DEV4 30-M5 (Lane RO; scratch/lane/30m5/30M5-PLAN.md Revision 0; ROWOW_Meta.cpp): the Meta bonus vector's reads in Ragnarok combat, each the
+    // player's total in the RO form only (0 out of it, Q7), never stored into a base status.  MetaTotal: a player's total (0 for any other unit, and
+    // inside a MetaReadsOffScope on its thread: the GM print's "without" pass).  MetaScale: value x (100 + total) / 100 in double, never below 0.  The
+    // rest are the read sites' one-liners, named by stat: 51-56 MetaStatBonus, 8 MetaAttackMotion, 9 MetaCastTime, 46 PCSkillCooldown (and
+    // SkillDelayFix's end), 5 MetaHeal, 40 MetaSPRestore, 42 MetaCritTakenTerm (per mille), 45 MetaDebuffResistChance (per 10000), 47
+    // MetaTargetedDuration, 35/36 FormMaxSP and RefreshFormRegenForMaxSP, 11/12 UpdateMetaRegen; OnROMetaBonusChanged the hook's handler
+    struct MetaReadsOffScope
+    {
+        // only: that one stat at 0 (the GM print's factor-only "without"), MW_META_STAT_NONE every stat
+        explicit MetaReadsOffScope(MWMetaStat only = MW_META_STAT_NONE);
+        ~MetaReadsOffScope();
+        MetaReadsOffScope(MetaReadsOffScope const&) = delete;
+        MetaReadsOffScope& operator=(MetaReadsOffScope const&) = delete;
+    };
+    float MetaTotal(Unit const* unit, MWMetaStat stat) const;
+    static double MetaScale(double value, float total);
+    int32 MetaStatBonus(Player const* player, ROWOWIdentity const& identity, uint8 statIndex) const;
+    int32 MetaAttackMotion(Unit const* unit, int32 amotion) const;
+    int32 MetaCastTime(Unit const* src, int32 casttime) const;
+    int32 PCSkillCooldown(Unit* src, uint16 skillID, uint16 skillLevel) const; // pc_get_skillcooldown with bSkillCooldown, then 46
+    int32 MetaHeal(Unit const* src, int32 hp) const;
+    int32 MetaSPRestore(Unit* src, int32 sp); // (remembers the last one on the caster, for GM .ro meta)
+    int32 MetaCritTakenTerm(Unit const* target) const;
+    int32 MetaDebuffResistChance(Unit const* src, Unit const* bl, int32 type, uint8 flag) const;
+    int64 MetaTargetedDuration(Unit const* src, Unit const* bl, int64 duration, uint8 flag) const;
+    uint32 FormMaxSP(Unit const* unit, ROWOWStatus const& status) const;
+    void RefreshFormRegenForMaxSP(Player* player, ROWOWIdentity& identity) const;
+    void UpdateMetaRegen(Player* player, ROWOWIdentity& identity, uint32 diff, uint8 flag);
+    void OnROMetaBonusChanged(Player* player);
+    // MW-DEV4 30-M5, the followers (17 PetDamagePct, 48 PetMaxHealthPct; plan H1, Q3): a homunculus or mercenary is a core Guardian (or summon) whose
+    // damage and maxima RO computes, so mod-rowow owns 17 and 48 for them.  MetaOwnerTotal: its master's total (the master in the RO form, on its map).
+    // MetaPetDamage: 17 at the end of BattleCalcAttack (and the last attack remembered on the master).  FollowerMetaMaxHP: RO's max HP x the master's
+    // factor (never stored: the base status, the create health and UNIT_MOD_HEALTH keep RO's own).  ApplyFollowerMaxHealth: SetMaxHealth with it.
+    // ReassertFollowersMaxHealth: every follower of the player again (the hook's fallback, after the core's _RefreshMetaControlledHealth ran
+    // Guardian::UpdateMaxHealth over RO's value; harmless once Lane Core's LC-1 skips such units)
+    float MetaOwnerTotal(Unit const* follower, MWMetaStat stat) const;
+    void MetaPetDamage(Unit const* src, ROWOWDamage& d);
+    uint32 FollowerMetaMaxHP(Unit const* md, uint32 maxHP) const;
+    void ApplyFollowerMaxHealth(Creature* md, uint32 roMaxHP);
+    void ReassertFollowersMaxHealth(Player* sd);
+    // MW-DEV4 30-M5, GM .ro meta: is_attack_critical's final chance (per mille, before the roll; Meta 42 in it unless inside a MetaReadsOffScope) of
+    // attacker's normal attack on target, with no side effect (Auto Counter is not ended); 0 where it returns before the chance
+    int32 MetaCritChancePreview(Unit* attacker, Unit const* target);
     // The depth key (research 15e 3.3, research 32 D1513): the step, base level, job level, an adult job before a Baby job, then the lower identity ID.
     // True when a is deeper than b.  The placement's and (MW-DEV chunk R2, D534) the look fallback's (GetWorldIdentityRagnarokLookSpellID)
     static bool IsIdentityDeeper(ObjectGuid::LowType aID, ROWOWIdentityFacts const& a, int32 aStep, ObjectGuid::LowType bID, ROWOWIdentityFacts const& b, int32 bStep);
@@ -5164,7 +5227,9 @@ private:
 
     // The rest of the RO battle port (ROWOW_Battle.cpp), with rAthena's function names
     ROWOWDamage InitializeWeaponData(Unit const* src, Unit const* target, uint16 skillID, uint16 skillLevel, int32 wflag) const; // initialize_weapon_data
-    bool IsAttackCritical(ROWOWDamage& wd, Unit* src, Unit const* target, uint16 skillID, uint16 skillLevel, bool firstCall); // is_attack_critical (ends Auto Counter)
+    // is_attack_critical (ends Auto Counter).  MW-DEV4 30-M5: chanceOut (GM .ro meta, MetaCritChancePreview) gets the final chance and nothing is rolled
+    // or ended
+    bool IsAttackCritical(ROWOWDamage& wd, Unit* src, Unit const* target, uint16 skillID, uint16 skillLevel, bool firstCall, int32* chanceOut = nullptr);
     bool IsAttackHitting(ROWOWDamage& wd, Unit* src, Unit* target, uint16 skillID, uint16 skillLevel, bool firstCall); // is_attack_hitting
     bool AttackIgnoresDef(ROWOWDamage& wd, Unit* src, Unit const* target, uint16 skillID, uint16 skillLevel, bool isRightHand); // attack_ignores_def
     int32 IsAttackPiercing(ROWOWDamage& wd, Unit* src, Unit const* target, uint16 skillID, uint16 skillLevel, bool isRightHand); // is_attack_piercing

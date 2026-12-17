@@ -908,6 +908,7 @@ ROWOWDamage ROWOWMod::BattleCalcAttack(int32 attackType, Unit* src, Unit* target
             d.DmgLv = ROWOW_ATK_NONE;
             return d;
     }
+    MetaPetDamage(src, d); // MW-DEV4 30-M5 (Meta 17 PetDamagePct): a player's homunculus's or mercenary's damage x its master's factor, before the miss test
     if (d.Damage + d.Damage2 < 1)
     {
         // Miss/Absorbed
@@ -1727,9 +1728,11 @@ ROWOWDamage ROWOWMod::BattleCalcMiscAttack(Unit* src, Unit* target, uint16 skill
     return md;
 }
 
-bool ROWOWMod::IsAttackCritical(ROWOWDamage& wd, Unit* src, Unit const* target, uint16 skillID, uint16 skillLevel, bool firstCall)
+bool ROWOWMod::IsAttackCritical(ROWOWDamage& wd, Unit* src, Unit const* target, uint16 skillID, uint16 skillLevel, bool firstCall, int32* chanceOut)
 {
-    // is_attack_critical
+    // is_attack_critical.  MW-DEV4 30-M5: with chanceOut (GM .ro meta) the final chance is given, nothing rolled and Auto Counter not ended
+    if (chanceOut != nullptr)
+        *chanceOut = 0;
     if (firstCall == false)
         return wd.Type == ROWOW_DMG_CRITICAL;
 
@@ -1781,8 +1784,11 @@ bool ROWOWMod::IsAttackCritical(ROWOWDamage& wd, Unit* src, Unit const* target, 
             // A normal attack under the Auto Counter status is Auto Counter's
             if (sc == nullptr || sc->HasSCE(ROWOW_SC_AUTOCOUNTER) == false)
                 break;
-            PlayScriptLook(src, ROWOW_SCRIPT_LOOK_EFFECT, "AUTOCOUNTER"); // clif_specialeffect(src, EF_AUTOCOUNTER, AREA)
-            StatusChangeEnd(src, ROWOW_SC_AUTOCOUNTER);
+            if (chanceOut == nullptr)
+            {
+                PlayScriptLook(src, ROWOW_SCRIPT_LOOK_EFFECT, "AUTOCOUNTER"); // clif_specialeffect(src, EF_AUTOCOUNTER, AREA)
+                StatusChangeEnd(src, ROWOW_SC_AUTOCOUNTER);
+            }
             [[fallthrough]];
         case ROWOW_SKILL_KN_AUTOCOUNTER:
             if (BattleConfig.AutoCounterType != 0 && (BattleConfig.AutoCounterType & GetBattleObjectType(*sstatus)) != 0)
@@ -1799,6 +1805,14 @@ bool ROWOWMod::IsAttackCritical(ROWOWDamage& wd, Unit* src, Unit const* target, 
     }
     if (target->IsPlayer() == true && tstatus->Bonus.CriticalDef != 0)
         cri = cri * (100 - tstatus->Bonus.CriticalDef) / 100;
+    // MW-DEV4 30-M5 (Meta 42 CritChanceTakenPts): the target's points (per mille: 1 point = 10) after every attacker term, its LUK and bCriticalDef, so
+    // it shifts the final chance as the core's does
+    cri += MetaCritTakenTerm(target);
+    if (chanceOut != nullptr)
+    {
+        *chanceOut = cri;
+        return false;
+    }
     return int32(urand(0, 999)) < cri;
 }
 

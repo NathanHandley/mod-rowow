@@ -1164,6 +1164,9 @@ void ROWOWMod::StatusCalcBLMain(Unit const* unit, ROWOWStatus const& baseStatus,
         status.AspdRate = StatusCalcAspdRate(unit, sc, status.WeaponType, b.AspdRate);
         // Absolute ASPD % modifiers
         amotion = amotion * status.AspdRate / 1000;
+        // MW-DEV4 30-M5 (Meta 8 AttackSpeedPct): attack speed x the factor (the motion / it), after the ASPD rate and before Free Cast, the fixed-ASPD
+        // statuses (which override it, as in rAthena) and the cap (the 190 ASPD cap holds).  Here only, so applied once (the core skips 8 in a form)
+        amotion = MetaAttackMotion(unit, amotion);
         // Free Cast while casting: increases amotion to reduce ASPD to the corresponding absolute percentage for each level (overriding other
         // adjustments)
         ROWOWSkillUnitData const* ud = unit->CustomData.Get<ROWOWSkillUnitData>("ROWOWSkillUnitData");
@@ -1250,6 +1253,7 @@ void ROWOWMod::StatusCalcBL(Unit* unit, std::bitset<ROWOW_SCB_MAX> flag)
             StatusCalcBLMain(player, identity->BaseStatus, GetStatusChange(unit), identity->Status);
         player->UpdateMaxHealth();
         player->UpdateMaxPower(POWER_RO_SP);
+        RefreshFormRegenForMaxSP(player, *identity); // MW-DEV4 30-M5: the regen amounts from the unit's (Meta 35/36) SP maximum
         player->SetAttackTime(BASE_ATTACK, uint32(identity->Status.AttackDelay));
         SendROStatusToClient(player);
     }
@@ -1263,9 +1267,11 @@ void ROWOWMod::StatusCalcBL(Unit* unit, std::bitset<ROWOW_SCB_MAX> flag)
         StatusCalcBLMain(creature, *baseStatus, GetStatusChange(unit), mobStatus->Status);
         if (mobStatus->Status.MaxHP != oldMaxHP && oldMaxHP != 0)
         {
-            creature->SetMaxHealth(mobStatus->Status.MaxHP);
-            if (creature->GetHealth() > mobStatus->Status.MaxHP) // !FIXME: Should perhaps a status_zap should be issued?
-                creature->SetHealth(mobStatus->Status.MaxHP);
+            // MW-DEV4 30-M5: a player's follower's with its master's Meta 48 (so its health is never cut to the unscaled maximum on the way)
+            uint32 const maxHP = IsROFollower(creature) == true ? FollowerMetaMaxHP(creature, mobStatus->Status.MaxHP) : mobStatus->Status.MaxHP;
+            creature->SetMaxHealth(maxHP);
+            if (creature->GetHealth() > maxHP) // !FIXME: Should perhaps a status_zap should be issued?
+                creature->SetHealth(maxHP);
         }
         creature->SetAttackTime(BASE_ATTACK, uint32(mobStatus->Status.AttackDelay));
         if (IsROFollower(creature) == true)

@@ -341,6 +341,10 @@ namespace
                     hp += hp * j / 100;
                     sp += sp * j / 100;
                 }
+                // MW-DEV4 30-M5 (Meta 40 RestorationPowerPct, Q8): the SP the pitcher restores, the caster's factor after its own bonuses and before the
+                // target's.  The only true SP restore of mod-rowow's skills (Soul Change is an exchange, Soul Drain and bSPGainValue are kill gains,
+                // Spell Breaker and Absorb Spirit Spheres take it from a target, Magic Rod absorbs a spell)
+                sp = ROWOW->MetaSPRestore(sd, sp);
             }
             else
             {
