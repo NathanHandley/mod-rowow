@@ -306,6 +306,16 @@ void ROWOWMod::ApplyFollowerMaxHealth(Creature* md, uint32 roMaxHP)
         md->SetHealth(maxHP);
 }
 
+int32 ROWOWMod::MetaCritChancePreview(Unit* attacker, Unit const* target)
+{
+    if (attacker == nullptr || target == nullptr || GetROStatus(attacker) == nullptr || GetROStatus(target) == nullptr)
+        return 0;
+    ROWOWDamage wd;
+    int32 chance = 0;
+    IsAttackCritical(wd, attacker, target, 0, 0, true, &chance);
+    return chance;
+}
+
 void ROWOWMod::ReassertFollowersMaxHealth(Player* sd)
 {
     // H1 fallback (Q3): after the core's pass over the controlled units (it ran before the hook), each follower's max HP as RO and 48 make it

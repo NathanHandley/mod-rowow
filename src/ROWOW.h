@@ -3759,6 +3759,9 @@ public:
     uint32 FollowerMetaMaxHP(Unit const* md, uint32 maxHP) const;
     void ApplyFollowerMaxHealth(Creature* md, uint32 roMaxHP);
     void ReassertFollowersMaxHealth(Player* sd);
+    // MW-DEV4 30-M5, GM .ro meta: is_attack_critical's final chance (per mille, before the roll; Meta 42 in it unless inside a MetaReadsOffScope) of
+    // attacker's normal attack on target, with no side effect (Auto Counter is not ended); 0 where it returns before the chance
+    int32 MetaCritChancePreview(Unit* attacker, Unit const* target);
     // The depth key (research 15e 3.3, research 32 D1513): the step, base level, job level, an adult job before a Baby job, then the lower identity ID.
     // True when a is deeper than b.  The placement's and (MW-DEV chunk R2, D534) the look fallback's (GetWorldIdentityRagnarokLookSpellID)
     static bool IsIdentityDeeper(ObjectGuid::LowType aID, ROWOWIdentityFacts const& a, int32 aStep, ObjectGuid::LowType bID, ROWOWIdentityFacts const& b, int32 bStep);
@@ -5219,7 +5222,9 @@ private:
 
     // The rest of the RO battle port (ROWOW_Battle.cpp), with rAthena's function names
     ROWOWDamage InitializeWeaponData(Unit const* src, Unit const* target, uint16 skillID, uint16 skillLevel, int32 wflag) const; // initialize_weapon_data
-    bool IsAttackCritical(ROWOWDamage& wd, Unit* src, Unit const* target, uint16 skillID, uint16 skillLevel, bool firstCall); // is_attack_critical (ends Auto Counter)
+    // is_attack_critical (ends Auto Counter).  MW-DEV4 30-M5: chanceOut (GM .ro meta, MetaCritChancePreview) gets the final chance and nothing is rolled
+    // or ended
+    bool IsAttackCritical(ROWOWDamage& wd, Unit* src, Unit const* target, uint16 skillID, uint16 skillLevel, bool firstCall, int32* chanceOut = nullptr);
     bool IsAttackHitting(ROWOWDamage& wd, Unit* src, Unit* target, uint16 skillID, uint16 skillLevel, bool firstCall); // is_attack_hitting
     bool AttackIgnoresDef(ROWOWDamage& wd, Unit* src, Unit const* target, uint16 skillID, uint16 skillLevel, bool isRightHand); // attack_ignores_def
     int32 IsAttackPiercing(ROWOWDamage& wd, Unit* src, Unit const* target, uint16 skillID, uint16 skillLevel, bool isRightHand); // is_attack_piercing
