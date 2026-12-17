@@ -4468,7 +4468,8 @@ public:
 
     // MW-DEV4 30-M5 (Lane RO; 30M5-PLAN 5): GM .ro meta, the Meta vector as mod-rowow reads it, in exact numbers for the rig (no sampling).  Memory
     // only; every line also goes to the server log.  "with" is the live number, "without" the same functions again with every mod-rowow Meta read at 0
-    // on this thread (ROWOWMod::MetaReadsOffScope; the status's without pass is put back at once).  The subject is the selected player (or you):
+    // on this thread (ROWOWMod::MetaReadsOffScope; the status's without pass is put back at once); a subcommand's "without" (and the status's
+    // amotion_no8) is factor-only: just the one stat it names at 0, so a held 51-56 is on both sides.  The subject is the selected player (or you):
     //   .ro meta                       per read id total:read:live (read: what mod-rowow reads, 0 out of the form), the stats, ASPD, max HP and SP, the
     //                                  regen amounts and the Meta tick's, run speed, the followers' max HP and the last follower attack (17)
     //   .ro meta cast <skill> <lv>     cast time: skill_castfix + unit_skilluse_id2's switch (not skill_castfix_sc: no Suffragium used up), x 9
@@ -4537,7 +4538,7 @@ public:
                 int32 delayWithout = 0;
                 int32 cooldownWithout = 0;
                 {
-                    ROWOWMod::MetaReadsOffScope off;
+                    ROWOWMod::MetaReadsOffScope off(MW_META_STAT_ABILITY_COOLDOWN_PCT);
                     delayWithout = ROWOW->SkillDelayFix(player, skillID, level);
                     cooldownWithout = ROWOW->PCSkillCooldown(player, skillID, level);
                 }
@@ -4551,7 +4552,7 @@ public:
                 int32 healWithout = 0;
                 int32 undeadWithout = 0;
                 {
-                    ROWOWMod::MetaReadsOffScope off;
+                    ROWOWMod::MetaReadsOffScope off(MW_META_STAT_HEALING_DONE_PCT);
                     healWithout = ROWOW->SkillCalcHeal(player, player, skillID, level, true);
                     undeadWithout = ROWOW->SkillCalcHeal(player, player, skillID, level, false);
                 }
@@ -4574,7 +4575,7 @@ public:
                 int32 const with = ROWOW->MetaCritChancePreview(other, player);
                 int32 without = 0;
                 {
-                    ROWOWMod::MetaReadsOffScope off;
+                    ROWOWMod::MetaReadsOffScope off(MW_META_STAT_CRIT_CHANCE_TAKEN_PTS);
                     without = ROWOW->MetaCritChancePreview(other, player);
                 }
                 ROWOWStatus const* ostatus = ROWOW->GetROStatus(other);
@@ -4593,7 +4594,7 @@ public:
             int64 const ms = words.size() >= 3 ? std::max<int64>(1, strtoll(std::string(words[2]).c_str(), nullptr, 10)) : 10000;
             int64 durationWithout = ms;
             {
-                ROWOWMod::MetaReadsOffScope off;
+                ROWOWMod::MetaReadsOffScope off(MW_META_STAT_TARGETED_EFFECT_DURATION_PCT);
                 durationWithout = ROWOW->MetaTargetedDuration(player, other, ms, ROWOW_SCSTART_NONE);
             }
             say(fmt::format("rometa {} sc status={} type={} debuff={} enemy={} resist_hostile={} resist_noavoid={} resist_self={} total45={} duration_base={} "
@@ -4623,12 +4624,18 @@ public:
         ROWOWStatus const withBase = identity->BaseStatus;
         ROWOWStatus const withStatus = identity->Status;
         ROWOWStatus offStatus = withStatus;
+        int32 amotionNo8 = withStatus.AttackMotion;
         if (identity->IsInForm == true)
         {
             {
                 ROWOWMod::MetaReadsOffScope off;
                 ROWOW->CalculateIdentityStatus(player, *identity);
                 offStatus = identity->Status;
+            }
+            {
+                ROWOWMod::MetaReadsOffScope off(MW_META_STAT_ATTACK_SPEED_PCT);
+                ROWOW->CalculateIdentityStatus(player, *identity);
+                amotionNo8 = identity->Status.AttackMotion;
             }
             identity->BaseStatus = withBase;
             identity->Status = withStatus;
@@ -4649,9 +4656,11 @@ public:
             raiseCosts += fmt::format("{}{}", statIndex == 0 ? "" : ",", ROWOW->PCNeedStatusPoint(*identity, statIndex, 1));
         say(fmt::format("rometa {} stats base={} with={} without={} bonus={} meta={} raisecost={}", name, six(identity->Stats), six(withStatus.Stats),
             six(offStatus.Stats), six(bonus), six(meta), raiseCosts));
-        say(fmt::format("rometa {} aspd amotion_with={} amotion_without={} adelay_with={} adelay_without={} attacktime={} aspd_with={} aspd_without={}", name,
-            withStatus.AttackMotion, offStatus.AttackMotion, withStatus.AttackDelay, offStatus.AttackDelay, player->GetAttackTime(BASE_ATTACK),
-            (2000 - withStatus.AttackMotion) / 10, (2000 - offStatus.AttackMotion) / 10));
+        say(fmt::format("rometa {} aspd amotion_with={} amotion_without={} amotion_no8={} adelay_with={} adelay_without={} attacktime={} aspd_with={} "
+            "aspd_without={} cri_with={} cri_without={} hit_with={} hit_without={} flee_with={} flee_without={} total8={}", name, withStatus.AttackMotion,
+            offStatus.AttackMotion, amotionNo8, withStatus.AttackDelay, offStatus.AttackDelay, player->GetAttackTime(BASE_ATTACK),
+            (2000 - withStatus.AttackMotion) / 10, (2000 - offStatus.AttackMotion) / 10, withStatus.Critical, offStatus.Critical, withStatus.Hit,
+            offStatus.Hit, withStatus.Flee, offStatus.Flee, ROWOW->MetaTotal(player, MW_META_STAT_ATTACK_SPEED_PCT)));
         say(fmt::format("rometa {} hpsp maxhp_ro={} maxhp_unit={} maxhp_without={} maxsp_ro={} maxsp_unit={} maxsp_without={} formmaxsp={} regenhp_with={} "
             "regenhp_without={} regensp_with={} regensp_without={} skillregensp_with={} skillregensp_without={} matk_with={}-{} matk_without={}-{} run_rate={}",
             name, withStatus.MaxHP, player->GetMaxHealth(), offStatus.MaxHP, withStatus.MaxSP, player->GetMaxPower(POWER_RO_SP), offStatus.MaxSP,

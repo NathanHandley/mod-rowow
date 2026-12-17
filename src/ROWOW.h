@@ -3728,7 +3728,8 @@ public:
     // MetaTargetedDuration, 35/36 FormMaxSP and RefreshFormRegenForMaxSP, 11/12 UpdateMetaRegen; OnROMetaBonusChanged the hook's handler
     struct MetaReadsOffScope
     {
-        MetaReadsOffScope();
+        // only: that one stat at 0 (the GM print's factor-only "without"), MW_META_STAT_NONE every stat
+        explicit MetaReadsOffScope(MWMetaStat only = MW_META_STAT_NONE);
         ~MetaReadsOffScope();
         MetaReadsOffScope(MetaReadsOffScope const&) = delete;
         MetaReadsOffScope& operator=(MetaReadsOffScope const&) = delete;

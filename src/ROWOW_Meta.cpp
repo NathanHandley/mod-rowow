@@ -34,24 +34,28 @@ using namespace std;
 
 namespace
 {
-    // The GM print's "without" pass (.ro meta): while above 0 on this thread every read here answers 0 (memory only; never on another map's thread)
+    // The GM print's "without" pass (.ro meta): while above 0 on this thread every read here (or only MetaReadsOffStat's, when not 0) answers 0
+    // (memory only; never on another map's thread).  Not nested with different stats (the print opens one at a time)
     thread_local int32 MetaReadsOffDepth = 0;
+    thread_local uint8 MetaReadsOffStat = MW_META_STAT_NONE;
 }
 
-ROWOWMod::MetaReadsOffScope::MetaReadsOffScope()
+ROWOWMod::MetaReadsOffScope::MetaReadsOffScope(MWMetaStat only)
 {
     ++MetaReadsOffDepth;
+    MetaReadsOffStat = uint8(only);
 }
 
 ROWOWMod::MetaReadsOffScope::~MetaReadsOffScope()
 {
     --MetaReadsOffDepth;
+    MetaReadsOffStat = MW_META_STAT_NONE;
 }
 
 float ROWOWMod::MetaTotal(Unit const* unit, MWMetaStat stat) const
 {
     // The player's total as the core worked it out (caps and the PvP scale applied: RO never clamps), in the RO form only
-    if (MetaReadsOffDepth > 0 || unit == nullptr || unit->IsPlayer() == false)
+    if ((MetaReadsOffDepth > 0 && (MetaReadsOffStat == MW_META_STAT_NONE || MetaReadsOffStat == uint8(stat))) || unit == nullptr || unit->IsPlayer() == false)
         return 0.f;
     Player const* player = unit->ToPlayer();
     float const total = player->GetMetaBonus(stat);
