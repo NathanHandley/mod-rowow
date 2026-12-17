@@ -795,6 +795,9 @@ void ROWOWMod::RefreshWorldIdentityLook(Player* player, bool isArriving /*= fals
     // character's first update there takes the look's display back, before any client is sent the other (UpdateWorldIdentity)
     if (isArriving == true)
         state->IsArrivalCheckPending = true;
+    // MW-DEV4 66g-2 (66g2-PLAN 3.1): the core's shown identity world from the look just decided, before the display refreshes below; on the arrival too,
+    // so the first create any client gets on the new map carries its fields
+    ReportShownIdentityWorld(player);
 
     // The EverQuest look's own display (mod-everquest's, dressed in the character's gear), should anything have set another under it
     if (state->LookEverQuestSpellID != 0 && hasByHandLook == false)
@@ -837,6 +840,22 @@ void ROWOWMod::RefreshWorldIdentityLook(Player* player, bool isArriving /*= fals
     // MW-DEV chunk 18.32 (1832-PLAN W12): the "world identity:" line, mode 1 only and on change (fix batch S2: DEBUG, and the flip applied)
     if (state->Mode == ROWOW_WORLD_IDENTITY_MODE_OUT_OF_COMBAT)
         LogWorldIdentityLook(player, world, worldIdentity, isCombatLookApplied);
+}
+
+void ROWOWMod::ReportShownIdentityWorld(Player* player)
+{
+    // MW-DEV4 66g-2 (66g2-PLAN 3.2, 3.5; 66e design E12, Rev 2 S1; Q1 agreed with Lane CoH): the world whose identity the character shows, reporting the
+    // look that is ON.  The Ragnarok look is on (its illusion, no look put on by hand over it): Midgard.  Off: back to Azeroth only while the shown world
+    // is still Midgard, our own claim; never Norrath (mod-everquest's, which sets 5 and releases only 5: 66f) and never 0 over another module's world.
+    // Under rule G3 the look shows only on an RO map, so no per-viewer answer is needed (no OnPlayerGetViewerLookWorld: 3.5)
+    if (player == nullptr)
+        return;
+    ROWOWWorldIdentityState const* state = GetWorldIdentityState(player);
+    bool const isRagnarokLookOn = state->LookIllusionSpellID != 0 && state->HasByHandLook == false;
+    if (isRagnarokLookOn)
+        player->SetShownIdentityWorld(MW_WORLD_MIDGARD);
+    else if (player->GetShownIdentityWorld() == MW_WORLD_MIDGARD)
+        player->SetShownIdentityWorld(MW_WORLD_AZEROTH);
 }
 
 Aura* ROWOWMod::AddWorldIdentityAura(Player* player, uint32 spellID)

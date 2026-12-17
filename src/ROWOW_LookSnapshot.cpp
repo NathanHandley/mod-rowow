@@ -23,8 +23,9 @@
 //   display: GetIdentityLookIllusionSpellID(player, false), its weapon and shield as GetIllusionDisplayIDForPlayer draws them; mount look off),
 //   u8 hairStyle, u8 hairColor (the identity's, mod_rowow_head's keys), u16 clothColor (0: RO identities have no cloth palette yet),
 //   u8 slotCount 6, u8 slotStride 8, then per slot in the order 0, 1, 2, 14, 15, 16 (66g-1's Midgard look slots):
-//   u8 lookSlot, u8 source (0 worn, 1 applied look: 66g-2, never written by v1, 2 hidden by HiddenLookMask), u16 viewKey (GetMidgardLookViewKey),
-//   u32 itemEntry (0 when empty or hidden).
+//   u8 lookSlot, u8 source (0 worn, 1 applied look, 2 hidden), u16 viewKey (GetMidgardLookViewKey), u32 itemEntry (0 when empty or hidden).
+//   MW-DEV4 66g-2 (66g2-PLAN 2.5): source 1 is now written (world 1's applied look, the format unchanged: v1 reserved it), and 2 means a hidden slot on
+//   the core (HiddenLookMask is retired).
 //
 // Threads: built and written on the thread that owns the player (its save, its teleport, the form's end); the last bytes written are the player's own
 // CustomData entry.  The character list's read runs on the world thread (OnPlayerCharEnumLooks)
@@ -35,6 +36,7 @@
 #include "ItemTemplate.h"
 #include "Log.h"
 #include "MWWorlds.h"
+#include "ObjectMgr.h"
 #include "Player.h"
 #include "QueryResult.h"
 #include "Timer.h"
@@ -57,7 +59,7 @@ namespace
     };
 
     constexpr uint8 ROWOWLookSourceWorn = 0;
-    constexpr uint8 ROWOWLookSourceApplied = 1;  // 66g-2: never written by v1
+    constexpr uint8 ROWOWLookSourceApplied = 1;  // MW-DEV4 66g-2: world 1's applied look
     constexpr uint8 ROWOWLookSourceHidden = 2;
 
     // The last bytes written for the character this session, so an unchanged look is not written again (lost at logout: the next session's first
@@ -190,23 +192,31 @@ bool ROWOWMod::BuildLookSnapshot(Player* player, std::vector<uint8>& bytes, std:
     bytes.push_back(ROWOWLookSnapshotSlotStride);
     for (uint8 slot : ROWOWLookSnapshotSlots)
     {
-        // R8b wears the RO gear in the stock slot.  Only a Midgard-world RO item counts (G3); anything else is an empty slot.  An item whose visual
-        // slot the equipment window hides (HiddenLookMask, by its own positions: a costume by its costume bit) is source 2, with no item
+        // R8b wears the RO gear in the stock slot.  Only a Midgard-world RO item counts (G3); anything else is an empty slot.  MW-DEV4 66g-2 (66g2-PLAN
+        // 2.5; D804, D805): a hidden slot of world 1 (or a worn item taking any hidden slot, IsLookHidden) is source 2, with no item; else world 1's
+        // applied look is source 1 (a weapon or shield look only over a worn one); else the worn item, source 0
         uint8 source = ROWOWLookSourceWorn;
         uint16 viewKey = 0;
         uint32 itemEntry = 0;
         Item* item = player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot);
         ItemTemplate const* proto = item != nullptr ? item->GetTemplate() : nullptr;
         ROWOWItem const* roItem = proto != nullptr && proto->World == MW_WORLD_MIDGARD ? GetROItemByItemTemplateID(proto->ItemId) : nullptr;
-        if (roItem != nullptr)
+        MWAppliedLook const look = player->GetAppliedLook(MW_WORLD_MIDGARD, slot);
+        bool const isWeaponSlot = slot == EQUIPMENT_SLOT_MAINHAND || slot == EQUIPMENT_SLOT_OFFHAND;
+        ItemTemplate const* appliedProto = look.hidden == false && look.item != 0 && (isWeaponSlot == false || roItem != nullptr)
+            ? sObjectMgr->GetItemTemplate(look.item) : nullptr;
+        if (look.hidden == true || (roItem != nullptr && IsLookHidden(player, roItem->Locations) == true))
+            source = ROWOWLookSourceHidden;
+        else if (appliedProto != nullptr)
         {
-            if (IsLookHidden(player, roItem->Locations) == true)
-                source = ROWOWLookSourceHidden;
-            else
-            {
-                itemEntry = proto->ItemId;
-                viewKey = GetMidgardLookViewKey(GetMidgardLookKey(proto, slot), slot);
-            }
+            source = ROWOWLookSourceApplied;
+            itemEntry = appliedProto->ItemId;
+            viewKey = GetMidgardLookViewKey(GetMidgardLookKey(appliedProto, slot), slot);
+        }
+        else if (roItem != nullptr)
+        {
+            itemEntry = proto->ItemId;
+            viewKey = GetMidgardLookViewKey(GetMidgardLookKey(proto, slot), slot);
         }
         bytes.push_back(slot);
         bytes.push_back(source);

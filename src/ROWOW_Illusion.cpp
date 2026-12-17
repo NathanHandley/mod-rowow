@@ -19,7 +19,10 @@
 #include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "Item.h"
+#include "ItemTemplate.h"
 #include "Log.h"
+#include "MWAppearance.h"
+#include "ObjectMgr.h"
 #include "Opcodes.h"
 #include "Player.h"
 #include "QueryResult.h"
@@ -54,6 +57,42 @@ uint32 ROWOWMod::GetWeaponSpriteLookKey(uint8 weaponType)
     for (size_t i = 0; i < spriteTypeIDs.size() && i < 3; i++)
         key |= (spriteTypeIDs[i] & 0xFF) << (16 - 8 * i);
     return key;
+}
+
+uint32 ROWOWMod::GetIllusionWeaponSpriteTypeID(ROWOWIllusion const& illusion, uint8 weaponType)
+{
+    // MW-DEV4 66g-2: the search GetIllusionDisplayIDForPlayer makes (the type's sprites in order, the first this job draws), shared with
+    // IsMidgardLookOfferedTo so a weapon look is offered exactly where it is drawn (D807, Q21)
+    if (weaponType >= ROWOW_WEAPON_TYPE_MAX)
+        return 0;
+    for (uint32 weaponSpriteTypeID : WeaponSpriteTypeIDsByWeaponType[weaponType])
+        if (illusion.DisplayIDsByKey.find(ROWOWIllusion::GetIllusionDisplayKey(weaponSpriteTypeID, 0)) != illusion.DisplayIDsByKey.end())
+            return weaponSpriteTypeID;
+    return 0;
+}
+
+bool ROWOWMod::IsMidgardLookOfferedTo(Player const* player, ItemTemplate const* proto, uint8 slot) const
+{
+    // MW-DEV4 66g-2 (66g2-PLAN 1; D807, Q21; research 20: "a job without a sprite for the type is not offered it"): headgear and garment always.  The
+    // weapon and shield by the illusion of the job sprite the character shows in Midgard (the picked sprite job, else the job of the identity in use),
+    // on foot, in its RO gender: GetIdentityLookIllusionSpellID's choice.  Memory only (the handler's contract): the identity as loaded, never
+    // GetIdentity (which loads one on a first call); not loaded, or no job yet: offered (Q6: the draw falls back, and a character with no Ragnarok
+    // character yet keeps the whole tab)
+    if (slot != EQUIPMENT_SLOT_MAINHAND && slot != EQUIPMENT_SLOT_OFFHAND)
+        return true;
+    ROWOWIdentity const* identity = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+    if (identity == nullptr || identity->IsLoaded == false || identity->AreRowsLoaded == false)
+        return true;
+    uint32 const illusionSpellID = GetIdentityLookIllusionSpellID(player, GetIdentityLookJob(player, *identity), false);
+    auto illusionIter = IllusionsBySpellID.find(illusionSpellID);
+    if (illusionSpellID == 0 || illusionIter == IllusionsBySpellID.end())
+        return true;
+    ROWOWIllusion const& illusion = illusionIter->second;
+    // The shield: any type draws on a job that holds shields (the draw falls back among the four, GetIllusionDisplayIDForPlayer)
+    if (slot == EQUIPMENT_SLOT_OFFHAND)
+        return illusion.ShieldTypeIDs.empty() == false;
+    ROWOWItem const* roItem = proto != nullptr ? GetROItemByItemTemplateID(proto->ItemId) : nullptr;
+    return roItem != nullptr && roItem->IsWeapon == true && GetIllusionWeaponSpriteTypeID(illusion, roItem->WeaponType) != 0;
 }
 
 void ROWOWMod::LoadIllusionData()
@@ -250,17 +289,17 @@ uint32 ROWOWMod::GetIllusionDisplayIDForPlayer(Player* player, ROWOWIllusion con
     uint32 weaponTypeID = 0;
     if (isInROForm == true)
     {
+        // MW-DEV4 66g-2 (66g2-PLAN 2.3; D804, D805, Q20, Q21): world 1's weapon slot.  Hidden: no weapon drawn.  Applied: drawn only over a worn RO weapon,
+        // as the applied item's type, falling back to the worn one's when this job has no sprite for it (the job changed since the apply)
+        MWAppliedLook const weaponLook = player->GetAppliedLook(MW_WORLD_MIDGARD, EQUIPMENT_SLOT_MAINHAND);
         ROWOWItem const* roWeapon = GetROItem(GetIdentityEquippedItem(player, ROWOW_EQUIP_POSITION_HAND_R));
-        if (roWeapon != nullptr && roWeapon->IsWeapon == true && roWeapon->WeaponType < ROWOW_WEAPON_TYPE_MAX)
+        if (weaponLook.hidden == false && roWeapon != nullptr && roWeapon->IsWeapon == true && roWeapon->WeaponType < ROWOW_WEAPON_TYPE_MAX)
         {
-            for (uint32 weaponSpriteTypeID : WeaponSpriteTypeIDsByWeaponType[roWeapon->WeaponType])
-            {
-                if (illusion.DisplayIDsByKey.find(ROWOWIllusion::GetIllusionDisplayKey(weaponSpriteTypeID, 0)) != illusion.DisplayIDsByKey.end())
-                {
-                    weaponTypeID = weaponSpriteTypeID;
-                    break;
-                }
-            }
+            ROWOWItem const* appliedWeapon = weaponLook.item != 0 ? GetROItemByItemTemplateID(weaponLook.item) : nullptr;
+            if (appliedWeapon != nullptr && appliedWeapon->IsWeapon == true)
+                weaponTypeID = GetIllusionWeaponSpriteTypeID(illusion, appliedWeapon->WeaponType);
+            if (weaponTypeID == 0)
+                weaponTypeID = GetIllusionWeaponSpriteTypeID(illusion, roWeapon->WeaponType);
         }
     }
     else
@@ -281,11 +320,18 @@ uint32 ROWOWMod::GetIllusionDisplayIDForPlayer(Player* player, ROWOWIllusion con
     uint32 shieldTypeID = 0;
     Item* offHandItem = nullptr;
     bool isShield = false;
+    uint32 appliedShieldItemID = 0;
     if (isInROForm == true)
     {
         offHandItem = GetIdentityEquippedItem(player, ROWOW_EQUIP_POSITION_HAND_L);
         ROWOWItem const* roOffHand = GetROItem(offHandItem);
         isShield = roOffHand != nullptr && roOffHand->IsArmor == true;
+        // MW-DEV4 66g-2 (66g2-PLAN 2.3): world 1's shield slot.  Hidden: no shield drawn.  Applied (only over a worn RO shield, D805): its type first
+        MWAppliedLook const shieldLook = player->GetAppliedLook(MW_WORLD_MIDGARD, EQUIPMENT_SLOT_OFFHAND);
+        if (shieldLook.hidden == true)
+            isShield = false;
+        else if (isShield == true)
+            appliedShieldItemID = shieldLook.item;
     }
     else
     {
@@ -295,10 +341,16 @@ uint32 ROWOWMod::GetIllusionDisplayIDForPlayer(Player* player, ROWOWIllusion con
     if (isShield == true && illusion.ShieldTypeIDs.empty() == false)
     {
         uint32 wantedShieldTypeID = ROWOW_RO_SHIELD_TYPE_SHIELD;
-        auto itemVisualIter = ItemVisualsByItemID.find(offHandItem->GetEntry());
-        if (itemVisualIter != ItemVisualsByItemID.end() && itemVisualIter->second.VisualType == ROWOW_ITEM_VISUAL_TYPE_SHIELD
-            && itemVisualIter->second.ViewID >= ROWOW_RO_SHIELD_TYPE_GUARD && itemVisualIter->second.ViewID <= ROWOW_RO_SHIELD_TYPE_MIRROR_SHIELD)
-            wantedShieldTypeID = itemVisualIter->second.ViewID;
+        for (uint32 shieldItemID : { appliedShieldItemID, offHandItem->GetEntry() })
+        {
+            auto itemVisualIter = shieldItemID != 0 ? ItemVisualsByItemID.find(shieldItemID) : ItemVisualsByItemID.end();
+            if (itemVisualIter != ItemVisualsByItemID.end() && itemVisualIter->second.VisualType == ROWOW_ITEM_VISUAL_TYPE_SHIELD
+                && itemVisualIter->second.ViewID >= ROWOW_RO_SHIELD_TYPE_GUARD && itemVisualIter->second.ViewID <= ROWOW_RO_SHIELD_TYPE_MIRROR_SHIELD)
+            {
+                wantedShieldTypeID = itemVisualIter->second.ViewID;
+                break;
+            }
+        }
         uint32 candidateShieldTypeIDs[5] = { wantedShieldTypeID, ROWOW_RO_SHIELD_TYPE_SHIELD, ROWOW_RO_SHIELD_TYPE_GUARD, ROWOW_RO_SHIELD_TYPE_BUCKLER,
             ROWOW_RO_SHIELD_TYPE_MIRROR_SHIELD };
         for (uint32 candidateShieldTypeID : candidateShieldTypeIDs)
@@ -480,6 +532,35 @@ void ROWOWMod::RefreshIllusionHeadgear(Player* player, ROWOWIllusion const* illu
         for (uint8 i = 0; i < 3; ++i)
             if ((costumeSpots & (1 << i)) != 0)
                 wantedSpellIDs[i] = costumeSpellIDs[i];
+
+        // MW-DEV4 66g-2 (66g2-PLAN 2.1; 66e design 6.4; D706, D713, D804): then world 1's applied looks, over the worn items and costumes (not on a
+        // nocostume map).  Each sets its slot and every head slot it covers, as a costume does: its aura at its own visual's spot, every other spot it
+        // writes none.  The slots are Head 0, Neck 1 and Shoulders 2, the spots' own order
+        MWAppearanceHandler const* midgardHandler = MWAppearance::GetHandler(MW_WORLD_MIDGARD);
+        for (uint8 lookSlot = EQUIPMENT_SLOT_HEAD; lookSlot <= EQUIPMENT_SLOT_SHOULDERS && isNoCostume == false; ++lookSlot)
+        {
+            MWAppliedLook const look = player->GetAppliedLook(MW_WORLD_MIDGARD, lookSlot);
+            if (look.hidden == true || look.item == 0)
+                continue;
+            auto itemVisualIter = ItemVisualsByItemID.find(look.item);
+            if (itemVisualIter == ItemVisualsByItemID.end() || itemVisualIter->second.VisualType < ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_TOP
+                || itemVisualIter->second.VisualType > ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_LOW)
+                continue;
+            uint8 const spotIndex = itemVisualIter->second.VisualType - ROWOW_ITEM_VISUAL_TYPE_HEADGEAR_TOP;
+            uint32 writtenSpots = (1u << lookSlot) | (1u << spotIndex);
+            if (midgardHandler != nullptr)
+                writtenSpots |= midgardHandler->GetCoveredSlotMask(sObjectMgr->GetItemTemplate(look.item), lookSlot);
+            for (uint8 i = 0; i < 3; ++i)
+                if ((writtenSpots & (1u << i)) != 0)
+                    wantedSpellIDs[i] = 0;
+            auto spellIter = HeadgearSpellIDsByKey.find(GetHeadgearKey(itemVisualIter->second.ViewID, itemVisualIter->second.VisualType, illusion->IsMale));
+            if (spellIter != HeadgearSpellIDsByKey.end())
+                wantedSpellIDs[spotIndex] = spellIter->second;
+        }
+        // A hidden slot draws nothing, whatever covers it (D804)
+        for (uint8 lookSlot = EQUIPMENT_SLOT_HEAD; lookSlot <= EQUIPMENT_SLOT_SHOULDERS; ++lookSlot)
+            if (player->GetAppliedLook(MW_WORLD_MIDGARD, lookSlot).hidden == true)
+                wantedSpellIDs[lookSlot] = 0;
     }
     else if (illusion != nullptr && (IsWorldIdentityLookAura(player, illusion->SpellID) == true || GetWorldIdentityState(player)->LookSpellIDBeingAdded == illusion->SpellID))
     {
@@ -585,7 +666,19 @@ void ROWOWMod::RefreshIllusionGarment(Player* player, ROWOWIllusion const* illus
     // The garment aura wanted: in the RO form's illusion, the robe of the garment worn, a costume garment over the garment (RO's clif_changelook
     // LOOK_ROBE, the costume's view first)
     uint32 wantedSpellID = 0;
-    if (illusion != nullptr && IsInROForm(player) == true)
+    // MW-DEV4 66g-2 (66g2-PLAN 2.2; D804, D713): world 1's garment slot first.  Hidden: no garment.  Applied (not on a nocostume map): its type-6 view
+    MWAppliedLook const garmentLook = illusion != nullptr && IsInROForm(player) == true ? player->GetAppliedLook(MW_WORLD_MIDGARD, EQUIPMENT_SLOT_BACK) : MWAppliedLook();
+    if (illusion != nullptr && IsInROForm(player) == true && garmentLook.hidden == false && garmentLook.item != 0 && HasMapFlag(player, "nocostume") == false)
+    {
+        auto itemVisualIter = ItemVisualsByItemID.find(garmentLook.item);
+        if (itemVisualIter != ItemVisualsByItemID.end() && itemVisualIter->second.VisualType == ROWOW_ITEM_VISUAL_TYPE_GARMENT)
+        {
+            auto spellIter = GarmentSpellIDsByKey.find(GetGarmentKey(itemVisualIter->second.ViewID, illusion->IsMale));
+            if (spellIter != GarmentSpellIDsByKey.end())
+                wantedSpellID = spellIter->second;
+        }
+    }
+    if (wantedSpellID == 0 && garmentLook.hidden == false && illusion != nullptr && IsInROForm(player) == true)
     {
         for (uint32 garmentPosition : { ROWOW_EQUIP_POSITION_COSTUME_GARMENT, ROWOW_EQUIP_POSITION_GARMENT })
         {
