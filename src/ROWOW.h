@@ -534,17 +534,6 @@ enum ROWOWExpSource : uint8
 #define ROWOW_UNEQUIP_ASKED                         8
 #define ROWOW_UNEQUIP_IN_PLACE                      16
 
-// The visual slots the equipment window can hide (ROWOWIdentity::HiddenLookMask, Nathan 2026-11-18): each is one slot's own, so a hidden costume shows
-// the item under it, and a hidden item still shows its costume
-#define ROWOW_HIDDEN_LOOK_HEAD_TOP                  0x01
-#define ROWOW_HIDDEN_LOOK_HEAD_MID                  0x02
-#define ROWOW_HIDDEN_LOOK_HEAD_LOW                  0x04
-#define ROWOW_HIDDEN_LOOK_GARMENT                   0x08
-#define ROWOW_HIDDEN_LOOK_COSTUME_HEAD_TOP          0x10
-#define ROWOW_HIDDEN_LOOK_COSTUME_HEAD_MID          0x20
-#define ROWOW_HIDDEN_LOOK_COSTUME_HEAD_LOW          0x40
-#define ROWOW_HIDDEN_LOOK_COSTUME_GARMENT           0x80
-
 // What pc_isequip says of equipping an item (e_ITEM_EQUIP_ACK)
 #define ROWOW_EQUIP_ACK_OK                          0
 #define ROWOW_EQUIP_ACK_FAIL                        1
@@ -2182,10 +2171,10 @@ struct ROWOWStartItem
 // effect since 18.24c (D622, D747: what they unlocked is free or closed for every character); HasMidgardPathfinder, HasMidgardWayfarer and
 // HasMidgardWorldwalker stay as plain queries (Wayfarer is the Ragnarok Secondary lock from 18.24a)
 #define ROWOW_ACHIEVEMENT_MIDGARD_PATHFINDER              5300 // Base level 10
-#define ROWOW_ACHIEVEMENT_MIDGARD_WAYFARER                5301 // Base level 30 (the Ragnarok Secondary lock from 18.24a)
+#define ROWOW_ACHIEVEMENT_MIDGARD_WAYFARER                5301 // Base level 50 (Nathan 2026-12-09 Q1: "granted at base level 50 achieved on a Ragnarok Job")
 #define ROWOW_ACHIEVEMENT_MIDGARD_WORLDWALKER             5302 // A Transcendent second job at Job level 70
 #define ROWOW_ACHIEVEMENT_MIDGARD_PATHFINDER_BASE_LEVEL   10
-#define ROWOW_ACHIEVEMENT_MIDGARD_WAYFARER_BASE_LEVEL     30
+#define ROWOW_ACHIEVEMENT_MIDGARD_WAYFARER_BASE_LEVEL     50 // MW-DEV4 GC1 (T280): was 30, the converter's text says Base level 50; the lock it was for is dropped (D10)
 // Midgard Worldwalker is no Base level's (Nathan 2026-11-11, was Base level 90): a Transcendent second job (Lord Knight .. Gypsy, their Peco forms
 // too) at its max Job level, 70 (IsMidgardWorldwalkerJob)
 
@@ -2369,7 +2358,6 @@ struct ROWOWIdentity : public DataMap::Base
     bool IsAutolootEnabled = false; // A monster's drops the character has the loot priority on go into its bags when they fit (Options > Interface > Ragnarok, .ro autoloot; MobDropAutoloot)
     bool IsWarcraftHPRegen = true; // HP Regen Type (Options > Interface > Ragnarok, .ro hpregen; UpdateNaturalRegen): Warcraft's out of combat regen, or RO's natural regen
     bool IsFiveSecondRuleSPRegen = true; // The five second rule SP regen on top of RO's (Options > Interface > Ragnarok, .ro spregen; UpdateNaturalRegen)
-    uint8 HiddenLookMask = 0; // The visual slots whose items aren't drawn on the sprite (the equipment window's hide buttons, .ro hidelook; ROWOW_HIDDEN_LOOK_*)
     std::map<uint8, uint32> ActionsByButton; // The RO form's own action bars (packed action and type, as SMSG_ACTION_BUTTONS sends them)
     bool AreActionsChanged = false;
     // The RO equipment worn, in world equipment's container (ROWOW_WorldEquipment.cpp): its index.  MW-DEV4 round 33 D17 (Nathan's D17 correction, 2026-12-16):
@@ -3044,6 +3032,12 @@ public:
     // RO illusions: while one is the player's transform, the player shows its display for the weapon and shield held
     ROWOWIllusion const* GetActiveIllusion(Player* player) const;
     uint32 GetIllusionDisplayIDForPlayer(Player* player, ROWOWIllusion const& illusion) const;
+    // MW-DEV4 66g-2 (66g2-PLAN 2.3): the first sprite type of an RO weapon type's list the illusion has a display for (holding no shield), 0 for none
+    static uint32 GetIllusionWeaponSpriteTypeID(ROWOWIllusion const& illusion, uint8 weaponType);
+    // MW-DEV4 66g-2 (66g2-PLAN 1; D807, Q21, Q6): world 1's IsLookOfferedTo.  A weapon look only where the Midgard job sprite has a display for its type, a
+    // shield look only for a job that holds shields, every other slot always; with no RO job yet, yes.  Memory only (the identity as loaded, never
+    // GetIdentity): the player's own thread
+    bool IsMidgardLookOfferedTo(Player const* player, ItemTemplate const* proto, uint8 slot) const;
     // MW-DEV4 chunk 66g-1 (66e design E4, D807): a weapon type's look key, its sprite list (the choices GetIllusionDisplayIDForPlayer tries, in order),
     // so types drawn alike share it; 0 for a type no job has a sprite for (fist, instrument, whip, book) or none.  A constant table: any thread
     static uint32 GetWeaponSpriteLookKey(uint8 weaponType);
@@ -3068,8 +3062,11 @@ public:
     // in the slot in use and none picked), that job's illusion (mod_rowow_illusion's JobKey and its spell, in the character's gender; the Peco's
     // "_riding" one only when the job shown has one), and the head every slot shares (GetIdentityLookHeadSpellID, a hidden aura RefreshIllusionHead keeps)
     ROWOWJob const* GetIdentityLookJob(Player* player);
+    // MW-DEV4 66g-2 (66g2-PLAN 1, build notes): the same choice on an identity already loaded, for a reader that may not create or load it (const)
+    ROWOWJob const* GetIdentityLookJob(Player const* player, ROWOWIdentity const& identity) const;
     std::string GetIdentityLookJobKey(Player* player); // "" with none
     uint32 GetIdentityLookIllusionSpellID(Player* player, bool isRiding); // 0 with none
+    uint32 GetIdentityLookIllusionSpellID(Player const* player, ROWOWJob const* job, bool isRiding) const; // MW-DEV4 66g-2: ... of a job already chosen (const)
     uint32 GetIdentityLookHeadSpellID(Player* player); // 0 with none
     bool HasJobIllusion(ROWOWJob const* job, bool isMale) const; // The job has a sprite in the gender (a Bard's has no female one)
     // MW-DEV4 chunk 18.16 (ROWOW_LookSnapshot.cpp; Integrator ruling 2026-12-15, Lane Two's SCOPE-D4 v1): the Midgard look snapshot for character
@@ -3098,9 +3095,9 @@ public:
     bool SetSpriteJob(Player* player, int32 jobID); // .ro spritejob: -1 for the job of the slot in use; false when it isn't one to pick
     bool SetPecoMountLook(Player* player, bool isEnabled); // .ro pecomount: the Peco shown in a ground mount's place out of Midgard, or the mount as it is
     bool SetAutoloot(Player* player, bool isEnabled); // .ro autoloot: a monster's drops straight into the bags, or on the ground
-    bool SetHiddenLooks(Player* player, uint8 hiddenLookMask); // .ro hidelook: the visual slots whose items aren't drawn
-    bool IsLookHidden(Player* player, uint32 equipPositions); // An item worn at these positions isn't drawn (a visual slot it takes is hidden)
-    void SendHiddenLooksToClient(Player* player); // ROWOWLOOKHIDE
+    // An item worn at these positions isn't drawn: a look slot it takes is hidden.  MW-DEV4 66g-2 (66g2-PLAN 2.4; G7 server half): world 1's hidden
+    // slots on the core (Player::GetAppliedLook), which replace HiddenLookMask, .ro hidelook and ROWOWLOOKHIDE
+    bool IsLookHidden(Player* player, uint32 equipPositions);
     bool SetRegenOptions(Player* player, Optional<bool> isWarcraftHPRegen, Optional<bool> isFiveSecondRuleSPRegen); // .ro hpregen and .ro spregen
     void SendSpriteJobsToClient(Player* player);
 
@@ -3284,7 +3281,7 @@ public:
     // The Midgard achievements (see ROWOW_ACHIEVEMENT_MIDGARD_*).  The three Has functions tell whether the character has earned the achievement,
     // nothing else (false too while the achievement isn't in the server's Achievement.dbc).  No effect since 18.24c (D622); repurposed later
     bool HasMidgardPathfinder(Player const* player) const; // Base level 10
-    bool HasMidgardWayfarer(Player const* player) const; // Base level 30 (the Ragnarok Secondary lock from 18.24a)
+    bool HasMidgardWayfarer(Player const* player) const; // Base level 50; a plain query (the Secondary lock from 18.24a is dropped, D10)
     bool HasMidgardWorldwalker(Player const* player) const; // Transcendent second job at Job level 70
     uint32 GetHighestBaseLevel(Player* player); // The highest Base level of the character's made identities (MW-DEV R2: the summaries; 0 with none)
     bool IsMidgardWorldwalkerJob(uint16 jobID, uint32 jobLevel) const; // A Transcendent second job at its max Job level (70)
@@ -3436,6 +3433,9 @@ public:
     void RefreshWorldIdentityMount(Player* player, bool isPecoShown); // The WoW mount's model hidden while the Peco is shown in its place, and back after
     bool IsWorldIdentityLookAura(Player const* player, uint32 spellID) const; // An aura an identity put on (client hidden)
     void RefreshWorldIdentityLook(Player* player, bool isArriving = false); // The look of the identity for the world the character is in, put on (and any other it put on taken off); isArriving: on its way onto a map, before any client is sent the character
+    // MW-DEV4 66g-2 (66g2-PLAN 3.2; Q1 agreed with Lane CoH): the core's shown identity world, from the last look refresh: Midgard while the Ragnarok look
+    // is on; with it off, Azeroth only while the shown world is still Midgard (never 5, never 0 over another module's world)
+    void ReportShownIdentityWorld(Player* player);
     Aura* AddWorldIdentityAura(Player* player, uint32 spellID); // A look's aura: client hidden, on a dead character too
     void UpdateWorldIdentity(Player* player, uint32 diffInMS); // Once a second: the look, and the client told of any change
     void SendWorldIdentityToClient(Player* player, bool isForced); // ROWOWIDENT

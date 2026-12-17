@@ -1494,8 +1494,8 @@ void ROWOWMod::LoadIdentityCharacter(Player* player, ROWOWIdentity& identity)
     identity.IsAutolootEnabled = false;
     identity.IsWarcraftHPRegen = true;
     identity.IsFiveSecondRuleSPRegen = true;
-    identity.HiddenLookMask = 0;
-    if (QueryResult result = CharacterDatabase.Query("SELECT `slot`, `zeny`, `hair_style`, `hair_color`, `sprite_job`, `peco_mount_look`, `autoloot`, `hp_regen_type`, `sp_regen_rule`, `hidden_looks` FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid))
+    // MW-DEV4 66g-2 (66g2-PLAN 7; O-292 b): `hidden_looks` is no longer read or written (world 1's hidden slots on the core replace it; the column stays)
+    if (QueryResult result = CharacterDatabase.Query("SELECT `slot`, `zeny`, `hair_style`, `hair_color`, `sprite_job`, `peco_mount_look`, `autoloot`, `hp_regen_type`, `sp_regen_rule` FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid))
     {
         Field* fields = result->Fetch();
         summaries->RecordedPick = uint8(std::clamp<uint32>(fields[0].Get<uint8>(), 1, ROWOW_IDENTITY_SLOT_COUNT));
@@ -1513,7 +1513,6 @@ void ROWOWMod::LoadIdentityCharacter(Player* player, ROWOWIdentity& identity)
         identity.IsAutolootEnabled = fields[6].Get<uint8>() != 0;
         identity.IsWarcraftHPRegen = fields[7].Get<uint8>() == 0;
         identity.IsFiveSecondRuleSPRegen = fields[8].Get<uint8>() != 0;
-        identity.HiddenLookMask = fields[9].Get<uint8>();
     }
 }
 
@@ -1732,10 +1731,10 @@ std::string ROWOWMod::GetIdentityCharacterRowInsert(ROWOWIdentity const& identit
     // MW-DEV chunk W4 (W4-PLAN section 4): SaveIdentityCharacterColumns' first row, also AppendCharacterZeny's, so a first row is the same either way (the
     // head only once shared; the slot left to its default)
     return Acore::StringFormat("INSERT INTO `mod_rowow_identity_character` (`guid`, `zeny`, `hair_style`, `hair_color`, `sprite_job`, `peco_mount_look`, `autoloot`, "
-        "`hp_regen_type`, `sp_regen_rule`, `hidden_looks`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {})", identity.CharacterGUID, zeny,
+        "`hp_regen_type`, `sp_regen_rule`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {})", identity.CharacterGUID, zeny,
         identity.IsHairShared == true ? identity.HairStyle : 0, identity.IsHairShared == true ? identity.HairColor : 0, identity.SpriteJobID,
         identity.IsPecoMountLookEnabled == true ? 1 : 0, identity.IsAutolootEnabled == true ? 1 : 0, identity.IsWarcraftHPRegen == true ? 0 : 1,
-        identity.IsFiveSecondRuleSPRegen == true ? 1 : 0, identity.HiddenLookMask);
+        identity.IsFiveSecondRuleSPRegen == true ? 1 : 0); // MW-DEV4 66g-2: no `hidden_looks` (its DEFAULT 0 for a first row)
 }
 
 void ROWOWMod::AppendCharacterZeny(Player* player, ROWOWIdentity const& identity, CharacterDatabaseTransaction trans) const
@@ -1880,16 +1879,20 @@ bool ROWOWMod::HasJobIllusion(ROWOWJob const* job, bool isMale) const
 
 ROWOWJob const* ROWOWMod::GetIdentityLookJob(Player* player)
 {
+    return GetIdentityLookJob(player, *GetIdentity(player));
+}
+
+ROWOWJob const* ROWOWMod::GetIdentityLookJob(Player const* player, ROWOWIdentity const& identity) const
+{
     // The job picked, while it's one the character has been and has a sprite in its gender (a gender change may leave it without one); else the job of
-    // the slot in use.  A picked job is shown whatever slot is in use, one with no identity yet too
-    ROWOWIdentity* identity = GetIdentity(player);
-    if (identity->SpriteJobID >= 0 && identity->JobHistoryJobIDs.find(uint16(identity->SpriteJobID)) != identity->JobHistoryJobIDs.end())
+    // the slot in use.  A picked job is shown whatever slot is in use, one with no identity yet too.  MW-DEV4 66g-2: the identity given (const, no load)
+    if (identity.SpriteJobID >= 0 && identity.JobHistoryJobIDs.find(uint16(identity.SpriteJobID)) != identity.JobHistoryJobIDs.end())
     {
-        ROWOWJob const* spriteJob = GetJob(uint16(identity->SpriteJobID));
+        ROWOWJob const* spriteJob = GetJob(uint16(identity.SpriteJobID));
         if (HasJobIllusion(spriteJob, ROWOWGetOwnGender(player) == GENDER_MALE) == true)
             return spriteJob;
     }
-    return identity->Exists == true ? GetJob(identity->JobID) : nullptr;
+    return identity.Exists == true ? GetJob(identity.JobID) : nullptr;
 }
 
 std::string ROWOWMod::GetIdentityLookJobKey(Player* player)
@@ -1900,9 +1903,13 @@ std::string ROWOWMod::GetIdentityLookJobKey(Player* player)
 
 uint32 ROWOWMod::GetIdentityLookIllusionSpellID(Player* player, bool isRiding)
 {
+    return GetIdentityLookIllusionSpellID(player, GetIdentityLookJob(player), isRiding);
+}
+
+uint32 ROWOWMod::GetIdentityLookIllusionSpellID(Player const* player, ROWOWJob const* job, bool isRiding) const
+{
     // The look's job in the character's gender: riding its Peco, the job's mounted body (R9.5; the converter's job key with "_riding") when the job
-    // shown has one (a Knight shown as a Swordman rides unseen: the Swordman on foot)
-    ROWOWJob const* job = GetIdentityLookJob(player);
+    // shown has one (a Knight shown as a Swordman rides unseen: the Swordman on foot).  MW-DEV4 66g-2: the job given (const)
     if (job == nullptr)
         return 0;
     bool isMale = ROWOWGetOwnGender(player) == GENDER_MALE;
@@ -2033,51 +2040,28 @@ bool ROWOWMod::SetRegenOptions(Player* player, Optional<bool> isWarcraftHPRegen,
     return true;
 }
 
-bool ROWOWMod::SetHiddenLooks(Player* player, uint8 hiddenLookMask)
-{
-    // The equipment window's hide buttons (.ro hidelook, Nathan 2026-11-18): the visual slots whose items aren't drawn on the sprite, as WoW's Show Helm
-    // hides a helm (RefreshIllusionHeadgear, RefreshIllusionGarment, RefreshIllusionHatEffects), for everyone.  The character's own choice, shared by
-    // its save slots as autoloot is
-    ROWOWIdentity* identity = GetIdentity(player);
-    if (IsEnabled == false || HasAnyIdentity(player, *identity) == false)
-        return false;
-    if (hiddenLookMask != identity->HiddenLookMask)
-    {
-        identity->HiddenLookMask = hiddenLookMask;
-        // Its row is there once an identity has been saved (every save writes it too); MW-DEV chunk R2's fix batch: else made now (SaveIdentityCharacterColumns)
-        SaveIdentityCharacterColumns(*identity, "`hidden_looks` = VALUES(`hidden_looks`)"); // MW-DEV R2 fix batch (R2-REVIEW S1): an upsert
-        RefreshIllusionDisplay(player);
-    }
-    SendHiddenLooksToClient(player);
-    return true;
-}
-
 bool ROWOWMod::IsLookHidden(Player* player, uint32 equipPositions)
 {
-    static std::pair<uint32, uint8> const HiddenLookBitsByPosition[] =
+    // MW-DEV4 66g-2 (66g2-PLAN 2.4; D804, Q9; O-292 b; G7 server half): world 1's hidden slots on the core (the wardrobe's Midgard hide, 66h/66i) replace
+    // HiddenLookMask.  Each head or garment position, normal or costume, is its look slot by R8b's table (GetROEquipGroupOfLocations, one position at a
+    // time: given several it answers only the first), so a hidden slot hides the item and the costume in it alike.  An item taking several slots (a
+    // helm over the upper and middle headgear) is hidden by any of them, as before
+    static uint32 const LookPositions[] =
     {
-        { ROWOW_EQUIP_POSITION_HEAD_TOP, ROWOW_HIDDEN_LOOK_HEAD_TOP }, { ROWOW_EQUIP_POSITION_HEAD_MID, ROWOW_HIDDEN_LOOK_HEAD_MID },
-        { ROWOW_EQUIP_POSITION_HEAD_LOW, ROWOW_HIDDEN_LOOK_HEAD_LOW }, { ROWOW_EQUIP_POSITION_GARMENT, ROWOW_HIDDEN_LOOK_GARMENT },
-        { ROWOW_EQUIP_POSITION_COSTUME_HEAD_TOP, ROWOW_HIDDEN_LOOK_COSTUME_HEAD_TOP }, { ROWOW_EQUIP_POSITION_COSTUME_HEAD_MID, ROWOW_HIDDEN_LOOK_COSTUME_HEAD_MID },
-        { ROWOW_EQUIP_POSITION_COSTUME_HEAD_LOW, ROWOW_HIDDEN_LOOK_COSTUME_HEAD_LOW }, { ROWOW_EQUIP_POSITION_COSTUME_GARMENT, ROWOW_HIDDEN_LOOK_COSTUME_GARMENT },
+        ROWOW_EQUIP_POSITION_HEAD_TOP, ROWOW_EQUIP_POSITION_HEAD_MID, ROWOW_EQUIP_POSITION_HEAD_LOW, ROWOW_EQUIP_POSITION_GARMENT,
+        ROWOW_EQUIP_POSITION_COSTUME_HEAD_TOP, ROWOW_EQUIP_POSITION_COSTUME_HEAD_MID, ROWOW_EQUIP_POSITION_COSTUME_HEAD_LOW, ROWOW_EQUIP_POSITION_COSTUME_GARMENT,
     };
-    uint8 hiddenLookMask = GetIdentity(player)->HiddenLookMask;
-    if (hiddenLookMask == 0)
+    if (player == nullptr)
         return false;
-    // An item taking several slots (a helm over the upper and middle headgear) is hidden by any of them, as the window shows it in each
-    for (auto const& [position, hiddenLookBit] : HiddenLookBitsByPosition)
-        if ((equipPositions & position) != 0 && (hiddenLookMask & hiddenLookBit) != 0)
+    for (uint32 position : LookPositions)
+    {
+        if ((equipPositions & position) == 0)
+            continue;
+        uint8 const lookSlot = GetROEquipGroupOfLocations(position);
+        if (lookSlot < MW_APPEARANCE_SLOTS && player->GetAppliedLook(MW_WORLD_MIDGARD, lookSlot).hidden == true)
             return true;
+    }
     return false;
-}
-
-void ROWOWMod::SendHiddenLooksToClient(Player* player)
-{
-    // ROWOWLOOKHIDE: "<the hidden visual slots, ROWOW_HIDDEN_LOOK_* bits>", for the equipment window's hide buttons.  Sent with ROWOWSPRITE, and
-    // whenever it changes
-    WorldPacket data;
-    ChatHandler::BuildChatPacket(data, CHAT_MSG_SYSTEM, LANG_ADDON, nullptr, nullptr, fmt::format("ROWOWLOOKHIDE\t{}", GetIdentity(player)->HiddenLookMask));
-    player->SendDirectMessage(&data);
 }
 
 void ROWOWMod::SendSpriteJobsToClient(Player* player)
@@ -2103,7 +2087,6 @@ void ROWOWMod::SendSpriteJobsToClient(Player* player)
     WorldPacket data;
     ChatHandler::BuildChatPacket(data, CHAT_MSG_SYSTEM, LANG_ADDON, nullptr, nullptr, addonMessage);
     player->SendDirectMessage(&data);
-    SendHiddenLooksToClient(player);
 }
 
 void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
@@ -2334,12 +2317,13 @@ void ROWOWMod::SaveIdentity(Player* player, CharacterDatabaseTransaction trans, 
     // ... with the head, the job sprite picked and the options, which they share too.  MW-DEV chunk R2 (D527, K9): never the slot picked: an upsert of
     // every other column, so an old row keeps its slot byte for byte and a first row takes the column's default (1).  MW-DEV chunk R3 (R3-PLAN P9, Q2):
     // nothing writes the slot tables; only the character delete removes a deleted character's rows (DeleteCharacterIdentityRows)
-    trans->Append("INSERT INTO `mod_rowow_identity_character` (`guid`, `zeny`, `hair_style`, `hair_color`, `sprite_job`, `peco_mount_look`, `autoloot`, `hp_regen_type`, `sp_regen_rule`, "
-        "`hidden_looks`) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON DUPLICATE KEY UPDATE `zeny` = VALUES(`zeny`), `hair_style` = VALUES(`hair_style`), `hair_color` = "
+    // MW-DEV4 66g-2 (66g2-PLAN 7): `hidden_looks` is left out (never written again; its DEFAULT 0 for a first row, an old row keeps its unread bits)
+    trans->Append("INSERT INTO `mod_rowow_identity_character` (`guid`, `zeny`, `hair_style`, `hair_color`, `sprite_job`, `peco_mount_look`, `autoloot`, `hp_regen_type`, `sp_regen_rule`"
+        ") VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}) ON DUPLICATE KEY UPDATE `zeny` = VALUES(`zeny`), `hair_style` = VALUES(`hair_style`), `hair_color` = "
         "VALUES(`hair_color`), `sprite_job` = VALUES(`sprite_job`), `peco_mount_look` = VALUES(`peco_mount_look`), `autoloot` = VALUES(`autoloot`), `hp_regen_type` = "
-        "VALUES(`hp_regen_type`), `sp_regen_rule` = VALUES(`sp_regen_rule`), `hidden_looks` = VALUES(`hidden_looks`)",
+        "VALUES(`hp_regen_type`), `sp_regen_rule` = VALUES(`sp_regen_rule`)",
         player->GetGUID().GetCounter(), identity->Zeny, identity->HairStyle, identity->HairColor, identity->SpriteJobID, identity->IsPecoMountLookEnabled == true ? 1 : 0,
-        identity->IsAutolootEnabled == true ? 1 : 0, identity->IsWarcraftHPRegen == true ? 0 : 1, identity->IsFiveSecondRuleSPRegen == true ? 1 : 0, identity->HiddenLookMask);
+        identity->IsAutolootEnabled == true ? 1 : 0, identity->IsWarcraftHPRegen == true ? 0 : 1, identity->IsFiveSecondRuleSPRegen == true ? 1 : 0);
     identity->IsZenyShared = true;
     identity->IsHairShared = identity->HairStyle != 0;
     ROWOWPosition const& savePoint = identity->SavePoint;
@@ -3678,7 +3662,6 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     bool isAutolootEnabled = identity->IsAutolootEnabled;
     bool isWarcraftHPRegen = identity->IsWarcraftHPRegen;
     bool isFiveSecondRuleSPRegen = identity->IsFiveSecondRuleSPRegen;
-    uint8 hiddenLookMask = identity->HiddenLookMask;
     player->CustomData.Erase("ROWOWIdentity");
     identity = player->CustomData.GetDefault<ROWOWIdentity>("ROWOWIdentity");
     identity->IsLoaded = true;
@@ -3699,7 +3682,6 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     identity->IsAutolootEnabled = isAutolootEnabled;
     identity->IsWarcraftHPRegen = isWarcraftHPRegen;
     identity->IsFiveSecondRuleSPRegen = isFiveSecondRuleSPRegen;
-    identity->HiddenLookMask = hiddenLookMask;
     // MW-DEV chunk R3 (R3-PLAN N13; R3-DESIGN-CHECK M2, S1): before a made identity's rows are read, everything queued for the character is written (the
     // save above when this identity was just put away, a shared head's UPDATE, a GM placement commit): one waited commit (FlushCharacterWrites, not a
     // drain of the whole queue).  A Midgard round trip puts the same identity away and reads it back within seconds

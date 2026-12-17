@@ -15,17 +15,20 @@
 //  along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 // MW-DEV4 chunk 66g-1 (66g-PLAN 2.1; 66e design E4, E8, E15, D706, D801, D807): world 1's (Midgard) appearance handler on the core's 66c registry, so
-// Ragnarok items are learned (the core's binding sites, the store test and the first-login pass) and listed by .appearance list.  Drawing the applied
-// looks, consuming costume pieces and retiring HiddenLookMask are 66g-2 (core 66e and 66d): IsLookOfferedTo, the previews and OnAppliedLooksChanged
-// keep the core's defaults here.  Rule G3: an RO item is a look of Midgard only (this handler answers only Midgard-world items, and the core's stock
-// handler refuses every Midgard-world item, Q-L6).
+// Ragnarok items are learned (the core's binding sites, the store test and the first-login pass) and listed by .appearance list.  Rule G3: an RO item is
+// a look of Midgard only (this handler answers only Midgard-world items, and the core's stock handler refuses every Midgard-world item, Q-L6).
+//
+// MW-DEV4 66g-2 (66g2-PLAN 1; G7 server half): of the four virtuals 66g-1 left at the core's defaults, IsLookOfferedTo and OnAppliedLooksChanged are
+// answered here; GetPreviewValue (0: the client uses Item.dbc) and BuildPreviewBody (nothing: "Shown when you are in Midgard", D815 step 3) keep the
+// defaults on purpose (E19; a sprite builder is a later row).  The applied and hidden slots are drawn on the sprite by ROWOW_Illusion.cpp, read by
+// IsLookHidden (ROWOW_Identity.cpp, which retires HiddenLookMask) and the 18.16 snapshot (ROWOW_LookSnapshot.cpp, source 1)
 //
 // Slots (E8): the stock EQUIPMENT_SLOT_* R8b wears RO gear in (ROWOW_WorldEquipment.cpp's slot table, GetROEquipGroupOfLocations): upper headgear
 // Head 0, middle Neck 1, lower Shoulders 2, garment Back 14, weapon Main Hand 15, shield Off Hand 16.
 //
 // Threads: every answer is a lookup over the RO item rows (ItemsByItemTemplateID, LoadStatusData) and the item looks (ItemVisualsByItemID,
 // LoadIllusionData), both loaded once in OnStartup before any session exists and only read after (no lock).  Registered from OnAfterConfigLoad,
-// before those loads: nothing asks a handler before a player loads
+// before those loads: nothing asks a handler before a player loads.  IsLookOfferedTo and OnAppliedLooksChanged also read the player: its own thread
 
 #include "Item.h"
 #include "ItemTemplate.h"
@@ -108,6 +111,22 @@ namespace
                 return false;
             return ROWOW->ItemDBIsRestricted(item, &ROWOWItem::IsNoTrade) == true && ROWOW->ItemDBIsRestricted(item, &ROWOWItem::IsNoMail) == true &&
                 ROWOW->ItemDBIsRestricted(item, &ROWOWItem::IsNoAuction) == true;
+        }
+
+        // MW-DEV4 66g-2 (D807, Q21, Q6): a weapon look only where the Midgard job sprite draws its type, a shield look only for a job that holds shields;
+        // with no RO job yet, yes.  Asked by the apply, the outfit use and the list (66e-2); memory only
+        bool IsLookOfferedTo(Player const* player, ItemTemplate const* proto, uint8 slot) const override
+        {
+            return ROWOW->IsMidgardLookOfferedTo(player, proto, slot);
+        }
+
+        // MW-DEV4 66g-2 (66e design 6.3, E17): while an RO illusion is on, the sprite redrawn from the applied rows now (any cause: apply, outfit, GM).
+        // Memory only: RefreshIllusionDisplay writes no database and makes no class switch (its hidden dummy auras and SetDisplayId are memory); the
+        // 18.16 snapshot is written at the next save, logout or trip off the RO world, never here
+        void OnAppliedLooksChanged(Player* player, uint32 /*changedSlots*/, uint8 /*cause*/) override
+        {
+            if (player != nullptr && ROWOW->GetActiveIllusion(player) != nullptr)
+                ROWOW->RefreshIllusionDisplay(player);
         }
 
         char const* GetSlotName(uint8 slot) const override
