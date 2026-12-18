@@ -488,6 +488,7 @@ void ROWOWMod::StatusCalcBLFollower(Creature* md, ROWOWMobStatus* mobStatus)
 {
     // The end of status_calc_bl_ for a homunculus or mercenary: what its battle status sets on the creature
     ROWOWStatus const& status = mobStatus->Status;
+    ApplyFollowerMaxHealth(md, status.MaxHP); // MW-DEV4 30-M5: RO's max HP x the master's Meta 48 (the spawn's and every refresh's last word)
     md->SetMaxPower(POWER_MANA, status.MaxSP);
     if (md->GetPower(POWER_MANA) > status.MaxSP)
         md->SetPower(POWER_MANA, status.MaxSP);
@@ -503,8 +504,12 @@ void ROWOWMod::FollowerRefreshStatus(Player* sd, ROWOWFollower& fd)
     md->CustomData.GetDefault<ROWOWMobBaseStatus>("ROWOWMobBaseStatus")->Status = fd.BaseStatus;
     md->SetLevel(uint8(std::clamp<uint32>(fd.BaseStatus.Level, 1, 255)));
     StatusCalcBL(md, std::bitset<ROWOW_SCB_MAX>().set());
-    md->SetCreateHealth(md->GetMaxHealth());
-    md->SetStatFlatModifier(UNIT_MOD_HEALTH, BASE_VALUE, float(md->GetMaxHealth()));
+    // MW-DEV4 30-M5: RO's own max HP, not the unit's (Meta 48 scales only the max health), so the core's Guardian::UpdateMaxHealth never scales a
+    // scaled value
+    ROWOWStatus const* status = GetROStatus(md);
+    uint32 const roMaxHP = status != nullptr ? status->MaxHP : md->GetMaxHealth();
+    md->SetCreateHealth(roMaxHP);
+    md->SetStatFlatModifier(UNIT_MOD_HEALTH, BASE_VALUE, float(roMaxHP));
 }
 
 void ROWOWMod::FollowerSpawn(Player* sd, ROWOWFollower& fd)
@@ -574,7 +579,7 @@ void ROWOWMod::FollowerSpawn(Player* sd, ROWOWFollower& fd)
         HomTakeCoreDespawnVitals(static_cast<ROWOWHomunData&>(fd), owner->IdentityID);
     uint32 hp = fd.HP;
     uint32 sp = fd.SP;
-    md->SetMaxHealth(fd.BaseStatus.MaxHP);
+    ApplyFollowerMaxHealth(md, fd.BaseStatus.MaxHP); // MW-DEV4 30-M5: with the master's Meta 48
     FollowerRefreshStatus(sd, fd);
     md->SetHealth(std::min(hp, md->GetMaxHealth()));
     md->SetPower(POWER_MANA, std::min(sp, md->GetMaxPower(POWER_MANA)));

@@ -1268,7 +1268,7 @@ int32 ROWOWMod::SkillUnitOnPlace(Map* map, ROWOWSkillUnitGroup& group, int32 ind
                 // Overwrite status change with new duration
                 if (sce->TimerTime != 0)
                     StatusChangeStart(ss, bl, type, 10000, sce->Val1 + 1, sce->Val2, sce->Val3, sce->Val4, std::max<int64>(int64(sce->TimerTime) - int64(now), sec),
-                        ROWOW_SCSTART_NORATEDEF);
+                        ROWOW_SCSTART_NORATEDEF | ROWOW_SCSTART_NOMETADURATION); // MW-DEV4 30-M5: the time left was stretched by Meta 47 already
             }
             else
             {

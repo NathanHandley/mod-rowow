@@ -796,6 +796,15 @@ public:
         return ROWOW->IsInROForm(player) == false;
     }
 
+    // MW-DEV4 30-M5 (Lane RO; 30M5-PLAN 3.1): the Meta bonus vector changed.  The core worked out its own numbers first (UpdateAllStats, the speeds, the
+    // controlled units' max health), so in the form RO's status goes again with the new vector (ROWOWMod::OnROMetaBonusChanged).  This script has no
+    // hook list, so PLAYERHOOK_ON_META_BONUS_CHANGED is on with the rest
+    void OnPlayerMetaBonusChanged(Player* player) override
+    {
+        if (ROWOW->IsEnabled == true)
+            ROWOW->OnROMetaBonusChanged(player);
+    }
+
     bool OnPlayerCanUseClassAbilities(Player* player) override
     {
         // The form is an RO job, not the character's class: mod-everquest's class auras stay off it (they came back every 2 s)
@@ -2049,6 +2058,7 @@ public:
             { "producerate", HandleROProduceRateCommand, SEC_GAMEMASTER, Console::No },
             { "units",    HandleROUnitsCommand,  SEC_GAMEMASTER, Console::No },
             { "info",     HandleROInfoCommand,   SEC_GAMEMASTER, Console::No },
+            { "meta",     HandleROMetaCommand,   SEC_GAMEMASTER, Console::No }, // MW-DEV4 30-M5: the Meta reads, exact (memory only)
             { "go",       HandleROGoCommand,     SEC_GAMEMASTER, Console::No },
             { "form",     HandleROFormCommand,   SEC_GAMEMASTER, Console::No },
             { "job",      HandleROJobCommand,    SEC_GAMEMASTER, Console::No },
@@ -4454,6 +4464,232 @@ public:
         }
         handler->SendErrorMessage("Raise which stat: str, agi, vit, int, dex or luk?");
         return false;
+    }
+
+    // MW-DEV4 30-M5 (Lane RO; 30M5-PLAN 5): GM .ro meta, the Meta vector as mod-rowow reads it, in exact numbers for the rig (no sampling).  Memory
+    // only; every line also goes to the server log.  "with" is the live number, "without" the same functions again with every mod-rowow Meta read at 0
+    // on this thread (ROWOWMod::MetaReadsOffScope; the status's without pass is put back at once); a subcommand's "without" (and the status's
+    // amotion_no8) is factor-only: just the one stat it names at 0, so a held 51-56 is on both sides.  The subject is the selected player (or you):
+    //   .ro meta                       per read id total:read:live (read: what mod-rowow reads, 0 out of the form), the stats, ASPD, max HP and SP, the
+    //                                  regen amounts and the Meta tick's, run speed, the followers' max HP and the last follower attack (17)
+    //   .ro meta cast <skill> <lv>     cast time: skill_castfix + unit_skilluse_id2's switch (not skill_castfix_sc: no Suffragium used up), x 9
+    //   .ro meta delay <skill> <lv>    after-cast delay (skill_delayfix) and the per-skill cooldown, x 46
+    //   .ro meta heal <skill> <lv>     skill_calc_heal on the subject, x 5 (and Heal's damage to the undead, unchanged)
+    // With an RO unit selected, the subject is you (the GM's own player) and the selection the other side:
+    //   .ro meta crit                  the selection's normal attack on you: is_attack_critical's final chance (per mille) with and without your 42
+    //   .ro meta sc <status> [ms]      your 45 against the selection's <status> (per 10000; a friendly, an unavoidable and your own: 0), and your 47 on
+    //                                  the duration of <status> you start on the selection (default 10000 ms; LOADED: unchanged)
+    static bool HandleROMetaCommand(ChatHandler* handler, Tail args)
+    {
+        std::vector<std::string_view> words = Acore::Tokenize(args, ' ', false);
+        std::string what = words.empty() == true ? std::string() : std::string(words[0]);
+        std::transform(what.begin(), what.end(), what.begin(), [](unsigned char c) { return char(tolower(c)); });
+        bool const isSelectionOther = what == "crit" || what == "sc";
+        Player* self = handler->GetSession() != nullptr ? handler->GetSession()->GetPlayer() : nullptr;
+        Player* player = isSelectionOther == true ? self : handler->getSelectedPlayerOrSelf();
+        ROWOWIdentity* identity = player != nullptr ? player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+        if (identity == nullptr || identity->IsLoaded == false)
+        {
+            handler->SendErrorMessage("rometa: no RO identity in memory for that player.");
+            return false;
+        }
+        std::string const name = player->GetName();
+        auto say = [handler](std::string const& line)
+        {
+            handler->SendSysMessage(line);
+            LOG_INFO("module.ROWOW", ".ro meta: {}", line);
+        };
+        auto skillArgs = [&](uint16& skillID, uint16& level) -> bool
+        {
+            if (words.size() < 3)
+                return false;
+            std::string const skillName(words[1]);
+            skillID = ROWOW->GetSkillIDByName(skillName);
+            if (skillID == 0 && std::all_of(skillName.begin(), skillName.end(), ::isdigit) == true)
+                skillID = uint16(strtoul(skillName.c_str(), nullptr, 10));
+            level = uint16(std::clamp<unsigned long>(strtoul(std::string(words[2]).c_str(), nullptr, 10), 1, 20));
+            return ROWOW->GetSkill(skillID) != nullptr;
+        };
+
+        if (what == "cast" || what == "delay" || what == "heal")
+        {
+            uint16 skillID = 0;
+            uint16 level = 1;
+            if (skillArgs(skillID, level) == false)
+            {
+                handler->SendErrorMessage("rometa: .ro meta {} <skill name or id> <level>", what);
+                return false;
+            }
+            if (what == "cast")
+            {
+                int32 const base = ROWOW->UnitSkillCastTimeFix(player, player, skillID, level, ROWOW->SkillCastFix(player, skillID, level));
+                Unit* other = handler->getSelectedUnit();
+                if (other == player || other == nullptr)
+                    if (ROWOWHomunData* hd = ROWOW->GetHomunculus(player))
+                        other = ROWOW->GetFollowerCreature(player, *hd);
+                say(fmt::format("rometa {} cast skill={} lv={} base={} with={} without={} total9={} other={} other_with={}", name, skillID, level, base,
+                    ROWOW->MetaCastTime(player, base), base, ROWOW->MetaTotal(player, MW_META_STAT_CAST_TIME_PCT),
+                    other != nullptr ? other->GetName() : std::string("-"), other != nullptr ? ROWOW->MetaCastTime(other, base) : base));
+            }
+            else if (what == "delay")
+            {
+                int32 const delayWith = ROWOW->SkillDelayFix(player, skillID, level);
+                int32 const cooldownWith = ROWOW->PCSkillCooldown(player, skillID, level);
+                int32 delayWithout = 0;
+                int32 cooldownWithout = 0;
+                {
+                    ROWOWMod::MetaReadsOffScope off(MW_META_STAT_ABILITY_COOLDOWN_PCT);
+                    delayWithout = ROWOW->SkillDelayFix(player, skillID, level);
+                    cooldownWithout = ROWOW->PCSkillCooldown(player, skillID, level);
+                }
+                say(fmt::format("rometa {} delay skill={} lv={} delay_with={} delay_without={} cooldown_with={} cooldown_without={} total46={}", name, skillID,
+                    level, delayWith, delayWithout, cooldownWith, cooldownWithout, ROWOW->MetaTotal(player, MW_META_STAT_ABILITY_COOLDOWN_PCT)));
+            }
+            else
+            {
+                int32 const healWith = ROWOW->SkillCalcHeal(player, player, skillID, level, true);
+                int32 const undeadWith = ROWOW->SkillCalcHeal(player, player, skillID, level, false);
+                int32 healWithout = 0;
+                int32 undeadWithout = 0;
+                {
+                    ROWOWMod::MetaReadsOffScope off(MW_META_STAT_HEALING_DONE_PCT);
+                    healWithout = ROWOW->SkillCalcHeal(player, player, skillID, level, true);
+                    undeadWithout = ROWOW->SkillCalcHeal(player, player, skillID, level, false);
+                }
+                say(fmt::format("rometa {} heal skill={} lv={} heal_with={} heal_without={} undead_with={} undead_without={} total5={}", name, skillID, level,
+                    healWith, healWithout, undeadWith, undeadWithout, ROWOW->MetaTotal(player, MW_META_STAT_HEALING_DONE_PCT)));
+            }
+            return true;
+        }
+
+        if (isSelectionOther == true)
+        {
+            Unit* other = handler->getSelectedUnit();
+            if (other == nullptr || other == player || ROWOW->IsROCombatant(other) == false || ROWOW->IsInROForm(player) == false)
+            {
+                handler->SendErrorMessage("rometa: select another RO unit, yourself in the RO form.");
+                return false;
+            }
+            if (what == "crit")
+            {
+                int32 const with = ROWOW->MetaCritChancePreview(other, player);
+                int32 without = 0;
+                {
+                    ROWOWMod::MetaReadsOffScope off(MW_META_STAT_CRIT_CHANCE_TAKEN_PTS);
+                    without = ROWOW->MetaCritChancePreview(other, player);
+                }
+                ROWOWStatus const* ostatus = ROWOW->GetROStatus(other);
+                say(fmt::format("rometa {} crit attacker={} attacker_cri={} cri_with={} cri_without={} term42={} total42={}", name, other->GetName(),
+                    ostatus != nullptr ? ostatus->Critical : 0, with, without, ROWOW->MetaCritTakenTerm(player),
+                    ROWOW->MetaTotal(player, MW_META_STAT_CRIT_CHANCE_TAKEN_PTS)));
+                return true;
+            }
+            int32 const type = words.size() >= 2 ? GetStatusTypeByName(std::string(words[1])) : -1;
+            ROWOWStatusChangeDB const* scdb = type >= 0 ? ROWOW->GetStatusChangeDB(type) : nullptr;
+            if (scdb == nullptr)
+            {
+                handler->SendErrorMessage("rometa: .ro meta sc <status> [ms]");
+                return false;
+            }
+            int64 const ms = words.size() >= 3 ? std::max<int64>(1, strtoll(std::string(words[2]).c_str(), nullptr, 10)) : 10000;
+            int64 durationWithout = ms;
+            {
+                ROWOWMod::MetaReadsOffScope off(MW_META_STAT_TARGETED_EFFECT_DURATION_PCT);
+                durationWithout = ROWOW->MetaTargetedDuration(player, other, ms, ROWOW_SCSTART_NONE);
+            }
+            say(fmt::format("rometa {} sc status={} type={} debuff={} enemy={} resist_hostile={} resist_noavoid={} resist_self={} total45={} duration_base={} "
+                "duration_with={} duration_without={} duration_loaded={} total47={}", name, scdb->Name, type, scdb->Flag[ROWOW_SCF_DEBUFF] == true ? 1 : 0,
+                ROWOW->BattleCheckTarget(other, player, ROWOW_BCT_ENEMY) > 0 ? 1 : 0, ROWOW->MetaDebuffResistChance(other, player, type, ROWOW_SCSTART_NONE),
+                ROWOW->MetaDebuffResistChance(other, player, type, ROWOW_SCSTART_NOAVOID), ROWOW->MetaDebuffResistChance(player, player, type, ROWOW_SCSTART_NONE),
+                ROWOW->MetaTotal(player, MW_META_STAT_DEBUFF_RESIST_PTS), ms, ROWOW->MetaTargetedDuration(player, other, ms, ROWOW_SCSTART_NONE), durationWithout,
+                ROWOW->MetaTargetedDuration(player, other, ms, ROWOW_SCSTART_LOADED), ROWOW->MetaTotal(player, MW_META_STAT_TARGETED_EFFECT_DURATION_PCT)));
+            return true;
+        }
+        if (what.empty() == false)
+        {
+            handler->SendErrorMessage("rometa: .ro meta [cast|delay|heal <skill> <level> | crit | sc <status> [ms]]");
+            return false;
+        }
+
+        // The vector: per id the core's total, what mod-rowow reads (0 out of the form) and whether the engine playing now has it in its world set
+        static uint8 const ids[] = { 3, 4, 5, 7, 8, 9, 10, 11, 12, 17, 35, 36, 40, 41, 42, 43, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56 };
+        std::string vector;
+        for (uint8 id : ids)
+            vector += fmt::format(" {}:{}:{}:{}", id, player->GetMetaBonus(MWMetaStat(id)), ROWOW->MetaTotal(player, MWMetaStat(id)),
+                player->IsMetaStatLiveHere(id) == true ? 1 : 0);
+        say(fmt::format("rometa {} vector form={} formworld={} refreshes={} (id:total:read:live){}", name, identity->IsInForm == true ? 1 : 0,
+            uint32(player->GetGameFormWorld()), identity->MetaBonusRefreshes, vector));
+
+        // The status without Meta: CalculateIdentityStatus again with every read at 0, then the live status put back as it was
+        ROWOWStatus const withBase = identity->BaseStatus;
+        ROWOWStatus const withStatus = identity->Status;
+        ROWOWStatus offStatus = withStatus;
+        int32 amotionNo8 = withStatus.AttackMotion;
+        if (identity->IsInForm == true)
+        {
+            {
+                ROWOWMod::MetaReadsOffScope off;
+                ROWOW->CalculateIdentityStatus(player, *identity);
+                offStatus = identity->Status;
+            }
+            {
+                ROWOWMod::MetaReadsOffScope off(MW_META_STAT_ATTACK_SPEED_PCT);
+                ROWOW->CalculateIdentityStatus(player, *identity);
+                amotionNo8 = identity->Status.AttackMotion;
+            }
+            identity->BaseStatus = withBase;
+            identity->Status = withStatus;
+        }
+        auto six = [](auto const& values)
+        {
+            return fmt::format("{},{},{},{},{},{}", values[0], values[1], values[2], values[3], values[4], values[5]);
+        };
+        int32 bonus[ROWOW_STAT_COUNT] = { };
+        int32 meta[ROWOW_STAT_COUNT] = { };
+        for (uint8 statIndex = 0; statIndex < ROWOW_STAT_COUNT; statIndex++)
+        {
+            bonus[statIndex] = withStatus.Stats[statIndex] - int32(identity->Stats[statIndex]);
+            meta[statIndex] = ROWOW->MetaStatBonus(player, *identity, statIndex);
+        }
+        std::string raiseCosts;
+        for (uint8 statIndex = 0; statIndex < ROWOW_STAT_COUNT; statIndex++)
+            raiseCosts += fmt::format("{}{}", statIndex == 0 ? "" : ",", ROWOW->PCNeedStatusPoint(*identity, statIndex, 1));
+        say(fmt::format("rometa {} stats base={} with={} without={} bonus={} meta={} raisecost={}", name, six(identity->Stats), six(withStatus.Stats),
+            six(offStatus.Stats), six(bonus), six(meta), raiseCosts));
+        say(fmt::format("rometa {} aspd amotion_with={} amotion_without={} amotion_no8={} adelay_with={} adelay_without={} attacktime={} aspd_with={} "
+            "aspd_without={} cri_with={} cri_without={} hit_with={} hit_without={} flee_with={} flee_without={} total8={}", name, withStatus.AttackMotion,
+            offStatus.AttackMotion, amotionNo8, withStatus.AttackDelay, offStatus.AttackDelay, player->GetAttackTime(BASE_ATTACK),
+            (2000 - withStatus.AttackMotion) / 10, (2000 - offStatus.AttackMotion) / 10, withStatus.Critical, offStatus.Critical, withStatus.Hit,
+            offStatus.Hit, withStatus.Flee, offStatus.Flee, ROWOW->MetaTotal(player, MW_META_STAT_ATTACK_SPEED_PCT)));
+        say(fmt::format("rometa {} hpsp maxhp_ro={} maxhp_unit={} maxhp_without={} maxsp_ro={} maxsp_unit={} maxsp_without={} formmaxsp={} regenhp_with={} "
+            "regenhp_without={} regensp_with={} regensp_without={} skillregensp_with={} skillregensp_without={} matk_with={}-{} matk_without={}-{} run_rate={}",
+            name, withStatus.MaxHP, player->GetMaxHealth(), offStatus.MaxHP, withStatus.MaxSP, player->GetMaxPower(POWER_RO_SP), offStatus.MaxSP,
+            ROWOW->FormMaxSP(player, withStatus), withStatus.RegenHP, offStatus.RegenHP, withStatus.RegenSP, offStatus.RegenSP, withStatus.SkillRegenSP,
+            offStatus.SkillRegenSP, withStatus.MagicAttackMin, withStatus.MagicAttackMax, offStatus.MagicAttackMin, offStatus.MagicAttackMax,
+            player->GetSpeedRate(MOVE_RUN)));
+        float const hpTotal = ROWOW->MetaTotal(player, MW_META_STAT_HEALTH_REGEN_PCT);
+        float const spTotal = ROWOW->MetaTotal(player, MW_META_STAT_POWER_REGEN_PCT);
+        say(fmt::format("rometa {} regen hp_per_s={:.4f} sp_per_s={:.4f} hp_given={} sp_given={} hp_carry={:.4f} sp_carry={:.4f} timer={} flag={} hp={}/{} sp={}/{}",
+            name, double(player->GetMaxHealth()) * double(std::max(0.f, hpTotal)) / 100.0,
+            double(player->GetMaxPower(POWER_RO_SP)) * double(std::max(0.f, spTotal)) / 500.0, identity->MetaRegenHPGiven, identity->MetaRegenSPGiven,
+            identity->MetaRegenHPCarry, identity->MetaRegenSPCarry, identity->MetaRegenTimer, uint32(withStatus.RegenFlag), player->GetHealth(),
+            player->GetMaxHealth(), player->GetPower(POWER_RO_SP), player->GetMaxPower(POWER_RO_SP)));
+        std::string followers;
+        for (ROWOWFollower const* fd : { static_cast<ROWOWFollower const*>(ROWOW->GetHomunculus(player)), static_cast<ROWOWFollower const*>(ROWOW->GetMercenary(player)) })
+        {
+            Creature* md = fd != nullptr ? ROWOW->GetFollowerCreature(player, *fd) : nullptr;
+            ROWOWStatus const* fstatus = md != nullptr ? ROWOW->GetROStatus(md) : nullptr;
+            if (fstatus == nullptr)
+                continue;
+            followers += fmt::format(" {}:maxhp_unit={},maxhp_ro={},maxhp_expect={},hp={},create={}", fd->FollowerType == ROWOW_BL_HOM ? "hom" : "mer",
+                md->GetMaxHealth(), fstatus->MaxHP, ROWOW->FollowerMetaMaxHP(md, fstatus->MaxHP), md->GetHealth(), md->GetCreateHealth());
+        }
+        say(fmt::format("rometa {} followers{} lastpet pre={} post={} type={} attacks={} total17={} total48={}", name, followers.empty() == true ? " none" : followers,
+            identity->MetaLastPetDamagePre, identity->MetaLastPetDamagePost, identity->MetaLastPetFollowerType, identity->MetaPetAttacks,
+            ROWOW->MetaTotal(player, MW_META_STAT_PET_DAMAGE_PCT), ROWOW->MetaTotal(player, MW_META_STAT_PET_MAX_HEALTH_PCT)));
+        say(fmt::format("rometa {} restore pre={} post={} count={} total40={}", name, identity->MetaLastSPRestorePre, identity->MetaLastSPRestorePost,
+            identity->MetaSPRestores, ROWOW->MetaTotal(player, MW_META_STAT_RESTORATION_POWER_PCT)));
+        return true;
     }
 
     static bool HandleROInfoCommand(ChatHandler* handler)

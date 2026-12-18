@@ -4209,6 +4209,7 @@ void ROWOWMod::RefreshROFormValues(Player* player, ROWOWIdentity& identity)
     PCRefreshItemSkills(player, identity);
     player->UpdateMaxHealth();
     player->UpdateMaxPower(POWER_RO_SP);
+    RefreshFormRegenForMaxSP(player, identity); // MW-DEV4 30-M5: the regen amounts from the unit's (Meta 35/36) SP maximum
     player->UpdateManaRegen(); // None of Warcraft's (the client's own guess of it included)
     player->SetAttackTime(BASE_ATTACK, uint32(identity.Status.AttackDelay));
 }
@@ -4531,7 +4532,7 @@ void ROWOWMod::PCSetRestartValue(Player* player)
     // it was unless that's below the restart SP
     ROWOWIdentity* identity = GetIdentity(player);
     uint32 maxHP = identity->Status.MaxHP;
-    uint32 maxSP = identity->Status.MaxSP;
+    uint32 maxSP = FormMaxSP(player, identity->Status); // MW-DEV4 30-M5: the unit's (Meta 35/36) SP maximum while either is held
     uint32 restartHP = 0;
     if ((GetNonBabyJobID(identity->JobID) == ROWOW_JOB_NOVICE || identity->JobID == ROWOW_JOB_NOVICE_HIGH) && BattleConfig.RestartHPRate < 50)
         restartHP = maxHP / 2;

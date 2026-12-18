@@ -1000,6 +1000,7 @@ SpellCastResult ROWOWMod::UnitSkillUse(Unit* src, Unit* target, WorldLocation co
     // one.  (The skill spells don't stop on WoW's movement; UpdateSkillCastMove stops them)
     ROWOWMobSkill const* mobSkill = GetMobSkillInUse(src);
     int32 casttime = UnitSkillCastTimeFix(src, target, skillID, skillLevel, mobSkill != nullptr ? mobSkill->CastTime : SkillCastFix(src, skillID, skillLevel));
+    casttime = MetaCastTime(src, casttime); // MW-DEV4 30-M5 (Meta 9): as UnitSkillCastTime's, for the walking test
     if (sd != nullptr && sd->isMoving() == true && PCCheckSkill(sd, ROWOW_SKILL_SA_FREECAST) <= 0 && casttime > 0)
         return SPELL_FAILED_MOVING;
 
@@ -1124,6 +1125,9 @@ int32 ROWOWMod::UnitSkillCastTime(Unit* src, Unit* target, uint16 skillID, uint1
         ud->IsSkillCastCancel = mobSkill->IsCancel;
     int32 casttime = UnitSkillCastTimeFix(src, target, skillID, skillLevel, mobSkill != nullptr ? mobSkill->CastTime : SkillCastFix(src, skillID, skillLevel, true));
     casttime = SkillCastFixSC(src, casttime, uint8(skill != nullptr ? skill->CastTimeFlags : 0));
+    // MW-DEV4 30-M5 (Meta 9 CastTimePct): one more factor at the very end, after DEX, bCastrate and Suffragium (skill_castfix, skill_castfix_sc); a
+    // player's own cast in the form only (the core's site skips in a form, and this hook's time is the one the cast takes)
+    casttime = MetaCastTime(src, casttime);
 
     // SC_MAGICPOWER needs to switch states at start of cast
     SkillToggleMagicPower(src, skillID);
@@ -1352,7 +1356,7 @@ void ROWOWMod::SkillCastEnd(Unit* src, Unit* target, WorldLocation const* dest, 
     // Cooldown application (pc_get_skillcooldown, skill_blockpc_start)
     if (sd != nullptr)
     {
-        int32 cooldown = std::max(0, skill->Cooldown[ROWOWSkill::GetLevelIndex(skillLevel)] + GetDeferredBonus2(src, "bSkillCooldown", skillID));
+        int32 cooldown = PCSkillCooldown(src, skillID, skillLevel); // MW-DEV4 30-M5: with Meta 46 (Q4) last
         if (cooldown > 0)
             ud->CooldownEndTimesBySkillID[skillID] = tick + uint64(cooldown);
     }
@@ -2551,6 +2555,9 @@ int32 ROWOWMod::SkillDelayFix(Unit* bl, uint16 skillID, uint16 skillLevel) const
         time = time * (1 - float(std::min(delay, 100)) / 100);
     if (BattleConfig.DelayRate != 100)
         time = time * BattleConfig.DelayRate / 100;
+    // MW-DEV4 30-M5 (Meta 46 AbilityCooldownPct, Q4): one more factor at the end of skill_delayfix (after DEX/AGI, Bragi, bDelayRate, bSkillDelay and
+    // delay_rate).  Never Abracadabra's 0 or NoSkillDelay's minimum (both return above).  The client's lock reads the same CanActTime
+    time = MetaScale(time, MetaTotal(bl, MW_META_STAT_ABILITY_COOLDOWN_PCT));
     return std::max(int32(time), 0);
 }
 
@@ -3572,7 +3579,7 @@ int32 ROWOWMod::SkillCalcHeal(Unit* src, Unit* target, uint16 skillID, uint16 sk
             break;
         default:
             if (skillLevel >= BattleConfig.MaxHealLv)
-                return BattleConfig.MaxHeal;
+                return heal == true ? MetaHeal(src, BattleConfig.MaxHeal) : BattleConfig.MaxHeal; // MW-DEV4 30-M5: Meta 5 on max_heal too (Q6)
             hp = (int32(sstatus->Level) + sstatus->Stats[ROWOW_STAT_INT]) / 8 * (4 + (skillLevel * 8));
             if ((skill = PCCheckSkill(src, ROWOW_SKILL_HP_MEDITATIO)) > 0)
                 hp += hp * skill * 2 / 100;
@@ -3584,6 +3591,10 @@ int32 ROWOWMod::SkillCalcHeal(Unit* src, Unit* target, uint16 skillID, uint16 sk
         hp /= 2;
     if (src->IsPlayer() == true && (skill = PCSkillHealBonus(src, skillID)) > 0)
         hp += hp * skill / 100;
+    // MW-DEV4 30-M5 (Meta 5 HealingDonePct): the caster's factor after its own bonuses, before the target's (bHealPower2, Recovery Potion, Critical
+    // Wound); a heal only (not Heal's damage to the undead)
+    if (heal == true)
+        hp = MetaHeal(src, hp);
     if (target != nullptr && target->IsPlayer() == true && (skill = PCSkillHeal2Bonus(target, skillID)) > 0)
         hp += hp * skill / 100;
     ROWOWStatusChange const* tsc = target != nullptr ? GetStatusChange(target) : nullptr;

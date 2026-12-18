@@ -787,6 +787,7 @@ enum ROWOWStatusFlag : uint8
 #define ROWOW_SCSTART_LOADED                        0x04    // Loaded from the saved statuses: the values stay as they were
 #define ROWOW_SCSTART_NORATEDEF                     0x08    // Rate isn't reduced (by statuses or bonuses)
 #define ROWOW_SCSTART_NOICON                        0x10    // No icon
+#define ROWOW_SCSTART_NOMETADURATION                0x80    // MW-DEV4 30-M5: the time given is what was left of a stretched status (a ground refresh): no Meta 47 again
 
 // e_status_change_clear_buff_flags: what status_change_clear_buffs clears
 #define ROWOW_SCCB_BUFFS                            0x01
