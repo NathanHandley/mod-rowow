@@ -2237,6 +2237,17 @@ enum ROWOWWorldIdentityMode : uint8
 // The mount display of a character shown riding its Peco in place of its WoW mount (RefreshWorldIdentityMount): a display no client or server has, so
 // it stays mounted for both (the field isn't 0) with no mount model made
 #define ROWOW_MOUNT_DISPLAY_ID_NONE                 0x7FFFFFF0
+// MW-DEV4 chunk 18.32b (D37 addendum, Nathan 2026-12-18: "For now, no gear"): a viewer that hides other worlds' identities sees a hidden hero as its
+// plain race body with no worn items drawn.  The one switch for that: true draws the race body in its Azeroth appearances instead (the same branch
+// writes Player::GetWorldLookEntry(MW_WORLD_AZEROTH, ...) in place of nothing: ROWOW_ContentUnitScript::PatchHiddenIdentity)
+#define ROWOW_HIDE_OTHERS_RACE_BODY_SHOWS_GEAR      false
+// What a hiding viewer is shown in place of another player's outside-world identity (ROWOWMod::GetHiddenIdentityLook)
+enum ROWOWHiddenLook : uint8
+{
+    ROWOW_HIDDEN_LOOK_NONE      = 0, // Nothing hidden: the subject as it shows itself
+    ROWOW_HIDDEN_LOOK_RACE_BODY = 1, // Azeroth, Norrath: a City of Heroes hero drawn as its race's body (display and native display), no mirror bit
+    ROWOW_HIDDEN_LOOK_HERO      = 2  // Primal Earth: an EverQuest look over the hero drawn as the hero (the display back to the native display), no mirror bit
+};
 
 // A character's identity for each world (mod_rowow_world_identity), kept on the player while logged in, apart from its RO identity (which is its
 // save slot's).  Only the player's own thread touches it
@@ -2262,6 +2273,10 @@ struct ROWOWWorldIdentityState : public DataMap::Base
     // 1832-DESIGN-CHECK S0: what RefreshWorldIdentityLook last showed, for readers on any thread of the map (GetShownWorldIdentity: no create, no query)
     uint8 ShownWorld = ROWOW_WORLD_NONE;
     uint8 ShownIdentity = ROWOW_WORLD_IDENTITY_WARCRAFT;
+    // MW-DEV4 chunk 18.32b (D749, D37): the viewer setting "Hide other worlds' identities" (mod_rowow_world_identity_hide; no row is off), read with
+    // the picks.  Read by OnPatchValuesUpdate on the map thread for the viewer, which is on the wearer's map; written only by .identity hideothers
+    // (the world thread, the maps idle)
+    bool HideOthers = false;
     // The last "world identity:" DEBUG line's facts (mode 1 only; INFO before the 18.32 fix batch): a new line only when one of them changes (1832-DESIGN-CHECK N2, S9)
     struct LoggedLookFacts
     {
@@ -3442,6 +3457,13 @@ public:
     uint8 GetWorldIdentityMode(Player* player); // MW-DEV chunk 18.32 (D748): ROWOW_WORLD_IDENTITY_MODE_*, the character's override mode
     bool SetWorldIdentityMode(Player* player, uint8 mode, std::string& errorOut); // .identity mode: refused out of range and in combat; written at once
     char const* GetWorldIdentityModeText(uint8 mode) const; // The mode as .identity mode tells it
+    // MW-DEV4 chunk 18.32b (D749-D752): "Hide other worlds' identities", the viewer's setting
+    bool SetWorldIdentityHideOthers(Player* player, bool isHiding, std::string& errorOut); // .identity hideothers on|off: written at once, every visible player sent again
+    char const* GetWorldIdentityHideOthersText(bool isHiding) const; // The setting as .identity hideothers tells it
+    bool IsWorldIdentityHideTableReady() const; // mod_rowow_world_identity_hide exists (read once with the mode table's state, as IsWorldIdentityModeTableReady)
+    // What a hiding viewer draws for subject: ROWOW_HIDDEN_LOOK_NONE (as the subject shows itself), _RACE_BODY or _HERO.  The wearer's map thread,
+    // viewer on that map: memory only (no create, no query)
+    uint8 GetHiddenIdentityLook(Player const* viewer, Player const* subject) const;
     uint32 GetWorldIdentityRagnarokLookSpellID(Player* player); // The Ragnarok identity's body: the RO illusion spell of the job sprite shown (or of the outfit on)
     uint32 GetOutfitOption(Player* player); // The outfit options (ROWOW_OPTION_COSTUME's) of the statuses of the save slot in use: on now in the form, kept while out of it
     std::string GetOutfitIllusionJobKey(Player* player); // The mod_rowow_illusion JobKey of the outfit shown (wedding, xmas, summer), "" with none or no body for it
@@ -3470,6 +3492,7 @@ private:
     mutable std::mutex WorldIdentityModeTableStateMutex;
     mutable bool IsWorldIdentityModeTableStateRead = false;
     mutable bool WorldIdentityModeTableState = false;
+    mutable bool WorldIdentityHideTableState = false; // MW-DEV4 chunk 18.32b: mod_rowow_world_identity_hide, read with the mode table's
 public:
     void DressSpriteCorpse(Corpse* corpse); // A new corpse lying as an RO job sprite: its head and headgear named in its item fields, for the client
 

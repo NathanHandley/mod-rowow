@@ -85,6 +85,12 @@ using namespace std;
 // pick again.  This flip is no pick change: the pick is never touched, lock F doesn't stop it, and the client is still told the picks.  Combat is
 // Warcraft's, or an RO fight in the RO form (IsInWorldIdentityCombat), which lock F uses for every character.  What shows now is published by
 // GetShownWorldIdentity, a no-create read for any reader on the player's map (18.32b, 66g, 29-L4)
+//
+// Hide other worlds' identities (MW-DEV4 chunk 18.32b; research 18 R4.6, D749-D752, D37): a viewer's own setting (mod_rowow_world_identity_hide;
+// no row is off; .identity hideothers, ROWOWIDENT's sixth field).  With it on, another player showing an identity from outside the map's world is
+// drawn for that viewer alone in the world's own look (GetHiddenIdentityLook; the patch is ROWOW_ContentUnitScript's, per viewer, in the values
+// update): a hero in Azeroth or Norrath as its plain race body, no gear for now (ROWOW_HIDE_OTHERS_RACE_BODY_SHOWS_GEAR); an EverQuest look over
+// a hero in Primal Earth as the hero.  Midgard is left out (PLAN-1832b Q2).  The subject's own client and everyone else see it as before
 
 namespace
 {
@@ -158,17 +164,23 @@ ROWOWWorldIdentityState* ROWOWMod::GetWorldIdentityState(Player* player)
     // R3's swap to another identity or to the empty one keeps it).  Its own query after the picks' (1832-DESIGN-CHECK S5).  A value no mode has is
     // an error line, and Always.  Fix batch (1832-REVIEW M1): a query naming a missing table aborts the server (ER_NO_SUCH_TABLE), so with no mode
     // table (its SQL file not applied) the query is skipped and the mode is Always; the start logged one error line for it
-    if (IsWorldIdentityModeTableReady() == false)
-        return state;
-    if (QueryResult result = CharacterDatabase.Query("SELECT `mode` FROM `mod_rowow_world_identity_mode` WHERE `guid` = {}", player->GetGUID().GetCounter()))
+    if (IsWorldIdentityModeTableReady() == true)
     {
-        uint8 mode = result->Fetch()[0].Get<uint8>();
-        if (mode < ROWOW_WORLD_IDENTITY_MODE_COUNT)
-            state->Mode = mode;
-        else
-            LOG_ERROR("module.ROWOW", "ROWOWMod::GetWorldIdentityState: character {} has identity mode {}, which isn't a mode (mod_rowow_world_identity_mode), so it is Always",
-                player->GetGUID().GetCounter(), uint32(mode));
+        if (QueryResult result = CharacterDatabase.Query("SELECT `mode` FROM `mod_rowow_world_identity_mode` WHERE `guid` = {}", player->GetGUID().GetCounter()))
+        {
+            uint8 mode = result->Fetch()[0].Get<uint8>();
+            if (mode < ROWOW_WORLD_IDENTITY_MODE_COUNT)
+                state->Mode = mode;
+            else
+                LOG_ERROR("module.ROWOW", "ROWOWMod::GetWorldIdentityState: character {} has identity mode {}, which isn't a mode (mod_rowow_world_identity_mode), so it is Always",
+                    player->GetGUID().GetCounter(), uint32(mode));
+        }
     }
+    // MW-DEV4 chunk 18.32b (D749): the viewer setting, the character's own as the mode (keyed by its GUID), its own query after the mode's.  With no
+    // table (its SQL file not applied) it is off and never queried (a missing table aborts the server); the start logged one error line for it
+    if (IsWorldIdentityHideTableReady() == true)
+        if (QueryResult result = CharacterDatabase.Query("SELECT `hide` FROM `mod_rowow_world_identity_hide` WHERE `guid` = {}", player->GetGUID().GetCounter()))
+            state->HideOthers = result->Fetch()[0].Get<uint8>() != 0;
     return state;
 }
 
@@ -350,6 +362,86 @@ bool ROWOWMod::SetWorldIdentityMode(Player* player, uint8 mode, std::string& err
     RefreshWorldIdentityLook(player);
     SendWorldIdentityToClient(player, true);
     return true;
+}
+
+char const* ROWOWMod::GetWorldIdentityHideOthersText(bool isHiding) const
+{
+    // MW-DEV4 chunk 18.32b: what ".identity hideothers" tells
+    return isHiding == true ? "Other players' identities from other worlds are hidden: you see them in this world's own look." :
+        "You see other players' identities from other worlds.";
+}
+
+bool ROWOWMod::SetWorldIdentityHideOthers(Player* player, bool isHiding, std::string& errorOut)
+{
+    // MW-DEV4 chunk 18.32b (D749, PLAN-1832b W1, W5): ".identity hideothers on|off".  The viewer's own setting: it changes nothing of the character's
+    // look, so combat doesn't lock it.  Written at once and on its own, as the mode: on a row, off no row.  The world thread, the maps idle (a chat
+    // command: CMSG_MESSAGECHAT is PROCESS_THREADUNSAFE), so every player it sees is touched safely
+    if (IsEnabled == false || player == nullptr)
+    {
+        errorOut = "Use .identity hideothers <on/off>.";
+        return false;
+    }
+    if (IsWorldIdentityHideTableReady() == false)
+    {
+        errorOut = "Hiding other worlds' identities can't be changed on this realm yet.";
+        return false;
+    }
+    ROWOWWorldIdentityState* state = GetWorldIdentityState(player);
+    if (state->HideOthers != isHiding)
+    {
+        state->HideOthers = isHiding;
+        if (isHiding == true)
+            CharacterDatabase.Execute("REPLACE INTO `mod_rowow_world_identity_hide` (`guid`, `hide`) VALUES ({}, 1)", player->GetGUID().GetCounter());
+        else
+            CharacterDatabase.Execute("DELETE FROM `mod_rowow_world_identity_hide` WHERE `guid` = {}", player->GetGUID().GetCounter());
+        // W5: every player it sees sent its look fields again, so the patch (ROWOW_ContentUnitScript, OnPatchValuesUpdate) applies or comes off at once:
+        // the body (display, native display, the mirror bit) and the 19 worn-item slots.  Marked for every viewer of each (the core has no per-viewer
+        // mark); the others are sent what they already had
+        if (player->IsInWorld() == true)
+        {
+            for (auto const& visibleObject : *player->GetObjectVisibilityContainer().GetVisibleWorldObjectsMap())
+            {
+                Player* subject = visibleObject.second != nullptr ? visibleObject.second->ToPlayer() : nullptr;
+                if (subject == nullptr || subject == player)
+                    continue;
+                subject->ForceValuesUpdateAtIndex(UNIT_FIELD_DISPLAYID);
+                subject->ForceValuesUpdateAtIndex(UNIT_FIELD_NATIVEDISPLAYID);
+                subject->ForceValuesUpdateAtIndex(UNIT_FIELD_FLAGS_2);
+                subject->MarkLookFieldsForViewers();
+            }
+        }
+    }
+    SendWorldIdentityToClient(player, true);
+    return true;
+}
+
+uint8 ROWOWMod::GetHiddenIdentityLook(Player const* viewer, Player const* subject) const
+{
+    // MW-DEV4 chunk 18.32b (D749, PLAN-1832b sections 1-3): what viewer, hiding other worlds' identities, draws for subject.  An identity is
+    // outside-world when it isn't the map's world's own; of those, reachable today and hidden:
+    // - Azeroth and Norrath (one world, Q62: EverQuest and Warcraft are both at home in either): the City of Heroes hero, drawn as the race body
+    //   (Q1, D37: "Plain race body"; no gear for now, ROWOW_HIDE_OTHERS_RACE_BODY_SHOWS_GEAR)
+    // - Primal Earth: the EverQuest look over the hero, drawn as the hero.  Warcraft there is out while lock O holds (Q3)
+    // - Midgard is left out (Q2: the job sprite's look auras live only under the form's illusion); Ragnarok never shows out of Midgard (rule G3)
+    // The wearer's map thread building its update for viewer (on that map): no-create reads of both players' published state, no query
+    if (IsEnabled == false || viewer == nullptr || subject == nullptr || viewer == subject)
+        return ROWOW_HIDDEN_LOOK_NONE;
+    ROWOWWorldIdentityState const* viewerState = viewer->CustomData.Get<ROWOWWorldIdentityState>(WorldIdentityStateKey);
+    if (viewerState == nullptr || viewerState->HideOthers == false)
+        return ROWOW_HIDDEN_LOOK_NONE;
+    ROWOWWorldIdentityState const* subjectState = subject->CustomData.Get<ROWOWWorldIdentityState>(WorldIdentityStateKey);
+    if (subjectState == nullptr)
+        return ROWOW_HIDDEN_LOOK_NONE;
+    uint8 world = subjectState->ShownWorld;
+    uint8 shown = subjectState->ShownIdentity;
+    if ((world == ROWOW_WORLD_AZEROTH || world == ROWOW_WORLD_NORRATH) && shown == ROWOW_WORLD_IDENTITY_CITY_OF_HEROES)
+        return ROWOW_HIDDEN_LOOK_RACE_BODY; // The display only while it is the hero (PatchHiddenIdentity); the body under anything is the race's
+    // The hero only while the identity's EverQuest look is the transform showing: under a look put on by hand (a guise, a polymorph) the subject
+    // is drawn as it is.  RefreshWorldIdentityLook sends the fields again when either changes
+    if (world == ROWOW_WORLD_PRIMAL_EARTH && shown == ROWOW_WORLD_IDENTITY_EVERQUEST && subjectState->HasByHandLook == false
+        && subjectState->LookEverQuestSpellID != 0 && subject->getTransForm() == subjectState->LookEverQuestSpellID)
+        return ROWOW_HIDDEN_LOOK_HERO;
+    return ROWOW_HIDDEN_LOOK_NONE;
 }
 
 bool ROWOWMod::IsWorldIdentityFighting(Player* player)
@@ -722,8 +814,12 @@ void ROWOWMod::RefreshWorldIdentityLook(Player* player, bool isArriving /*= fals
     bool isCombatLookApplied = false; // Fix batch (1832-REVIEW S2): the flip applied, for the log line below
     uint8 worldIdentity = ComputeShownWorldIdentity(player, &isCombatLookApplied);
     ROWOWWorldIdentityState* shownState = GetWorldIdentityState(player);
+    // MW-DEV4 chunk 18.32b (PLAN-1832b W3): a hiding viewer's patch of the worn-item fields follows the identity shown (GetHiddenIdentityLook), which
+    // the stored fields don't: on a change they are marked for every viewer, so each is sent them again, patched or not (OnPlayerGetViewerLookWorld's
+    // contract, kept for mod-rowow's own patch)
+    bool isShownChanged = shownState->ShownWorld != world || shownState->ShownIdentity != worldIdentity;
     shownState->ShownWorld = world;
-    shownState->ShownIdentity = worldIdentity;
+    shownState->ShownIdentity = worldIdentity; // The fields are sent again below, once the looks on are known
 
     // On an RO map out of the form (an identity reset is leaving it) there is no Ragnarok look to show
     uint32 wantedIllusionSpellID = 0;
@@ -787,9 +883,22 @@ void ROWOWMod::RefreshWorldIdentityLook(Player* player, bool isArriving /*= fals
 
     // What UpdateWorldIdentity watches between two checks
     ROWOWWorldIdentityState* state = GetWorldIdentityState(player);
+    uint32 oldLookEverQuestSpellID = state->LookEverQuestSpellID;
+    bool oldHasByHandLook = state->HasByHandLook;
     state->LookIllusionSpellID = (wantedIllusionSpellID != 0 && player->HasAura(wantedIllusionSpellID) == true) ? wantedIllusionSpellID : 0;
     state->LookEverQuestSpellID = (wantedEverQuestSpellID != 0 && player->HasAura(wantedEverQuestSpellID) == true) ? wantedEverQuestSpellID : 0;
     state->HasByHandLook = hasByHandLook;
+    // MW-DEV4 chunk 18.32b: a hiding viewer's patch reads these too (GetHiddenIdentityLook), so a change sends the body and the worn items again to every
+    // viewer, patched or not (the stored fields may not have moved: a by-hand look ending leaves the mirror bit as it was)
+    if (isArriving == false && isShownChanged == false && (oldLookEverQuestSpellID != state->LookEverQuestSpellID || oldHasByHandLook != hasByHandLook))
+        isShownChanged = true;
+    if (isShownChanged == true && isArriving == false)
+    {
+        player->ForceValuesUpdateAtIndex(UNIT_FIELD_DISPLAYID);
+        player->ForceValuesUpdateAtIndex(UNIT_FIELD_NATIVEDISPLAYID);
+        player->ForceValuesUpdateAtIndex(UNIT_FIELD_FLAGS_2);
+        player->MarkLookFieldsForViewers();
+    }
     // Arriving: once the character is on its map the core handles its transform aura again, which sets the aura's own display over the look's
     // (the EverQuest form's creature display over its dressed character, the job sprite's bare display over the one holding its weapon).  The
     // character's first update there takes the look's display back, before any client is sent the other (UpdateWorldIdentity)
@@ -941,6 +1050,7 @@ void ROWOWMod::SendWorldIdentityToClient(Player* player, bool isForced)
     // (P and W, Midgard Pathfinder's and Wayfarer's, are retired since 18.24c and never reused)><tab><always 0 since 18.24c (was Midgard
     // Worldwalker's; kept so an older client reads the message as before)><tab><the override's mode: 0 Always, 1 only out of combat>".  Sent when
     // asked for (.identity), each time the client's interface has loaded (ROWOW_IdentityServerScript), on every arrival and whenever it changes.
+    // MW-DEV4 chunk 18.32b: then <tab><hide other worlds' identities: 1 on, 0 off> (.identity hideothers).
     // The mode field is MW-DEV chunk 18.32's (D748): a client before it reads the first three fields alone (strsplit), so it ignores the fifth; a
     // server before it sends four fields, which a client reads as Always.  The shown digits are the picks, never the combat flip (1832-PLAN Q2):
     // the client knows the mode, and every lock letter is F in combat
@@ -965,7 +1075,9 @@ void ROWOWMod::SendWorldIdentityToClient(Player* player, bool isForced)
     uint8 worldOfMap = GetWorldOfMap(player->GetMapId());
     if (worldOfMap >= worldCount)
         worldOfMap = worldCount;
-    std::string addonMessage = fmt::format("ROWOWIDENT\t{}\t{}\t{}\t0\t{}", worldOfMap, shown, locks, uint32(state->Mode));
+    // MW-DEV4 chunk 18.32b (D749): a sixth field, the viewer setting (1 hides other worlds' identities, 0 not), which Lane UI's client half reads;
+    // a client before it reads five fields and ignores it
+    std::string addonMessage = fmt::format("ROWOWIDENT\t{}\t{}\t{}\t0\t{}\t{}", worldOfMap, shown, locks, uint32(state->Mode), state->HideOthers == true ? 1 : 0);
     if (isForced == false && addonMessage == state->SentMessage)
         return;
     state->SentMessage = addonMessage;
@@ -981,6 +1093,9 @@ void ROWOWMod::DeleteWorldIdentityRows(ObjectGuid::LowType guid, CharacterDataba
     // aborts the server, here on the database thread at the commit)
     if (IsWorldIdentityModeTableReady() == true)
         trans->Append("DELETE FROM `mod_rowow_world_identity_mode` WHERE `guid` = {}", guid);
+    // MW-DEV4 chunk 18.32b: the viewer setting, likewise
+    if (IsWorldIdentityHideTableReady() == true)
+        trans->Append("DELETE FROM `mod_rowow_world_identity_hide` WHERE `guid` = {}", guid);
 }
 
 void ROWOWMod::ReadWorldIdentityModeTableStateLocked() const
@@ -992,11 +1107,28 @@ void ROWOWMod::ReadWorldIdentityModeTableStateLocked() const
     if (QueryResult result = CharacterDatabase.Query("SELECT COUNT(*) AS `n` FROM `information_schema`.`tables` WHERE `table_schema` = DATABASE() AND `table_name` = "
         "'mod_rowow_world_identity_mode'"))
         WorldIdentityModeTableState = result->Fetch()[0].Get<uint64>() == 1;
+    // MW-DEV4 chunk 18.32b: the viewer setting's table, in the same read (one lock, one moment)
+    WorldIdentityHideTableState = false;
+    if (QueryResult result = CharacterDatabase.Query("SELECT COUNT(*) AS `n` FROM `information_schema`.`tables` WHERE `table_schema` = DATABASE() AND `table_name` = "
+        "'mod_rowow_world_identity_hide'"))
+        WorldIdentityHideTableState = result->Fetch()[0].Get<uint64>() == 1;
     IsWorldIdentityModeTableStateRead = true;
     if (WorldIdentityModeTableState == false)
         LOG_ERROR("module.ROWOW", "ROWOWMod::IsWorldIdentityModeTableReady found no mod_rowow_world_identity_mode table (mod-rowow's "
             "data/sql/db-characters/updates/mod_rowow_world_identity_mode.sql is not applied), so every character's identity mode is Always, a character "
             "delete leaves no mode row to delete, and .identity mode is refused until the file is applied and the server restarted");
+    if (WorldIdentityHideTableState == false)
+        LOG_ERROR("module.ROWOW", "ROWOWMod::IsWorldIdentityHideTableReady found no mod_rowow_world_identity_hide table (mod-rowow's "
+            "data/sql/db-characters/updates/mod_rowow_world_identity_hide.sql is not applied), so no character hides other worlds' identities, a character "
+            "delete leaves no row to delete, and .identity hideothers is refused until the file is applied and the server restarted");
+}
+
+bool ROWOWMod::IsWorldIdentityHideTableReady() const
+{
+    std::lock_guard<std::mutex> guard(WorldIdentityModeTableStateMutex);
+    if (IsWorldIdentityModeTableStateRead == false)
+        ReadWorldIdentityModeTableStateLocked();
+    return WorldIdentityHideTableState;
 }
 
 bool ROWOWMod::IsWorldIdentityModeTableReady() const
@@ -1281,6 +1413,36 @@ public:
                 handler->SendSysMessage(error);
                 ROWOW->SendWorldIdentityToClient(player, true); // The options show what's kept again
             }
+            return true;
+        }
+        // MW-DEV4 chunk 18.32b (D749): ".identity hideothers" tells the viewer setting (a line, and ROWOWIDENT again); ".identity hideothers <on/off>"
+        // (or 1/0) sets it.  Read whole, as "mode" (no world's name starts with it)
+        if (worldText->size() == 10 && IsNameMatch(*worldText, "hideothers") == true)
+        {
+            std::string error;
+            if (identityText.has_value() == false)
+            {
+                handler->SendSysMessage(ROWOW->GetWorldIdentityHideOthersText(ROWOW->GetWorldIdentityState(player)->HideOthers));
+                ROWOW->SendWorldIdentityToClient(player, true);
+                return true;
+            }
+            // The whole word, any case ("o" would be either)
+            bool isOn = *identityText == "1" || (identityText->size() == 2 && IsNameMatch(*identityText, "on") == true);
+            bool isOff = *identityText == "0" || (identityText->size() == 3 && IsNameMatch(*identityText, "off") == true);
+            bool isHiding = isOn;
+            if (isOn == false && isOff == false)
+            {
+                handler->SendSysMessage("Use .identity hideothers <on/off>.");
+                ROWOW->SendWorldIdentityToClient(player, true);
+                return true;
+            }
+            if (ROWOW->SetWorldIdentityHideOthers(player, isHiding, error) == false)
+            {
+                handler->SendSysMessage(error);
+                ROWOW->SendWorldIdentityToClient(player, true); // The option shows what's kept again
+                return true;
+            }
+            handler->SendSysMessage(ROWOW->GetWorldIdentityHideOthersText(isHiding));
             return true;
         }
         uint8 world = ROWOW_WORLD_COUNT;
