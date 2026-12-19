@@ -844,7 +844,7 @@ void ROWOWMod::FlushCharacterWrites(ObjectGuid::LowType guid) const
 
 void ROWOWMod::CheckCharacterWorkerThreads()
 {
-    // MW-DEV chunk R3's fix batch (R3-REVIEW S3): OnStartup, once (one thread, no session yet).  The same read as the core's (DatabaseLoader, World.cpp)
+    // MW-DEV chunk R3's fix batch (R3-REVIEW S3): OnWorldDataLoaded (OnStartup before ROWOW (b)), once (one thread, no session yet).  The same read as the core's (DatabaseLoader, World.cpp)
     // and mod-everquest's warning.  1: nothing changes.  Else one error at start, and FlushCharacterWrites waits for the whole queue (see there)
     int32 const workerThreads = sConfigMgr->GetOption<int32>("CharacterDatabase.WorkerThreads", 1);
     IsCharacterWriteOrderUnsure = workerThreads != 1;

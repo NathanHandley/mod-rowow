@@ -514,6 +514,14 @@ void ROWOWMod::LoadIdentityData()
     LOG_INFO("module.ROWOW", "ROWOWMod::LoadIdentityData loaded {} jobs, {} map names, {} items and {} start items (start map {} cell {},{}), start bag {} (InventoryType {})",
         JobsByID.size(), MapIDsByMapName.size(), ItemTemplateIDs.size(), StartItems.size(), StartMapID, StartCellX, StartCellY, StartBagItemTemplateID,
         StartBagItemTemplateID != 0 ? uint32(sObjectMgr->GetItemTemplate(StartBagItemTemplateID)->InventoryType) : 0);
+}
+
+// MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: the saved spots' moves, split from LoadIdentityData's end (characters reads and writes, MapWorlds reads): in OnStartup, after
+// RegisterMapWorlds, as LoadIdentityData ran them (only with the module on)
+void ROWOWMod::MoveSavedSpotsAtStartup()
+{
+    if (IsEnabled == false)
+        return;
     MoveSavedSpotsOffStitchedMaps();
     MoveSavedSpotsOnMovedParts();
 }

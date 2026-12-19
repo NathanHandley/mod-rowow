@@ -3074,6 +3074,7 @@ public:
     void LoadCreatureTemplateData();
     void LoadIllusionData();
     void LoadMapGridData();
+    void RegisterMapWorlds(); // MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: LoadMapGridData's MapWorlds half, in OnStartup
 
     // The RO cell grid of a map, or null when it isn't an RO map
     ROWOWMapGrid const* GetMapGrid(uint32 mapID) const;
@@ -3219,6 +3220,7 @@ public:
     uint32 ResolveMapArea(std::string const& mapName, int32& x1, int32& y1, int32& x2, int32& y2) const; // A box's both corners; a part's whole area for -1
     void MoveSavedSpotsOffStitchedMaps(); // Characters and save points on a map that's now a part of a bigger one go onto it
     void MoveSavedSpotsOnMovedParts(); // ... and on a part that moved in its stitched map since the last startup (mod_rowow_map_layout) go with it
+    void MoveSavedSpotsAtStartup(); // MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: both moves, split from LoadIdentityData (OnStartup)
     bool IsMapAliasOfAnother(std::string const& mapName) const; // An rAthena alias (pvp_y_1-1) of a map that has its own name (prontera)
     std::unordered_map<std::string, std::unordered_set<uint32>> GetMapIDsByMapFlag() const; // RoMapFlags by map key (a stitched map's parts their own)
 
@@ -3302,7 +3304,7 @@ public:
     // are current: ONE waited commit behind what was queued before it (MW-DEV chunk R3, R3-DESIGN-CHECK M2: a ROWOWMod member, was ROWOW_ClassHandler.cpp's
     // own; SwapIdentityInUse flushes before every load of a made identity, S1).  It assumes CharacterDatabase.WorkerThreads = 1 (this env's and the dist
     // default): one connection runs the queue in order.  MW-DEV chunk R3's fix batch (R3-REVIEW S3): CheckCharacterWorkerThreads reads the setting at
-    // startup; with another value it logs one error and this waits for the whole queue instead (WaitForQueuedCharacterWrites, a mitigation only).  The
+    // startup (OnWorldDataLoaded since ROWOW (b)); with another value it logs one error and this waits for the whole queue instead (WaitForQueuedCharacterWrites, a mitigation only).  The
     // core already refuses to start with more than one (World.cpp, the account bank's gate), so that branch is a backstop.  The caller's thread blocks
     void FlushCharacterWrites(ObjectGuid::LowType guid) const;
     void CheckCharacterWorkerThreads(); // OnStartup: CharacterDatabase.WorkerThreads read once (IsCharacterWriteOrderUnsure)
@@ -4363,6 +4365,7 @@ public:
 
     // RO taming pets (ROWOW_Pet.cpp)
     void LoadPetData();
+    void LoadPetNextID(); // MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: LoadPetData's MAX(PetID) read, in OnStartup
     void RegisterPetCommands(); // pet, bpet, makepet, getpetinfo and petloot
     ROWOWPetData* GetPet(Player const* player) const; // sd->pd
     void LoadIdentityPet(Player* player, ROWOWIdentity& identity);
@@ -5053,6 +5056,8 @@ public:
     // player's thread (its session's commands, its map's update); runs with none (OnInit, timers, events) in the world update, which
     // also applies what scripts changed of other NPCs (shown, hidden) to their creatures
     void LoadNpcScriptData(); // After every other script command is registered
+    void LoadNpcGlobalsAndRunInit(); // MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: the global variables, then every NPC's OnInit (OnStartup)
+    bool NpcScriptFilesLoaded = false; // LoadNpcScriptData read the script files (OnInit runs only then)
     void RegisterNpcScriptCommands(); // ROWOW_ScriptCommands.cpp
     void UpdateNpcScripts(uint32 diff); // The world update
     ROWOWNpc const* GetNpc(uint32 npcID) const;

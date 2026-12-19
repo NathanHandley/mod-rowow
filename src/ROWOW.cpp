@@ -107,7 +107,6 @@ void ROWOWMod::LoadCreatureTemplateData()
 void ROWOWMod::LoadMapGridData()
 {
     MapGridsByMapID.clear();
-    MapWorlds::ClearWorld(ROWOW_MAP_WORLD);
     if (IsEnabled == false)
         return;
 
@@ -230,13 +229,19 @@ void ROWOWMod::LoadMapGridData()
         mapGrid.PartIndex.Build(partRects, 0);
         gridPartCount += mapGrid.Parts.size();
     }
-    // The RO maps are Midgard's, in the core's map worlds (SHARED.md section 8), for every module that asks which game a map is
-    for (auto const& mapGridByMapID : MapGridsByMapID)
-        MapWorlds::SetMapWorld(mapGridByMapID.first, ROWOW_MAP_WORLD);
     for (auto const& mapGridByMapID : MapGridsByMapID)
         if (mapGridByMapID.second.Width > 0 && mapGridByMapID.second.HasCells() == false)
             LOG_ERROR("module.ROWOW", "ROWOWMod::LoadMapGridData: map {} has a grid with no cells (no part grids), so all of it is walls", mapGridByMapID.first);
     LOG_INFO("module.ROWOW", "ROWOWMod::LoadMapGridData loaded the cell grids of {} maps ({} stitched map part grids)", MapGridsByMapID.size(), gridPartCount);
+}
+
+// MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: the RO maps are Midgard's, in the core's map worlds (SHARED.md section 8), for every module that asks which game a map is.
+// Split from LoadMapGridData, which runs in OnWorldDataLoaded (no MapWorlds there): this runs in OnStartup, once the process is the realm
+void ROWOWMod::RegisterMapWorlds()
+{
+    MapWorlds::ClearWorld(ROWOW_MAP_WORLD);
+    for (auto const& mapGridByMapID : MapGridsByMapID)
+        MapWorlds::SetMapWorld(mapGridByMapID.first, ROWOW_MAP_WORLD);
 }
 
 void ROWOWCellRectIndex::Build(std::vector<ROWOWCellRect> const& rects, int32 margin)
