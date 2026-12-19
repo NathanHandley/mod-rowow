@@ -4965,6 +4965,7 @@ public:
         ROWOW->SendLentTreesToClient(player, *identity, true); // (The part went with the old body: an empty lent tree, ROWOWTREES lent 0)
         ROWOW->SendSpriteJobsToClient(player); // With no identity left in any slot, the options page's job sprite is off
         ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M6): the reset identity's row (not made: count 0) and its summary gone
+        ROWOW->MarkClassBook(player); // MW-DEV 68b (PLAN-68b S1): an identity reset
         LOG_INFO("module.ROWOW", "{} ({}): Ragnarok identity {} reset (progress only, O-162): its bags, items, worn set, cart ({} slots used) and family are kept",
             player->GetName(), player->GetGUID().GetCounter(), identityID, cartNum);
         handler->PSendSysMessage("Reset {}'s Ragnarok Online identity (its progress; its bags and items stay).", player->GetName());

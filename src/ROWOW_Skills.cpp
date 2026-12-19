@@ -1106,6 +1106,7 @@ void ROWOWMod::PCJobChange(Player* player, uint16 jobID, bool isGMChange, bool f
     // MW-DEV chunk 31-B23 fix batch (B23-REVIEW-SERVER N3): the homunculus is never lent (O-222): only the body's own Call Homunculus keeps it
     if (HomIsActive(GetHomunculus(player)) == true && PCCheckOwnSkill(*identity, ROWOW_SKILL_AM_CALLHOMUN) == 0)
         HomVaporize(player, ROWOW_HOM_ST_ACTIVE);
+    MarkClassBook(player); // MW-DEV 68b (PLAN-68b S1): a job change (the class's stage)
 }
 
 int64 ROWOWMod::PCJobIDToMapID(int32 jobID) const

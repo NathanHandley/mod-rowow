@@ -71,6 +71,7 @@ bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag);
 
 struct MWClassStage; // MWClasses.h (MW-DEV chunk R1: ROWOWMod::GetBabyLineEndStep)
 struct MWClassRecordRow; // MWClasses.h (MW-DEV4 Meta step 1: ROWOWMod::GetROClassMetaProgress)
+struct MWClassBook; // MWClasses.h (MW-DEV 68b: ROWOWMod::FillClassBook)
 struct MWProgressionSummary; // MWProgression.h (MW-DEV chunk 35-R1b: ROWOWMod::FillROProgressionSummary)
 struct MWCreateBlock; // MWCreateBlock.h (MW-DEV chunk 18.6: the core create block, 18.4a; ROWOWMod::CheckCreateSections)
 struct SummonPropertiesEntry; // DBCStructure.h (MW-DEV4 RO-QUEUE 21a: ROWOWMod::HomunculusProperties)
@@ -3779,6 +3780,16 @@ public:
     // total (each base-level run's MaxBaseLevel - 1 from the job table; a Baby's line is its first run), num those gained (the runs before a rebirth in
     // full).  den 0 (no answer) while the linked identity's job is not in memory.  The world handler's override; memory only
     void GetROClassMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const;
+    // MW-DEV 68b (Lane RO; scratch/lane/68b/PLAN-68b.md Rev 1c; the core's OnPlayerBuildClassBook, 68a): the Ragnarok part of SMSG_MW_CLASS_BOOK
+    // (0x559).  FillClassBook: every held Midgard class's stage (its linked identity's job's step on the class's line + 1; 0 unknown: no link, the job
+    // not in memory or off the line) and the waiting identities (made, not the one in use, linked to no class; the name the job's display name, Baby
+    // included, jobId the real job).  Memory only (CustomData.Get, as GetROClassMetaProgress): the player's own thread, or the world thread while the maps are
+    // idle; never loads, reads the database, sends or marks.  MarkClassBook: the book is sent again at the player's next update (one send however many
+    // marks), only at the five events the book shows (Lane Core S1): an identity's first load, a put away, a link or unlink, a reset, a job change.
+    // Never on exp.  UpdateClassBook: the player's update, the send when marked and the inputs are in memory (else the mark waits)
+    void FillClassBook(Player* player, MWClassBook& book) const;
+    void MarkClassBook(Player* player) const;
+    void UpdateClassBook(Player* player) const;
     // MW-DEV4 30-M5 (Lane RO; scratch/lane/30m5/30M5-PLAN.md Revision 0; ROWOW_Meta.cpp): the Meta bonus vector's reads in Ragnarok combat, each the
     // player's total in the RO form only (0 out of it, Q7), never stored into a base status.  MetaTotal: a player's total (0 for any other unit, and
     // inside a MetaReadsOffScope on its thread: the GM print's "without" pass).  MetaScale: value x (100 + total) / 100 in double, never below 0.  The

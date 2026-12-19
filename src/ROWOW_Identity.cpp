@@ -1698,6 +1698,7 @@ void ROWOWMod::UpdateIdentitySummary(Player* player, ROWOWIdentity const& identi
     if (identity.IdentityID == 0)
         return;
     MarkROProgression(player); // MW-DEV chunk 35-R1b (M7): a row whose identity is not in use reads its summary (FillROProgressionSummary)
+    MarkClassBook(player); // MW-DEV 68b (PLAN-68b S1): a summary kept (a put away, an identity made: waiting and stages read it)
     ROWOWIdentitySummaries* summaries = GetIdentitySummaries(player);
     if (identity.Exists == false)
     {
@@ -2915,6 +2916,7 @@ void ROWOWMod::MakeNewIdentity(Player* player, ROWOWIdentity& identity)
     InitNewIdentity(identity);
     identity.IsNewIdentityPending = true;
     MarkROProgression(player); // MW-DEV chunk 35-R1b (M6): a row's identity made (not made: count 0 -> its job level 1, skill points 0)
+    MarkClassBook(player); // MW-DEV 68b: an identity made (its linked class's stage: a reset's or a new class's identity, not made, had stage 0)
     // An identity made is an adoption trigger for its class (PHASEB-PLAN 5.2): a class whose login attempt found it not made waits for nothing else
     if (identity.ClassID != 0)
         GetClassLinks(player)->RequestAdoption(identity.ClassID);
@@ -3717,6 +3719,7 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     // gets no core callback: the part is read again here).  Derived only; the caller's flow sends (UseClassIdentity's tail, the arrival's form entry)
     UpdateLentIdentity(player, *identity, "the swap", ROWOW_LENT_LOAD_SWAP);
     MarkROProgression(player); // MW-DEV chunk 35-R1b (M6): the rows' sources changed (the identity put away reads its summary now, the other its memory)
+    MarkClassBook(player); // MW-DEV 68b (PLAN-68b S1): the put away (the identity in use changed)
     return identity;
 }
 

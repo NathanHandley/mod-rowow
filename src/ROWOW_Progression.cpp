@@ -552,11 +552,23 @@ void ROWOWMod::NoteROPutAwayCommitDone(WorldSession* session, ObjectGuid guid, s
 class ROWOW_ProgressionPlayerScript : public PlayerScript
 {
 public:
-    ROWOW_ProgressionPlayerScript() : PlayerScript("ROWOW_ProgressionPlayerScript", { PLAYERHOOK_ON_PROGRESSION_SUMMARY }) { }
+    ROWOW_ProgressionPlayerScript() : PlayerScript("ROWOW_ProgressionPlayerScript", { PLAYERHOOK_ON_PROGRESSION_SUMMARY,
+        PLAYERHOOK_ON_BUILD_CLASS_BOOK, PLAYERHOOK_ON_UPDATE }) { }
 
     void OnPlayerProgressionSummary(Player* player, MWProgressionSummary& summary) override
     {
         ROWOW->FillROProgressionSummary(player, summary);
+    }
+
+    // MW-DEV 68b (PLAN-68b Rev 1c): the class book's Ragnarok part (memory only), and its resend at the update after a mark (ROWOW_ClassHandler.cpp)
+    void OnPlayerBuildClassBook(Player* player, MWClassBook& book) override
+    {
+        ROWOW->FillClassBook(player, book);
+    }
+
+    void OnPlayerUpdate(Player* player, uint32 /*p_time*/) override
+    {
+        ROWOW->UpdateClassBook(player);
     }
 };
 

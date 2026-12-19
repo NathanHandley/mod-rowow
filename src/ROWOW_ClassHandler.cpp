@@ -1060,6 +1060,7 @@ ObjectGuid::LowType ROWOWMod::LinkClassIdentity(Player* player, ROWOWIdentity& i
     link.LinkedAt = linkedAt;
     link.Source = source;
     MarkROProgression(player); // MW-DEV chunk 35-R1b (M8): the row's source (FillROProgressionSummary reads the link)
+    MarkClassBook(player); // MW-DEV 68b (PLAN-68b S1): a link (a class's stage, the waiting list)
     links->RequestAdoption(classID); // MW-DEV chunk W3b phase B: an adoption trigger
     links->IsWornMigrationPending = true; // MW-DEV4 chunk R8b-5: the linked identity's old world-1 set migrates in session (Q31)
     if (identity.IdentityID == identityID)
@@ -1425,6 +1426,146 @@ void ROWOWMod::GetROClassMetaProgress(Player const* player, MWClassRecordRow con
     den = uint16(std::min<uint32>(total, 0xFFFF));
     num = uint16(std::min<uint32>(gained, den));
 }
+
+namespace
+{
+    // MW-DEV 68b: the module's book mark (MarkClassBook); the player's own thread
+    struct ROWOWClassBookState : public DataMap::Base
+    {
+        bool IsDirty = false;
+        bool IsLoadSent = false;    // The book sent once the inputs were first all in memory (the "first load" event: the links may load lazily,
+                                    // off the player's thread, so no mark is made there; this update sends it)
+    };
+    char const* const ClassBookKey = "ROWOWClassBookState";
+
+    // The class book's inputs in memory: the identity's rows, the links and the summaries (as FillROProgressionSummary's guard)
+    bool AreClassBookInputsLoaded(Player const* player, ROWOWIdentity const*& identity, ROWOWClassLinks const*& links,
+        ROWOWIdentitySummaries const*& summaries)
+    {
+        identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+        links = player->CustomData.Get<ROWOWClassLinks>(ClassLinksKey);
+        summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries");
+        return identity != nullptr && identity->IsLoaded == true && identity->AreRowsLoaded == true && links != nullptr && links->IsLoaded == true &&
+            summaries != nullptr && summaries->IsLoaded == true;
+    }
+}
+
+void ROWOWMod::FillClassBook(Player* player, MWClassBook& book) const
+{
+    // MW-DEV 68b (PLAN-68b Rev 1c): stages of the held Midgard classes, then the waiting identities.  Nothing filled (stage 0, no waiting: the shape
+    // of a book with no module) when the module is off, the login refused, or an input not in memory yet; MarkClassBook's send follows the load
+    if (IsEnabled == false || player == nullptr)
+        return;
+    ROWOWLoginRefusal const* refusal = player->CustomData.Get<ROWOWLoginRefusal>("ROWOWLoginRefusal");
+    if (refusal == nullptr || refusal->IsChecked == false || refusal->IsRefused == true)
+        return;
+    ROWOWIdentity const* identity = nullptr;
+    ROWOWClassLinks const* links = nullptr;
+    ROWOWIdentitySummaries const* summaries = nullptr;
+    if (AreClassBookInputsLoaded(player, identity, links, summaries) == false)
+        return;
+
+    // The job of a linked identity: the identity in use, else the lent one, else its summary (as GetROClassMetaProgress)
+    auto getLinkedJob = [identity, summaries](ObjectGuid::LowType identityID, uint16& jobID) -> bool
+    {
+        if (identityID == 0)
+            return false;
+        if (identity->IdentityID == identityID && identity->Exists == true)
+        {
+            jobID = identity->JobID;
+            return true;
+        }
+        if (identity->Lent != nullptr && identity->Lent->IdentityID == identityID && identity->Lent->Exists == true)
+        {
+            jobID = identity->Lent->JobID;
+            return true;
+        }
+        auto summaryIter = summaries->ByID.find(identityID);
+        if (summaryIter == summaries->ByID.end() || summaryIter->second.Facts.IsMade == false)
+            return false;
+        jobID = summaryIter->second.Facts.JobID;
+        return true;
+    };
+
+    for (MWClassBook::Held& held : book.held)
+    {
+        if (held.world != MW_WORLD_MIDGARD)
+            continue;
+        auto linkIter = links->LinksByClassID.find(held.classId);
+        uint16 jobID = 0;
+        if (linkIter == links->LinksByClassID.end() || getLinkedJob(linkIter->second.IdentityID, jobID) == false || GetJob(jobID) == nullptr)
+            continue;
+        // A Baby is staged by its adult job (PLAN-68b Q3, as adoption's eligibility)
+        int32 const step = GetJobStepOnClassLine(sMWClassMgr->GetClassStages(MWClassId(MW_WORLD_MIDGARD, held.classId)), GetNonBabyJobID(jobID));
+        if (step < 0 || step >= 0xFF)
+            continue;
+        held.stage = uint8(step + 1);
+    }
+
+    // Waiting: every made identity but the one in use, linked to no class (PickAdoptedClassIdentity's candidates), in ID order.  The name is the job's
+    // display name (Rev 1d, Lane UI: a Baby's too, "Baby Knight"; the client shows a non-empty name alone and names an empty one from jobId); jobId the
+    // real job, Baby included.  GetJobDisplayName reads the frozen registry and job table (any thread)
+    for (auto const& summaryPair : summaries->ByID)
+    {
+        if (book.waiting.size() >= MW_CLASS_BOOK_WAITING_MAX)
+            break;
+        ObjectGuid::LowType const identityID = summaryPair.first;
+        ROWOWIdentitySummary const& summary = summaryPair.second;
+        if (identityID == 0 || identityID == identity->IdentityID || summary.Facts.IsMade == false)
+            continue;
+        bool isLinked = false;
+        for (auto const& linkPair : links->LinksByClassID)
+            if (linkPair.second.IdentityID == identityID)
+            {
+                isLinked = true;
+                break;
+            }
+        if (isLinked == true)
+            continue;
+        MWClassBook::Waiting waiting;
+        waiting.name = GetJobDisplayName(summary.Facts.JobID);
+        waiting.jobId = summary.Facts.JobID;
+        waiting.baseLevel = uint8(std::min<uint32>(summary.Facts.BaseLevel, 255));
+        waiting.jobLevel = uint8(std::min<uint32>(summary.Facts.JobLevel, 255));
+        book.waiting.push_back(waiting);
+    }
+    LOG_DEBUG("module.ROWOW", "ROWOWMod::FillClassBook: player {} ({}): {} waiting", player->GetName(), player->GetGUID().GetCounter(),
+        uint32(book.waiting.size()));
+}
+
+void ROWOWMod::MarkClassBook(Player* player) const
+{
+    if (player == nullptr || IsEnabled == false)
+        return;
+    player->CustomData.GetDefault<ROWOWClassBookState>(ClassBookKey)->IsDirty = true;
+}
+
+void ROWOWMod::UpdateClassBook(Player* player) const
+{
+    // The player's update (its map thread): one book for every mark since the last, and one when the inputs are first all in memory (the first
+    // load); a mark made while an input is missing waits for it.  The core's own sends (login, a switch's end, the pair handlers) are untouched
+    if (IsEnabled == false || player == nullptr || player->IsInWorld() == false)
+        return;
+    // Lane Core nit: a character with no Ragnarok identity in memory has nothing to send and gets no state (no lookup but this one per tick)
+    if (player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") == nullptr)
+        return;
+    ROWOWClassBookState* state = player->CustomData.GetDefault<ROWOWClassBookState>(ClassBookKey);
+    if (state->IsDirty == false && state->IsLoadSent == true)
+        return;
+    ROWOWIdentity const* identity = nullptr;
+    ROWOWClassLinks const* links = nullptr;
+    ROWOWIdentitySummaries const* summaries = nullptr;
+    if (AreClassBookInputsLoaded(player, identity, links, summaries) == false)
+        return;
+    char const* const why = state->IsLoadSent == false ? "first load" : "marked";
+    state->IsDirty = false;
+    state->IsLoadSent = true;
+    // INFO (PLAN-68b B3b): one line per resend, only at the marked events and the first load (never on exp), so the rig counts them
+    LOG_INFO("module.ROWOW", "ROWOWMod::UpdateClassBook: player {} ({}): the class book sent again ({})", player->GetName(),
+        player->GetGUID().GetCounter(), why);
+    player->SendClassBook();
+}
+
 
 bool ROWOWMod::IsIdentityEligibleForClass(Player const* player, ROWOWClassLinks const& links, ObjectGuid::LowType identityID, ROWOWIdentityFacts const& facts,
     uint16 classID) const
@@ -1901,6 +2042,7 @@ std::vector<std::string> ROWOWMod::RunIdentityPlacement(Player* player, uint32 c
             link.LinkedAt = row.UpdatedAt;
             link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
             MarkROProgression(player); // MW-DEV chunk 35-R1b fix batch (REVIEW N-1, M8): the placement's link, a row's source (its own, not only the core's SetClassProgress mark)
+            MarkClassBook(player); // MW-DEV 68b (PLAN-68b S1): the placement's link
             if (member.IdentityID == identity->IdentityID)
                 identity->ClassID = member.ClassID;
             if (isRecordKept == true)
@@ -3426,6 +3568,7 @@ bool ROWOWMod::LinkIdentityPlacementByGM(Player* player, ObjectGuid::LowType ide
     link.LinkedAt = row.UpdatedAt;
     link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
     MarkROProgression(player); // MW-DEV chunk 35-R1b (M8)
+    MarkClassBook(player); // MW-DEV 68b (PLAN-68b S1): GM link
     links->RequestAdoption(classID); // MW-DEV chunk W3b phase B: an adoption trigger
     links->IsWornMigrationPending = true; // MW-DEV4 chunk R8b-5: the linked identity's old world-1 set migrates in session
     if (isRecordKept == true)
@@ -3511,6 +3654,7 @@ bool ROWOWMod::UnlinkIdentityPlacementByGM(Player* player, uint16 classID, uint3
     }
     links->LinksByClassID.erase(classID);
     MarkROProgression(player); // MW-DEV chunk 35-R1b (M8)
+    MarkClassBook(player); // MW-DEV 68b (PLAN-68b S1): GM unlink
     links->ClosedClassIDsToMail.erase(classID);
     links->AdoptedClassIDs.erase(classID);
     links->AdoptionClassIDs.erase(classID);
@@ -3668,6 +3812,7 @@ bool ROWOWMod::SwapIdentityPlacementByGM(Player* player, uint16 classID, ObjectG
     link.LinkedAt = now;
     link.Source = ROWOW_CLASS_LINK_SOURCE_PLACEMENT;
     MarkROProgression(player); // MW-DEV chunk 35-R1b (M8)
+    MarkClassBook(player); // MW-DEV 68b (PLAN-68b S1): GM swap
     links->ClosedClassIDsToMail.erase(classID);
     links->AdoptedClassIDs.erase(classID);
     links->RequestAdoption(classID); // The new identity's set is adopted by the session update (ROWS: the class is in no slot)
