@@ -759,6 +759,7 @@ public:
     {
         if (ROWOW->IsEnabled == true)
             ROWOW->ClearFormEntryPending(player, "logout"); // MW-DEV chunk R3 (R3-DESIGN-CHECK S5): memory only
+        ROWOW->SetKeptLookSubject(player, false); // MW-DEV4 T1284: memory only (its guid is never a subject past the logout)
         // MW-DEV chunk W3b phase B (delta 1, PHASEB-PLAN 6): a start store still waiting at the logout (in the form or not: a .ro create off the RO world
         // too) has its unworn items mailed, no bag (the next login's refill gives them).  A mail, not W2.3 (never asked from a logout hook)
         // (T532, reviewed in RO-GCD-refusal's proof, GCD-PROOF F-1: no guard for a logout without the save.  Both ways an identity is made, .ro create and

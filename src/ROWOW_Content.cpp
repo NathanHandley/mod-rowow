@@ -694,6 +694,24 @@ private:
         auto nativeIter = posPointers.other.find(UNIT_FIELD_NATIVEDISPLAYID);
         auto flags2Iter = posPointers.other.find(UNIT_FIELD_FLAGS_2);
         uint32 nativeDisplayID = subject->GetNativeDisplayId();
+        if (hiddenLook == ROWOW_HIDDEN_LOOK_SPRITE)
+        {
+            // MW-DEV4 T1284 (PLAN-T1284 K4): Midgard, another world's identity in the RO form: the job sprite's display (the one its illusion would set, with
+            // its weapon and shield) as display and native display, the mirror bit off (the EverQuest look has it: with it on the client asks for and draws
+            // the dressed EverQuest model).  The worn-item fields are left: a sprite display doesn't draw them.  Its head and wear are the look auras, which
+            // only hiding viewers are sent (CanPacketSend)
+            ROWOWWorldIdentityState const* state = subject->CustomData.Get<ROWOWWorldIdentityState>("ROWOWWorldIdentity");
+            uint32 spriteDisplayID = state != nullptr ? state->KeptLookSpriteDisplayID : 0;
+            if (spriteDisplayID == 0)
+                return;
+            if (flags2Iter != posPointers.other.end())
+                valuesUpdateBuf.put<uint32>(flags2Iter->second, valuesUpdateBuf.read<uint32>(flags2Iter->second) & ~uint32(UNIT_FLAG2_MIRROR_IMAGE));
+            if (displayPos >= 0)
+                valuesUpdateBuf.put<uint32>(displayPos, spriteDisplayID);
+            if (nativeIter != posPointers.other.end())
+                valuesUpdateBuf.put<uint32>(nativeIter->second, spriteDisplayID);
+            return;
+        }
         if (hiddenLook == ROWOW_HIDDEN_LOOK_HERO)
         {
             // Primal Earth: the EverQuest look is a transform over the hero (its native display): the display back to it, and the mirror bit off (with
@@ -788,7 +806,13 @@ public:
         if (ROWOW->IsEnabled == false || session == nullptr || ROWOW->RagnarokLookSpellIDs.empty() == true)
             return true;
         Player* player = session->GetPlayer();
-        if (player == nullptr || ROWOW->HasRagnarokContent(player) == true)
+        if (player == nullptr)
+            return true;
+        // MW-DEV4 T1284 (PLAN-T1284 K3): a client with the content strips them only from a subject whose sprite look is kept (KeptLookSubjects) when it is
+        // not hiding other worlds' identities, or is the subject itself (Q3: its own pick).  The setting is the receiver's (written by the world thread with
+        // the maps idle; the aura packets come from the unit's map thread, the receiver's map)
+        bool isWithoutContent = ROWOW->HasRagnarokContent(player) == false;
+        if (isWithoutContent == false && ROWOW->KeptLookSubjectCount.load() == 0)
             return true;
         try
         {
@@ -798,6 +822,20 @@ public:
             reader.rpos(0);
             uint64 unitGUID = 0;
             reader.readPackGUID(unitGUID);
+            if (isWithoutContent == false)
+            {
+                if (ROWOW->IsKeptLookSubject(unitGUID) == false)
+                    return true;
+                if (unitGUID != player->GetGUID().GetRawValue())
+                {
+                    ROWOWWorldIdentityState const* viewerState = player->CustomData.Get<ROWOWWorldIdentityState>("ROWOWWorldIdentity");
+                    if (viewerState != nullptr && viewerState->HideOthers == true)
+                    {
+                        LOG_DEBUG("module.ROWOW", "kept look: aura entries of {} sent to {} (hiding)", ObjectGuid(unitGUID).ToString(), player->GetName());
+                        return true;
+                    }
+                }
+            }
             WorldPacket filtered(packet.GetOpcode(), packet.size());
             filtered.appendPackGUID(unitGUID);
             bool isRemoved = false;
@@ -834,6 +872,9 @@ public:
             }
             if (isRemoved == false)
                 return true;
+            if (isWithoutContent == false)
+                LOG_DEBUG("module.ROWOW", "kept look: aura entries of {} not sent to {} (opcode {})", ObjectGuid(unitGUID).ToString(), player->GetName(),
+                    packet.GetOpcode() == SMSG_AURA_UPDATE_ALL ? "all" : "one");
             if (hasEntry == true || packet.GetOpcode() == SMSG_AURA_UPDATE_ALL)
                 session->SendPacket(&filtered);
             return false;
