@@ -371,6 +371,10 @@ namespace
         bool ClassOwnsSpell(uint16 /*classId*/, uint32 /*spellId*/) const override { return false; }
         bool ClassOwnsSkill(uint16 /*classId*/, uint32 /*skillId*/) const override { return false; }
 
+        // MW-DEV4 36-X10 (research 36 D1735, CQ20): the Meta mechanics' pets (Unstable Companion): the player's homunculus and mercenary, never a
+        // taming pet.  The player's map thread; memory only
+        bool IsModulePet(Player const* player, Creature const* creature) const override { return ROWOW->IsMetaModulePet(player, creature); }
+
         // Inside the switch, after its transactions (the player's map thread): the link in its own transaction; the identity in use follows at the
         // player's next update, after the switch ended (UpdateClassIdentity).  MW-DEV chunk R1's fix batch (R1-REVIEW S2): the choice of its identity is
         // made from memory here (PickAdoptedClassIdentity: no flush; only a placement-only identity's rows are read, and only when there is one)

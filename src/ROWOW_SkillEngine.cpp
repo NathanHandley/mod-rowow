@@ -881,8 +881,8 @@ SpellCastResult ROWOWMod::UnitSkillUse(Unit* src, Unit* target, WorldLocation co
     // skill's is WoW's 5 yard combat range, further than RO's cell.  A melee one (under 4 cells) reaches 50% further, as the normal attack does
     // (MergedWorlds ro-melee-range, BattleCheckAttackRange)
     if (src->IsPlayer() == true && target != src && GetSkillUnitData(src)->SkillItemID != skillID && (GetSCE(src, ROWOW_SC_COMBO) == nullptr || SkillIsCombo(skillID) == 0) &&
-        BattleCheckAttackRange(src, target, SkillGetRange2(src, skillID, skillLevel, true)) == false)
-        return SPELL_FAILED_OUT_OF_RANGE;
+        BattleCheckAttackRange(src, target, MetaMechRange(src, skillID, skillLevel, SkillGetRange2(src, skillID, skillLevel, true))) == false)
+        return SPELL_FAILED_OUT_OF_RANGE; // (MW-DEV4 36-X10, 28 Battlemage: the cast's reach only, not the hit's range type nor an autospell's; Lane Two's review F3)
     Player* sd = src->ToPlayer();
     ROWOWSkillUnitData* ud = GetSkillUnitData(src);
     uint64 tick = GetTick();
@@ -1127,6 +1127,8 @@ int32 ROWOWMod::UnitSkillCastTime(Unit* src, Unit* target, uint16 skillID, uint1
     casttime = SkillCastFixSC(src, casttime, uint8(skill != nullptr ? skill->CastTimeFlags : 0));
     // MW-DEV4 30-M5 (Meta 9 CastTimePct): one more factor at the very end, after DEX, bCastrate and Suffragium (skill_castfix, skill_castfix_sc); a
     // player's own cast in the form only (the core's site skips in a form, and this hook's time is the one the cast takes)
+    // MW-DEV4 36-X10 (28 Close-Quarters Casting): a harmful magic skill with a cast time is instant, before 9 (so it stays 0)
+    casttime = MetaMechCastTime(src, skillID, skillLevel, casttime);
     casttime = MetaCastTime(src, casttime);
 
     // SC_MAGICPOWER needs to switch states at start of cast
@@ -1330,7 +1332,10 @@ void ROWOWMod::SkillCastEnd(Unit* src, Unit* target, WorldLocation const* dest, 
             StatusCalcBL(sd, std::bitset<ROWOW_SCB_MAX>().set(ROWOW_SCB_SPEED).set(ROWOW_SCB_ASPD)); // restore original walk speed
     }
     if (sd != nullptr)
+    {
         SkillConsumeRequirement(sd, skillID, skillLevel, 1);
+        MetaMechOnCastEnd(sd, skillID, skillLevel); // MW-DEV4 36-X10: the cast's latch (20 Elemental Balance, 26 Lucky Strike), made once
+    }
 
     if (IsROFollower(src) == true && FollowerSkillCheckCondition(src, skillID, skillLevel, 1) == false)
     {
@@ -1357,6 +1362,7 @@ void ROWOWMod::SkillCastEnd(Unit* src, Unit* target, WorldLocation const* dest, 
     if (sd != nullptr)
     {
         int32 cooldown = PCSkillCooldown(src, skillID, skillLevel); // MW-DEV4 30-M5: with Meta 46 (Q4) last
+        cooldown = MetaMechCooldown(src, skillID, skillLevel, cooldown); // MW-DEV4 36-X10 (28): + 150% of the base cast time, after 46
         if (cooldown > 0)
             ud->CooldownEndTimesBySkillID[skillID] = tick + uint64(cooldown);
     }
@@ -1679,6 +1685,10 @@ ROWOWSkillCondition ROWOWMod::SkillGetRequirement(Player* sd, uint16 skillID, ui
             }
             break;
     }
+    // MW-DEV4 36-X10 (31 Desperate Casting): below 20% health a harmful skill costs no SP, so the checks and the deduction both see 0 (the autospell's
+    // precedent in SkillConsumeRequirement); HP, zeny, items, ammunition and spheres are still paid
+    if (IsMetaMechSPFree(sd, skillID) == true)
+        req.SP = 0;
     return req;
 }
 
@@ -2932,6 +2942,11 @@ int64 ROWOWMod::SkillAttack(int32 attackType, Unit* src, Unit* dsrc, Unit* bl, u
     // Blow!
     if ((flag & 4) == 0)
         SkillAttackBlow(src, dsrc, bl, uint8(std::clamp(dmg.BlewCount, 0, 255)), skillID, skillLevel, damage, tick, flag, dsrcUnit);
+
+    // MW-DEV4 36-X10 (29 Continued Suffering): a landed physical single-target hit of a player's weapon skill (not a splash, not a ground unit's)
+    if (damage > 0 && (dmg.Flag & ROWOW_BF_WEAPON) != 0 && (flag & ROWOW_SD_SPLASH) == 0 && dsrcUnit == nullptr && dmg.DmgLv != ROWOW_ATK_MISS &&
+        dmg.DmgLv != ROWOW_ATK_FLEE)
+        MetaMechExtendDot(src, bl);
 
     // Delayed damage must be dealt after the knockback (it needs to know actual position of target)
     if (dmg.AMotion != 0)

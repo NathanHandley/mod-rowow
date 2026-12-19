@@ -16,6 +16,7 @@
 
 #include "MWStandby.h"
 #include "MWClasses.h"
+#include "MWMetaMgr.h"
 #include "MWCreateBlock.h"
 #include "Bag.h"
 #include "Chat.h"
@@ -191,6 +192,8 @@ namespace
         {
             Aura const* aura = appliedAura.second->GetBase();
             if (aura->IsPassive() == true || appliedAura.second->IsPositive() == false || keepTest(aura->GetId()) == true)
+                continue;
+            if (MWMetaMechanics::IsMechanicSpell(aura->GetId()) == true) // MW-DEV4 36-X10 (D1708): the Meta mechanics' auras stay through the form's entry and leave
                 continue;
             if (aura->IsClientHidden() == true) // An identity's look (RefreshWorldIdentityLook keeps it right), not a buff
                 continue;
@@ -2410,6 +2413,8 @@ bool ROWOWMod::IsSpellKeptInROForm(SpellInfo const* spellInfo) const
         return false;
     if (spellInfo->Id >= ROWOW_SPELL_ID_RO_START && spellInfo->Id <= ROWOW_SPELL_ID_FIXED_END)
         return true;
+    if (MWMetaMechanics::IsMechanicSpell(spellInfo->Id) == true)
+        return true; // MW-DEV4 36-X10 (D1708): a Meta mechanic's spell (Unstable Companion's blast, the carriers) works in the form
     if (spellInfo->Id == ROWOW_SPELL_AUTO_ATTACK)
         return true;
     // MW-DEV chunk G6 (Nathan D10, Lane Core classset31 step D): the class switch request's cast, so the in-place change can be asked for in the form

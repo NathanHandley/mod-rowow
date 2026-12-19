@@ -4511,7 +4511,7 @@ public:
             return ROWOW->GetSkill(skillID) != nullptr;
         };
 
-        if (what == "cast" || what == "delay" || what == "heal")
+        if (what == "cast" || what == "delay" || what == "heal" || what == "range")
         {
             uint16 skillID = 0;
             uint16 level = 1;
@@ -4520,7 +4520,15 @@ public:
                 handler->SendErrorMessage("rometa: .ro meta {} <skill name or id> <level>", what);
                 return false;
             }
-            if (what == "cast")
+            if (what == "range")
+            {
+                // MW-DEV4 36-X10 (28 Battlemage): the server's range in cells, with and without 28 read
+                int32 const rangeWithout = ROWOW->SkillGetRange2(player, skillID, level, true);
+                int32 const rangeWith = ROWOW->MetaMechRange(player, skillID, level, rangeWithout); // (the cast check's reach, UnitSkillUse)
+                say(fmt::format("rometa {} range skill={} lv={} with={} without={} total28={}", name, skillID, level, rangeWith, rangeWithout,
+                    ROWOW->MetaTotal(player, MW_META_STAT_CLOSE_QUARTERS_CASTING)));
+            }
+            else if (what == "cast")
             {
                 int32 const base = ROWOW->UnitSkillCastTimeFix(player, player, skillID, level, ROWOW->SkillCastFix(player, skillID, level));
                 Unit* other = handler->getSelectedUnit();
@@ -4607,12 +4615,12 @@ public:
         }
         if (what.empty() == false)
         {
-            handler->SendErrorMessage("rometa: .ro meta [cast|delay|heal <skill> <level> | crit | sc <status> [ms]]");
+            handler->SendErrorMessage("rometa: .ro meta [cast|delay|heal|range <skill> <level> | crit | sc <status> [ms]]");
             return false;
         }
 
-        // The vector: per id the core's total, what mod-rowow reads (0 out of the form) and whether the engine playing now has it in its world set
-        static uint8 const ids[] = { 3, 4, 5, 7, 8, 9, 10, 11, 12, 17, 35, 36, 40, 41, 42, 43, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56 };
+        // The vector: per id the core's total (36-X10: the mechanic keystones 20 to 31 among them), what mod-rowow reads (0 out of the form) and whether the engine playing now has it in its world set
+        static uint8 const ids[] = { 3, 4, 5, 7, 8, 9, 10, 11, 12, 17, 20, 22, 25, 26, 28, 29, 31, 35, 36, 40, 41, 42, 43, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56 };
         std::string vector;
         for (uint8 id : ids)
             vector += fmt::format(" {}:{}:{}:{}", id, player->GetMetaBonus(MWMetaStat(id)), ROWOW->MetaTotal(player, MWMetaStat(id)),
@@ -5277,6 +5285,7 @@ public:
     static void RunBattleSwings(ChatHandler* handler, char const* label, uint32 swingCount, Unit* src, Unit* target, int32 attackType, uint16 skillID, uint16 skillLevel, int32 flag,
         std::function<void()> const& beforeSwing = nullptr)
     {
+        ROWOWMod::BattleSimulationScope simulation; // MW-DEV4 36-X10: the evaluations read no per-cast latch (Elemental Balance, Lucky Strike)
         uint32 landed = 0, flee = 0, lucky = 0, otherMiss = 0, crit = 0, multi = 0;
         uint64 total = 0, normalTotal = 0, critTotal = 0;
         int64 normalMin = std::numeric_limits<int64>::max(), normalMax = 0, critMin = std::numeric_limits<int64>::max(), critMax = 0;

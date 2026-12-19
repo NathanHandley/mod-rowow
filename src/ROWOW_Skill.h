@@ -867,6 +867,7 @@ struct ROWOWStatusChangeEntry
     uint64 TimerTime = 0; // sce->timer: when status_change_timer next runs for it, 0 for an endless one (INVALID_TIMER)
     uint64 EndTime = 0; // When it runs out, 0 for an endless one
     ObjectGuid SourceGUID; // Who gave it
+    uint64 Duration = 0; // MW-DEV4 36-X10 (29 Continued Suffering, research 36 Lingering Wounds): its whole length when it started (EndTime less the start), 0 for an endless one
 };
 
 // What a unit's statuses keep it from doing (status_change's cant)

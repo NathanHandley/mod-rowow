@@ -737,6 +737,7 @@ uint8 ROWOWMod::BattleWeaponAttack(Unit* src, Unit* target, ROWOWDamage& wdOut)
     // The drain bonuses on the hit (battle_drain, with the swing's damage as calculated: a Devotion that takes it doesn't change it)
     if (int64 damage = wdOut.Damage + wdOut.Damage2; sd != nullptr && (wdOut.Flag & ROWOW_BF_WEAPON) != 0 && src != target && damage > 0)
         BattleDrain(sd, target, wdOut.Damage, BattleConfig.LeftCardfixToRight == true ? wdOut.Damage : wdOut.Damage2, tstatus->Race, tstatus->Class);
+    MetaMechOnAutoAttack(src, target, wdOut); // MW-DEV4 36-X10: a landed normal attack (28 Battlemage's SP, 29 Continued Suffering)
 
     // Devotion: while the link holds, the devoted target's Crusader takes the hit and the target none (battle_delay_damage's part: as
     // ATK_BLOCK, which keeps it from stopping a cast or triggering autospells).  A broken link ends the status
@@ -909,6 +910,7 @@ ROWOWDamage ROWOWMod::BattleCalcAttack(int32 attackType, Unit* src, Unit* target
             return d;
     }
     MetaPetDamage(src, d); // MW-DEV4 30-M5 (Meta 17 PetDamagePct): a player's homunculus's or mercenary's damage x its master's factor, before the miss test
+    MetaMechDamage(src, attackType, skillID, d); // MW-DEV4 36-X10 (20 Elemental Balance): the cast's paid stacks, after 17
     if (d.Damage + d.Damage2 < 1)
     {
         // Miss/Absorbed
@@ -1061,7 +1063,7 @@ ROWOWDamage ROWOWMod::BattleCalcWeaponAttack(Unit* src, Unit* target, uint16 ski
     BattleCalcMultiAttack(wd, src, target, skillID, skillLevel);
 
     // crit check is next since crits always hit on official [helvetica]
-    if (IsAttackCritical(wd, src, target, skillID, skillLevel, true) == true)
+    if (IsAttackCritical(wd, src, target, skillID, skillLevel, true) == true || MetaMechForceCrit(src, skillID) == true) // (MW-DEV4 36-X10: 26 Lucky Strike)
         wd.Type = ROWOW_DMG_CRITICAL;
 
     std::bitset<ROWOW_NK_MAX> nk = BattleSkillGetDamageProperties(skillID, wd.MiscFlag);
@@ -3066,6 +3068,8 @@ bool ROWOWMod::BattleStatusBlockDamage(Unit* src, Unit* target, ROWOWStatusChang
             ROWOWSkill const* shrink = GetSkill(ROWOW_SKILL_CR_SHRINK);
             SkillBlown(target, src, shrink != nullptr ? shrink->Knockback[0] : 0, -1, 0);
         }
+        // MW-DEV4 36-X10 (25 Retributive Block): the blocker's own 25, the Crusader's for a devoted player (the Integrator's ruling on F4)
+        MetaMechOnBlock(devotionSource != nullptr ? devotionSource : target, src, damage);
         d.DmgLv = ROWOW_ATK_MISS;
         return false;
     }

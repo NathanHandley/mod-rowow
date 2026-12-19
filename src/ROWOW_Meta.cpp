@@ -17,8 +17,13 @@
 #include "Creature.h"
 #include "Log.h"
 #include "MWMeta.h"
+#include "MWMetaMgr.h"
+#include "SpellAuras.h"
 #include "Player.h"
 #include "Unit.h"
+
+#include <mutex>
+#include <unordered_set>
 
 #include "ROWOW.h"
 
@@ -340,4 +345,408 @@ void ROWOWMod::ReassertFollowersMaxHealth(Player* sd)
         if (status != nullptr)
             ApplyFollowerMaxHealth(md, status->MaxHP);
     }
+}
+
+// ======================================================================================================================================================
+// MW-DEV4 36-X10 (Lane RO; scratch/lane/36x10/PLAN-36X10.md, research 36 R1.6 and D1707, the Integrator's rulings Q1-Q8): the seven Meta keystone
+// mechanics in Ragnarok combat.  21, 23, 27 and 30 were dropped (T1192); 24 is EverQuest AA 64004 and its RO part is retired
+// ======================================================================================================================================================
+
+namespace
+{
+    // The GM swing print (.ro battle): no per-cast latch is read inside it (memory only; this thread)
+    thread_local int32 BattleSimulationDepth = 0;
+
+    // The research numbers, each the fallback of its registry name (36-X3 fills the registry from the MetaMech* systemconfigs rows)
+    int32 constexpr META_MECH_ELEMENTAL_PCT_PER_STACK = 10;
+    int32 constexpr META_MECH_ELEMENTAL_MAX_STACKS = 10;
+    int32 constexpr META_MECH_RETRIBUTIVE_PCT = 40;
+    int32 constexpr META_MECH_RETRIBUTIVE_RADIUS_YARDS = 8;
+    int32 constexpr META_MECH_RETRIBUTIVE_ARC_DEGREES = 180; // Grid v2: in front of the blocker
+    int32 constexpr META_MECH_BATTLEMAGE_COOLDOWN_PCT = 150;
+    int32 constexpr META_MECH_BATTLEMAGE_SP_PCT_PER_STRIKE = 1;
+    int32 constexpr META_MECH_BATTLEMAGE_RANGE_CELLS = 2; // plan Q4: WoW's 5 yard reach at RO's cell
+    int32 constexpr META_MECH_CONTINUED_SUFFERING_EXTEND_MS = 3000;
+    int32 constexpr META_MECH_CONTINUED_SUFFERING_CONSUMED_MS = 3000; // Grid v2: effects with this much already run are picked first
+    int32 constexpr META_MECH_DESPERATE_HEALTH_PCT = 20;
+    uint64 constexpr META_MECH_LATCH_MS = 10000; // How long a cast's latch is read: its hits land within it (a ground skill's units included)
+
+    // CQ21 (Grid v2: Holy its own school, the sixth stack aura): a Ragnarok element as the mechanic's element (0 fire, 1 cold, 2 nature, 3 shadow,
+    // 4 arcane, 5 holy), -1 for none (Neutral builds nothing)
+    int32 GetElementalBalanceIndex(int32 element)
+    {
+        switch (element)
+        {
+            case ROWOW_ELEMENT_FIRE: return 0;
+            case ROWOW_ELEMENT_WATER: return 1;
+            case ROWOW_ELEMENT_WIND:
+            case ROWOW_ELEMENT_EARTH:
+            case ROWOW_ELEMENT_POISON: return 2;
+            case ROWOW_ELEMENT_DARK:
+            case ROWOW_ELEMENT_UNDEAD: return 3;
+            case ROWOW_ELEMENT_GHOST: return 4;
+            case ROWOW_ELEMENT_HOLY: return 5;
+            default: return -1;
+        }
+    }
+
+    int32 constexpr META_MECH_ELEMENTAL_SCHOOLS = 6;
+    char const* const ElementalBalanceSpellNames[META_MECH_ELEMENTAL_SCHOOLS] = { "MetaMechElementalBalanceFireSpellId", "MetaMechElementalBalanceColdSpellId",
+        "MetaMechElementalBalanceNatureSpellId", "MetaMechElementalBalanceShadowSpellId", "MetaMechElementalBalanceArcaneSpellId",
+        "MetaMechElementalBalanceHolySpellId" };
+}
+
+ROWOWMod::BattleSimulationScope::BattleSimulationScope()
+{
+    ++BattleSimulationDepth;
+}
+
+ROWOWMod::BattleSimulationScope::~BattleSimulationScope()
+{
+    --BattleSimulationDepth;
+}
+
+bool ROWOWMod::MetaMechHeld(Unit const* unit, MWMetaStat stat) const
+{
+    // The holder test (D1707): the player's total above 0, in the RO form where the stat is live (MetaTotal), and the registry filled (empty: mod-everquest
+    // off or 36-X3 not in, so no mechanic is held)
+    return MWMetaMechanics::IsFilled() == true && MetaTotal(unit, stat) > 0.f;
+}
+
+int32 ROWOWMod::MetaMechParam(MWMetaStat stat, char const* name, int32 fallback) const
+{
+    // A mechanic's number from the registry; a name the filled registry lacks is logged once (a name 36-X3 spells otherwise shows at once) and the
+    // research value is used
+    if (MWMetaMechanics::HasMechanicParam(uint8(stat), name) == true)
+        return MWMetaMechanics::GetMechanicParam(uint8(stat), name, fallback);
+    if (MWMetaMechanics::IsFilled() == true)
+    {
+        static std::mutex loggedLock;
+        static std::unordered_set<std::string> logged;
+        std::lock_guard<std::mutex> guard(loggedLock);
+        if (logged.insert(name).second == true)
+            LOG_ERROR("module.ROWOW", "ROWOWMod::MetaMechParam: the Meta mechanics registry has no '{}' (stat {}): the research value {} is used", name,
+                uint32(stat), fallback);
+    }
+    return fallback;
+}
+
+bool ROWOWMod::IsMetaHarmfulSkill(uint16 skillID) const
+{
+    // Grid v2's "offensive" / "harmful" / "damage" ability (Q2 under Grid v2): a skill that deals damage: a weapon, magic or misc attack that isn't
+    // NoDamage, cast at an enemy (INF_ATTACK_SKILL), on the ground (Storm Gust, Meteor Storm) or around the caster (Frost Nova, Magnum Break); never a
+    // support skill (Heal, Blessing: Heal is NoDamage, Blessing support)
+    ROWOWSkill const* skill = GetSkill(skillID);
+    if (skill == nullptr || skill->NK[ROWOW_NK_NODAMAGE] == true || (skill->Inf & ROWOW_INF_SUPPORT_SKILL) != 0)
+        return false;
+    if (skill->AttackType != ROWOW_BF_WEAPON && skill->AttackType != ROWOW_BF_MAGIC && skill->AttackType != ROWOW_BF_MISC)
+        return false;
+    return (skill->Inf & (ROWOW_INF_ATTACK_SKILL | ROWOW_INF_GROUND_SKILL | ROWOW_INF_SELF_SKILL)) != 0;
+}
+
+bool ROWOWMod::IsMetaModulePet(Player const* player, Creature const* creature) const
+{
+    // 22 Unstable Companion (D1735, CQ20 / O-235): the player's homunculus and mercenary are its pets; a taming pet and a charmed creature are not.  The
+    // trigger, rearm and blast are mod-everquest's (36-X3, D1718) on the core OnDamage hook, which RO damage reaches through Unit::DealDamage
+    if (IsEnabled == false || player == nullptr || creature == nullptr || IsROFollower(creature) == false)
+        return false;
+    int32 const type = GetFollowerType(creature);
+    return (type == ROWOW_BL_HOM || type == ROWOW_BL_MER) && GetFollowerMaster(creature) == player;
+}
+
+void ROWOWMod::MetaMechOnCastEnd(Player* sd, uint16 skillID, uint16 skillLevel)
+{
+    // The cast went through (its costs were paid): the latch for its hits, made once here, as mod-everquest prices an EverQuest spell at its cast
+    ROWOWIdentity* identity = sd != nullptr ? sd->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
+    ROWOWSkill const* skill = GetSkill(skillID);
+    if (identity == nullptr || skill == nullptr)
+        return;
+    if (sLog->ShouldLog("module.ROWOW", LOG_LEVEL_DEBUG) == true) // (the cost it was charged: 31's free SP shows here)
+        LOG_DEBUG("module.ROWOW", "ROWOWMod::MetaMechOnCastEnd: {} skill {} level {}: the cast's latch (SP cost {}, SP now {})", sd->GetName(), skillID,
+            skillLevel, SkillGetRequirement(sd, skillID, skillLevel).SP, sd->GetPower(SPPower(sd)));
+    uint64 const now = GetTick();
+    for (auto itr = identity->MetaCastLatches.begin(); itr != identity->MetaCastLatches.end();)
+        itr = now > itr->second.Tick + META_MECH_LATCH_MS ? identity->MetaCastLatches.erase(itr) : std::next(itr);
+    ROWOWIdentity::MetaCastLatch& latch = identity->MetaCastLatches[skillID];
+    latch = ROWOWIdentity::MetaCastLatch();
+    latch.Tick = now;
+
+    // 20 Elemental Balance (Grid v2 node 361): a magic skill of a mapped element (a direct, targeted or area damage ability: RO's magic attacks, Holy
+    // among them) is paid the stacks of every other element and spends them, and builds a stack of its own (20 s, the aura's; up to 10)
+    if (skill->AttackType == ROWOW_BF_MAGIC && IsMetaHarmfulSkill(skillID) == true && MetaMechHeld(sd, MW_META_STAT_ELEMENTAL_BALANCE) == true)
+    {
+        int32 const index = GetElementalBalanceIndex(ROWOWSkill::GetLevelValue(skill->Element, skillLevel));
+        if (index >= 0)
+        {
+            uint32 stacks = 0;
+            for (int32 i = 0; i < META_MECH_ELEMENTAL_SCHOOLS; i++)
+            {
+                uint32 spellID = uint32(MetaMechParam(MW_META_STAT_ELEMENTAL_BALANCE, ElementalBalanceSpellNames[i], 0));
+                if (i == index || spellID == 0)
+                    continue;
+                if (Aura* aura = sd->GetAura(spellID, sd->GetGUID()))
+                {
+                    stacks += aura->GetStackAmount();
+                    sd->RemoveAurasDueToSpell(spellID);
+                }
+            }
+            latch.ElementalPct = int32(stacks) * MetaMechParam(MW_META_STAT_ELEMENTAL_BALANCE, "MetaMechElementalBalanceDamagePercentPerStack",
+                META_MECH_ELEMENTAL_PCT_PER_STACK);
+            uint32 ownSpellID = uint32(MetaMechParam(MW_META_STAT_ELEMENTAL_BALANCE, ElementalBalanceSpellNames[index], 0));
+            if (ownSpellID != 0)
+            {
+                int32 const maxStacks = MetaMechParam(MW_META_STAT_ELEMENTAL_BALANCE, "MetaMechElementalBalanceMaxStacks", META_MECH_ELEMENTAL_MAX_STACKS);
+                if (Aura* own = sd->GetAura(ownSpellID, sd->GetGUID()))
+                {
+                    if (int32(own->GetStackAmount()) < maxStacks)
+                        own->ModStackAmount(1);
+                    else
+                        own->RefreshDuration();
+                }
+                else
+                    sd->AddAura(ownSpellID, sd);
+            }
+            LOG_DEBUG("module.ROWOW", "ROWOWMod::MetaMechOnCastEnd: {} skill {} element index {}: {} stacks paid, {}%", sd->GetName(), skillID, index, stacks,
+                latch.ElementalPct);
+        }
+    }
+
+    // 26 Lucky Strike (Grid v2 node 517): a skill that can crit (IsMetaLuckyStrikeSkill; autoattacks never) cast while the ready buff is up: its first
+    // hit that would not crit is made one and spends the buff (MetaMechForceCrit); mod-everquest's update puts the buff back 12 s later (D33)
+    if (IsMetaLuckyStrikeSkill(skillID) == true && MetaMechHeld(sd, MW_META_STAT_LUCKY_STRIKE) == true)
+    {
+        uint32 readySpellID = uint32(MetaMechParam(MW_META_STAT_LUCKY_STRIKE, "MetaMechLuckyStrikeReadySpellId", 0));
+        latch.LuckyReady = readySpellID != 0 && sd->HasAura(readySpellID) == true;
+        if (latch.LuckyReady == true)
+            LOG_DEBUG("module.ROWOW", "ROWOWMod::MetaMechOnCastEnd: {} skill {}: Lucky Strike is ready for its hits", sd->GetName(), skillID);
+    }
+}
+
+bool ROWOWMod::IsMetaLuckyStrikeSkill(uint16 skillID) const
+{
+    // 26 (D41, Nathan: "Every weapon skill"): "an ability that can critically hit" is every weapon skill; magic and misc skills never, autoattacks never
+    // (skill 0).  The literal reading was the 4 skills whose DamageFlags hold Critical: skill->NK[ROWOW_NK_CRITICAL]
+    ROWOWSkill const* skill = GetSkill(skillID);
+    return skillID != 0 && skill != nullptr && skill->AttackType == ROWOW_BF_WEAPON;
+}
+
+void ROWOWMod::MetaMechDamage(Unit const* src, int32 attackType, uint16 skillID, ROWOWDamage& d) const
+{
+    // 20: the latch's percent on its magic skill's hits, at the end of battle_calc_attack after 30-M5's 17 (a player's own skill: 17 never applies)
+    if (BattleSimulationDepth > 0 || attackType != ROWOW_BF_MAGIC || skillID == 0 || src == nullptr || src->IsPlayer() == false)
+        return;
+    Player* sd = const_cast<Player*>(src->ToPlayer());
+    ROWOWIdentity const* identity = sd->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    if (identity == nullptr || GetSkillUnitData(sd)->IsAutoCast == true) // (an autospell's hit: no cast of its own paid the stacks)
+        return;
+    auto const itr = identity->MetaCastLatches.find(skillID);
+    if (itr == identity->MetaCastLatches.end() || itr->second.ElementalPct <= 0 || GetTick() > itr->second.Tick + META_MECH_LATCH_MS)
+        return;
+    int32 const pct = itr->second.ElementalPct;
+    int64 const pre = d.Damage + d.Damage2;
+    d.Damage = int64(MetaScale(double(d.Damage), float(pct)));
+    d.Damage2 = int64(MetaScale(double(d.Damage2), float(pct)));
+    LOG_DEBUG("module.ROWOW", "ROWOWMod::MetaMechDamage: {} skill {}: Elemental Balance +{}%, {} -> {}", src->GetName(), skillID, pct, pre,
+        d.Damage + d.Damage2);
+}
+
+bool ROWOWMod::MetaMechForceCrit(Unit const* src, uint16 skillID)
+{
+    // 26: asked only for a hit that would not crit.  The cast's first such hit spends the ready buff; it and every later hit of the cast crit
+    if (BattleSimulationDepth > 0 || skillID == 0 || src == nullptr || src->IsPlayer() == false)
+        return false;
+    Player* sd = const_cast<Player*>(src->ToPlayer());
+    ROWOWIdentity* identity = sd->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    if (identity == nullptr || GetSkillUnitData(sd)->IsAutoCast == true) // (an autospell's hit: never Lucky Strike's, Lane Two's review F1)
+        return false;
+    auto const itr = identity->MetaCastLatches.find(skillID);
+    if (itr == identity->MetaCastLatches.end() || GetTick() > itr->second.Tick + META_MECH_LATCH_MS)
+        return false;
+    ROWOWIdentity::MetaCastLatch& latch = itr->second;
+    if (latch.CritForced == false)
+    {
+        uint32 readySpellID = uint32(MetaMechParam(MW_META_STAT_LUCKY_STRIKE, "MetaMechLuckyStrikeReadySpellId", 0));
+        if (latch.LuckyReady == false || readySpellID == 0 || sd->HasAura(readySpellID) == false)
+            return false;
+        latch.LuckyReady = false;
+        latch.CritForced = true;
+        sd->RemoveAurasDueToSpell(readySpellID);
+        LOG_DEBUG("module.ROWOW", "ROWOWMod::MetaMechForceCrit: {} skill {}: Lucky Strike spent", sd->GetName(), skillID);
+    }
+    LOG_DEBUG("module.ROWOW", "ROWOWMod::MetaMechForceCrit: {} skill {}: a hit forced to crit (Lucky Strike)", sd->GetName(), skillID);
+    return true;
+}
+
+bool ROWOWMod::IsMetaBattlemageSkill(uint16 skillID, int32 skillLevel) const
+{
+    // 28 Battlemage (Grid v2 node 313): an offensive skill (INF_ATTACK_SKILL, any attack type) with a non-instant base cast time
+    ROWOWSkill const* skill = GetSkill(skillID);
+    if (skill == nullptr || IsMetaHarmfulSkill(skillID) == false)
+        return false;
+    if (skillLevel > 0)
+        return ROWOWSkill::GetLevelValue(skill->CastTime, uint16(skillLevel)) > 0;
+    for (int32 castTime : skill->CastTime)
+        if (castTime > 0)
+            return true;
+    return false;
+}
+
+int32 ROWOWMod::MetaMechCastTime(Unit const* src, uint16 skillID, uint16 skillLevel, int32 casttime) const
+{
+    // 28 Battlemage (Grid v2 node 313): an offensive skill with a cast time is instant (before 30-M5's 9 factor, so it stays 0)
+    if (casttime <= 0 || src == nullptr || src->IsPlayer() == false || IsMetaBattlemageSkill(skillID, skillLevel) == false)
+        return casttime;
+    if (MetaMechHeld(src, MW_META_STAT_CLOSE_QUARTERS_CASTING) == false)
+        return casttime;
+    LOG_DEBUG("module.ROWOW", "ROWOWMod::MetaMechCastTime: {} skill {} level {}: Battlemage, cast time {} -> 0", src->GetName(), skillID, skillLevel, casttime);
+    return 0;
+}
+
+int32 ROWOWMod::MetaMechRange(Unit const* unit, uint16 skillID, uint16 skillLevel, int32 range) const
+{
+    // 28: the same skills' range is melee
+    if (range <= META_MECH_BATTLEMAGE_RANGE_CELLS || unit == nullptr || unit->IsPlayer() == false || IsMetaBattlemageSkill(skillID, skillLevel) == false)
+        return range; // (the cast's level, as MetaMechCastTime's: the same skills instant and melee; Lane Two's note N1)
+    if (MetaMechHeld(unit, MW_META_STAT_CLOSE_QUARTERS_CASTING) == false)
+        return range;
+    return META_MECH_BATTLEMAGE_RANGE_CELLS;
+}
+
+int32 ROWOWMod::MetaMechCooldown(Unit const* src, uint16 skillID, uint16 skillLevel, int32 cooldown) const
+{
+    // 28: 150% of the skill's base cast time onto its cooldown, after 46's factor (so 46 doesn't scale it), also for a skill with no cooldown of its own
+    ROWOWSkill const* skill = GetSkill(skillID);
+    if (src == nullptr || src->IsPlayer() == false || skill == nullptr || IsMetaBattlemageSkill(skillID, skillLevel) == false)
+        return cooldown;
+    int32 const baseCastTime = ROWOWSkill::GetLevelValue(skill->CastTime, skillLevel);
+    if (MetaMechHeld(src, MW_META_STAT_CLOSE_QUARTERS_CASTING) == false)
+        return cooldown;
+    int32 const total = std::max(0, cooldown) + baseCastTime * MetaMechParam(MW_META_STAT_CLOSE_QUARTERS_CASTING, "MetaMechCloseQuartersCooldownFromBaseCastTimePercent",
+        META_MECH_BATTLEMAGE_COOLDOWN_PCT) / 100;
+    LOG_DEBUG("module.ROWOW", "ROWOWMod::MetaMechCooldown: {} skill {} level {}: Battlemage, cooldown {} -> {} (base cast time {})", src->GetName(), skillID,
+        skillLevel, cooldown, total, baseCastTime);
+    return total;
+}
+
+void ROWOWMod::MetaMechOnAutoAttack(Unit* src, Unit* target, ROWOWDamage const& wd)
+{
+    // A player's landed normal attack (battle_weapon_attack's hit): 28's SP and 29's extension
+    if (src == nullptr || target == nullptr || src->IsPlayer() == false || wd.DmgLv != ROWOW_ATK_DEF || wd.Damage + wd.Damage2 <= 0)
+        return;
+    if (MetaMechHeld(src, MW_META_STAT_CLOSE_QUARTERS_CASTING) == true)
+    {
+        // 28 (node 313's RO line): 1% of the max SP for each landed autoattack
+        // (in hundredths, the remainder carried: 1% of a 40 SP pool is 0.4, so every third hit or so gives 1)
+        uint32 const maxSP = src->GetMaxPower(SPPower(src));
+        ROWOWIdentity* identity = src->ToPlayer()->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+        int64 const hundredths = int64(maxSP) * MetaMechParam(MW_META_STAT_CLOSE_QUARTERS_CASTING, "MetaMechCloseQuartersManaPercentPerStrike",
+            META_MECH_BATTLEMAGE_SP_PCT_PER_STRIKE) + (identity != nullptr ? identity->MetaMechSPCarry : 0);
+        int64 const sp = hundredths / 100;
+        if (identity != nullptr)
+            identity->MetaMechSPCarry = int32(hundredths % 100);
+        if (sp > 0 && src->GetPower(SPPower(src)) < maxSP)
+        {
+            StatusHeal(src, 0, sp, 1, src, 0);
+            LOG_DEBUG("module.ROWOW", "ROWOWMod::MetaMechOnAutoAttack: {}: Battlemage gives {} SP (max {})", src->GetName(), sp, maxSP);
+        }
+    }
+    MetaMechExtendDot(src, target);
+}
+
+void ROWOWMod::MetaMechExtendDot(Unit* src, Unit* target)
+{
+    // 29 Continued Suffering (Grid v2 node 391): a landed melee or ranged physical single-target attack (an autoattack, or a weapon skill's hit that isn't
+    // a splash) lengthens one of the player's own Poison, Bleeding or Burning on the target by 3 s: one that has run 3 s or more first, then the soonest
+    // to run out.  The remaining time never goes past the status's whole length
+    if (BattleSimulationDepth > 0 || src == nullptr || target == nullptr || src->IsPlayer() == false || MetaMechHeld(src, MW_META_STAT_LINGERING_WOUNDS) == false)
+        return;
+    ROWOWStatusChange* sc = GetStatusChange(target);
+    if (sc == nullptr)
+        return;
+    uint64 const now = GetTick();
+    uint64 const consumedFirst = uint64(MetaMechParam(MW_META_STAT_LINGERING_WOUNDS, "MetaMechLingeringWoundsPriorityConsumedInMS", META_MECH_CONTINUED_SUFFERING_CONSUMED_MS));
+    int32 bestType = ROWOW_SC_NONE;
+    ROWOWStatusChangeEntry* best = nullptr;
+    bool bestConsumed = false;
+    for (int32 type : { ROWOW_SC_POISON, ROWOW_SC_BLEEDING, ROWOW_SC_BURNING })
+    {
+        ROWOWStatusChangeEntry* sce = sc->GetSCE(type);
+        if (sce == nullptr || sce->SourceGUID != src->GetGUID() || sce->EndTime <= now || sce->Duration == 0)
+            continue;
+        uint64 const remaining = sce->EndTime - now;
+        bool const consumed = sce->Duration >= remaining + consumedFirst;
+        if (best == nullptr || (consumed == true && bestConsumed == false) || (consumed == bestConsumed && sce->EndTime < best->EndTime))
+        {
+            best = sce;
+            bestType = type;
+            bestConsumed = consumed;
+        }
+    }
+    if (best == nullptr)
+        return;
+    uint64 const remaining = best->EndTime - now;
+    uint64 const extend = std::min<uint64>(uint64(MetaMechParam(MW_META_STAT_LINGERING_WOUNDS, "MetaMechLingeringWoundsExtendInMS",
+        META_MECH_CONTINUED_SUFFERING_EXTEND_MS)), best->Duration > remaining ? best->Duration - remaining : 0);
+    if (extend == 0)
+        return;
+    best->Val4 += int32(extend); // The remaining time its ticks count down
+    best->EndTime += extend;
+    if (ROWOWStatusChangeDB const* scdb = GetStatusChangeDB(bestType))
+        ShowStatusChangeIcon(target, *scdb, *best);
+    LOG_DEBUG("module.ROWOW", "ROWOWMod::MetaMechExtendDot: {} extends status {} on {} by {} ms ({} ms left of {}, run {} first: {})", src->GetName(), bestType,
+        target->GetName(), extend, best->EndTime - now, best->Duration, consumedFirst, bestConsumed == true ? "yes" : "no");
+}
+
+void ROWOWMod::MetaMechOnBlock(Unit* blocker, Unit* attacker, int64 blocked)
+{
+    // 25 Retributive Block (Grid v2 node 477, Q10): an Auto Guard block ("Guarded (RO)") deals 40% of the blocked damage as holy damage to every enemy
+    // within 8 yards in front of the blocker (MetaMechRetributiveBlockArcInDegrees, 180).  RO's damage: the holy element against each one's defense element (battle_attr_fix), shown on it (battle_fix_damage).  Dealt just after
+    // the hit's calculation (an event), so no unit dies inside it
+    if (BattleSimulationDepth > 0 || blocker == nullptr || blocker->IsPlayer() == false || blocked <= 0 || MetaMechHeld(blocker, MW_META_STAT_RETRIBUTIVE_BLOCK) == false)
+        return;
+    int64 const damage = blocked * MetaMechParam(MW_META_STAT_RETRIBUTIVE_BLOCK, "MetaMechRetributiveBlockDamagePercent", META_MECH_RETRIBUTIVE_PCT) / 100;
+    float const radius = float(MetaMechParam(MW_META_STAT_RETRIBUTIVE_BLOCK, "MetaMechRetributiveBlockRadiusInYards", META_MECH_RETRIBUTIVE_RADIUS_YARDS));
+    float const arc = float(MetaMechParam(MW_META_STAT_RETRIBUTIVE_BLOCK, "MetaMechRetributiveBlockArcInDegrees", META_MECH_RETRIBUTIVE_ARC_DEGREES)) *
+        float(M_PI) / 180.f;
+    if (damage <= 0 || radius <= 0.f)
+        return;
+    std::vector<ObjectGuid> targetGUIDs;
+    MapForEachInRange(blocker, int32(std::ceil(radius)) + 1, [this, blocker, radius, arc, &targetGUIDs](Unit* unit)
+    {
+        if (unit == blocker || unit->IsAlive() == false || blocker->GetDistance(unit) > radius || blocker->HasInArc(arc, unit) == false ||
+            BattleCheckTarget(blocker, unit, ROWOW_BCT_ENEMY) <= 0)
+            return 0;
+        targetGUIDs.push_back(unit->GetGUID());
+        return 1;
+    });
+    (void)attacker;
+    if (targetGUIDs.empty() == true)
+        return;
+    blocker->m_Events.AddEventAtOffset([this, blocker, targetGUIDs, damage]()
+    {
+        for (ObjectGuid const& guid : targetGUIDs)
+        {
+            Unit* unit = ObjectAccessor::GetUnit(*blocker, guid);
+            if (unit == nullptr || unit->IsInWorld() == false || unit->IsAlive() == false || unit->GetMap() != blocker->GetMap())
+                continue;
+            ROWOWStatus const* tstatus = GetROStatus(unit);
+            int64 dealt = BattleAttrFix(blocker, unit, damage, ROWOW_ELEMENT_HOLY, tstatus != nullptr ? tstatus->DefElement : ROWOW_ELEMENT_NEUTRAL,
+                tstatus != nullptr ? tstatus->ElementLevel : 1, 0);
+            if (dealt > 0)
+                BattleFixDamage(blocker, unit, dealt, 0);
+            LOG_DEBUG("module.ROWOW", "ROWOWMod::MetaMechOnBlock: {} deals {} holy ({} before the element) to {}", blocker->GetName(), dealt, damage, unit->GetName());
+        }
+    }, Milliseconds(1));
+}
+
+bool ROWOWMod::IsMetaMechSPFree(Player const* sd, uint16 skillID) const
+{
+    // 31 Desperate Casting (D1729, CQ26): below 20% health a harmful skill costs no SP (its HP, zeny, items, ammunition, gems and spheres are still paid)
+    if (sd == nullptr || sd->GetMaxHealth() == 0 || IsMetaHarmfulSkill(skillID) == false || MetaMechHeld(sd, MW_META_STAT_DESPERATE_CASTING) == false)
+        return false;
+    // Not the self-cast counter stances (the Integrator's ruling on F7, Lane Two's review): they wait for an attack rather than being cast at one
+    if (skillID == ROWOW_SKILL_AS_POISONREACT || skillID == ROWOW_SKILL_KN_AUTOCOUNTER || skillID == ROWOW_SKILL_TK_COUNTER)
+        return false;
+    return uint64(sd->GetHealth()) * 100 < uint64(sd->GetMaxHealth()) * uint64(MetaMechParam(MW_META_STAT_DESPERATE_CASTING,
+        "MetaMechDesperateCastingHealthPercent", META_MECH_DESPERATE_HEALTH_PCT));
 }
