@@ -1213,6 +1213,7 @@ bool ROWOWMod::StatusChangeStartPostDelay(Unit* src, Unit* bl, int32 type, int32
     sce.Val4 = val4;
     sce.TimerTime = tick >= 0 ? now + uint64(tick) : 0; // Infinite duration has no timer
     sce.EndTime = endTime;
+    sce.Duration = endTime != 0 ? endTime - now : 0; // MW-DEV4 36-X10: the cap of 29 Continued Suffering's extension
     sce.SourceGUID = src != nullptr ? src->GetGUID() : ObjectGuid::Empty;
     if ((flag & ROWOW_SCSTART_NOICON) == 0)
         ShowStatusChangeIcon(bl, *scdb, sce);

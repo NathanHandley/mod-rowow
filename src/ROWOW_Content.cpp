@@ -627,15 +627,33 @@ class ROWOW_ContentUnitScript : public UnitScript
 public:
     ROWOW_ContentUnitScript() : UnitScript("ROWOW_ContentUnitScript", true, { UNITHOOK_SHOULD_TRACK_VALUES_UPDATE_POS_BY_INDEX, UNITHOOK_ON_PATCH_VALUES_UPDATE }) {}
 
-    bool ShouldTrackValuesUpdatePosByIndex(Unit const* /*unit*/, uint8 /*updateType*/, uint16 index) override
+    bool ShouldTrackValuesUpdatePosByIndex(Unit const* unit, uint8 /*updateType*/, uint16 index) override
     {
-        return ROWOW->IsEnabled == true && (index == UNIT_FIELD_NATIVEDISPLAYID || index == UNIT_FIELD_MOUNTDISPLAYID);
+        if (ROWOW->IsEnabled == false)
+            return false;
+        if (index == UNIT_FIELD_NATIVEDISPLAYID || index == UNIT_FIELD_MOUNTDISPLAYID)
+            return true;
+        // MW-DEV4 chunk 18.32b (PLAN-1832b W2, W3): a player's mirror bit and its 38 worn-item fields, for a viewer hiding other worlds' identities
+        // (the core records the item fields itself only while they are patchable for its per-viewer look)
+        return unit != nullptr && unit->IsPlayer() == true && (index == UNIT_FIELD_FLAGS_2
+            || (index >= PLAYER_VISIBLE_ITEM_1_ENTRYID && index <= PLAYER_VISIBLE_ITEM_19_ENCHANTMENT));
     }
 
     void OnPatchValuesUpdate(Unit const* unit, ByteBuffer& valuesUpdateBuf, BuildValuesCachePosPointers& posPointers, Player* target) override
     {
-        // The map thread building the unit's update for the target, which is on the same map.  Cheap until a display is RO's: most units' aren't
-        if (ROWOW->IsEnabled == false || unit == nullptr || target == nullptr || ROWOW->RagnarokDisplayIDs.empty() == true)
+        // The map thread building the unit's update for the target, which is on the same map
+        if (ROWOW->IsEnabled == false || unit == nullptr || target == nullptr)
+            return;
+        // MW-DEV4 chunk 18.32b: another world's identity hidden from a viewer with the setting on comes first; the content patch below then reads the
+        // buffer as it left it (a display it leaves alone, a look put on by hand, may still be an RO one)
+        if (Player const* subject = unit->ToPlayer())
+        {
+            uint8 hiddenLook = ROWOW->GetHiddenIdentityLook(target, subject);
+            if (hiddenLook != ROWOW_HIDDEN_LOOK_NONE)
+                PatchHiddenIdentity(subject, hiddenLook, valuesUpdateBuf, posPointers);
+        }
+        // Cheap until a display is RO's: most units' aren't
+        if (ROWOW->RagnarokDisplayIDs.empty() == true)
             return;
         int32 displayPos = posPointers.UnitFieldDisplayPos;
         auto nativeIter = posPointers.other.find(UNIT_FIELD_NATIVEDISPLAYID);
@@ -668,6 +686,57 @@ public:
     }
 
 private:
+    // MW-DEV4 chunk 18.32b (D749-D752, PLAN-1832b W2, W3; spike 18.32a): subject drawn for this viewer in the map's world's own look.  Only the fields
+    // this update carries are written (a create carries every non-zero one; a field left out keeps what the viewer was last sent, which was patched too)
+    static void PatchHiddenIdentity(Player const* subject, uint8 hiddenLook, ByteBuffer& valuesUpdateBuf, BuildValuesCachePosPointers& posPointers)
+    {
+        int32 displayPos = posPointers.UnitFieldDisplayPos;
+        auto nativeIter = posPointers.other.find(UNIT_FIELD_NATIVEDISPLAYID);
+        auto flags2Iter = posPointers.other.find(UNIT_FIELD_FLAGS_2);
+        uint32 nativeDisplayID = subject->GetNativeDisplayId();
+        if (hiddenLook == ROWOW_HIDDEN_LOOK_HERO)
+        {
+            // Primal Earth: the EverQuest look is a transform over the hero (its native display): the display back to it, and the mirror bit off (with
+            // it on the client asks for and draws the dressed EverQuest look; the spike: with it off and the display left, a white EverQuest model).
+            // GetHiddenIdentityLook answered this only while the identity's EverQuest look is the transform shown (no look put on by hand over it); a
+            // shapeshift form's display still shows.  The client sees a hero model and asks for its costume, which mod-cityofheroes always answers
+            if (flags2Iter != posPointers.other.end())
+                valuesUpdateBuf.put<uint32>(flags2Iter->second, valuesUpdateBuf.read<uint32>(flags2Iter->second) & ~uint32(UNIT_FLAG2_MIRROR_IMAGE));
+            if (displayPos >= 0 && nativeDisplayID != 0 && subject->GetShapeshiftForm() == FORM_NONE)
+                valuesUpdateBuf.put<uint32>(displayPos, nativeDisplayID);
+            return;
+        }
+        // Azeroth, Norrath: the hero (mod-cityofheroes' native display) drawn as the race's body, in the native gender as the WoW body (18.6-G0).  The
+        // display only while it is the hero: a transform put on by hand or a shapeshift form over the hero still shows.  The mirror bit is left: a
+        // hero never has it, and a look put on by hand that does is drawn as it is
+        PlayerInfo const* info = sObjectMgr->GetPlayerInfo(subject->getRace(true), subject->getClass());
+        uint32 raceDisplayID = info == nullptr ? 0 : (subject->GetNativeGender() == GENDER_FEMALE ? info->displayId_f : info->displayId_m);
+        if (raceDisplayID == 0)
+            return;
+        if (displayPos >= 0 && valuesUpdateBuf.read<uint32>(displayPos) == nativeDisplayID)
+            valuesUpdateBuf.put<uint32>(displayPos, raceDisplayID);
+        if (nativeIter != posPointers.other.end())
+            valuesUpdateBuf.put<uint32>(nativeIter->second, raceDisplayID);
+        // W3, the worn items (D37 addendum: "For now, no gear"): every slot this update carries drawn empty; with ROWOW_HIDE_OTHERS_RACE_BODY_SHOWS_GEAR
+        // its Azeroth appearance instead (what the race body would wear in Azeroth)
+        for (uint8 slot = 0; slot < EQUIPMENT_SLOT_END; slot++)
+        {
+            auto entryIter = posPointers.other.find(uint16(PLAYER_VISIBLE_ITEM_1_ENTRYID + slot * 2));
+            auto enchantIter = posPointers.other.find(uint16(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + slot * 2));
+            if (entryIter == posPointers.other.end() && enchantIter == posPointers.other.end())
+                continue;
+            uint32 entry = 0;
+            uint16 permEnchant = 0;
+            uint16 tempEnchant = 0;
+            if (ROWOW_HIDE_OTHERS_RACE_BODY_SHOWS_GEAR == true)
+                subject->GetWorldLookEntry(MW_WORLD_AZEROTH, slot, entry, permEnchant, tempEnchant);
+            if (entryIter != posPointers.other.end())
+                valuesUpdateBuf.put<uint32>(entryIter->second, entry);
+            if (enchantIter != posPointers.other.end())
+                valuesUpdateBuf.put<uint32>(enchantIter->second, uint32(permEnchant) | (uint32(tempEnchant) << 16));
+        }
+    }
+
     // A player's own body (its native display, or its race's while that is the sprite too: mod-everquest's corpse handling makes it so while dead);
     // any other unit the core's invisible model
     static uint32 GetNonRagnarokDisplayID(Unit const* unit)

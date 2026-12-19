@@ -2237,6 +2237,17 @@ enum ROWOWWorldIdentityMode : uint8
 // The mount display of a character shown riding its Peco in place of its WoW mount (RefreshWorldIdentityMount): a display no client or server has, so
 // it stays mounted for both (the field isn't 0) with no mount model made
 #define ROWOW_MOUNT_DISPLAY_ID_NONE                 0x7FFFFFF0
+// MW-DEV4 chunk 18.32b (D37 addendum, Nathan 2026-12-18: "For now, no gear"): a viewer that hides other worlds' identities sees a hidden hero as its
+// plain race body with no worn items drawn.  The one switch for that: true draws the race body in its Azeroth appearances instead (the same branch
+// writes Player::GetWorldLookEntry(MW_WORLD_AZEROTH, ...) in place of nothing: ROWOW_ContentUnitScript::PatchHiddenIdentity)
+#define ROWOW_HIDE_OTHERS_RACE_BODY_SHOWS_GEAR      false
+// What a hiding viewer is shown in place of another player's outside-world identity (ROWOWMod::GetHiddenIdentityLook)
+enum ROWOWHiddenLook : uint8
+{
+    ROWOW_HIDDEN_LOOK_NONE      = 0, // Nothing hidden: the subject as it shows itself
+    ROWOW_HIDDEN_LOOK_RACE_BODY = 1, // Azeroth, Norrath: a City of Heroes hero drawn as its race's body (display and native display), no mirror bit
+    ROWOW_HIDDEN_LOOK_HERO      = 2  // Primal Earth: an EverQuest look over the hero drawn as the hero (the display back to the native display), no mirror bit
+};
 
 // A character's identity for each world (mod_rowow_world_identity), kept on the player while logged in, apart from its RO identity (which is its
 // save slot's).  Only the player's own thread touches it
@@ -2262,6 +2273,10 @@ struct ROWOWWorldIdentityState : public DataMap::Base
     // 1832-DESIGN-CHECK S0: what RefreshWorldIdentityLook last showed, for readers on any thread of the map (GetShownWorldIdentity: no create, no query)
     uint8 ShownWorld = ROWOW_WORLD_NONE;
     uint8 ShownIdentity = ROWOW_WORLD_IDENTITY_WARCRAFT;
+    // MW-DEV4 chunk 18.32b (D749, D37): the viewer setting "Hide other worlds' identities" (mod_rowow_world_identity_hide; no row is off), read with
+    // the picks.  Read by OnPatchValuesUpdate on the map thread for the viewer, which is on the wearer's map; written only by .identity hideothers
+    // (the world thread, the maps idle)
+    bool HideOthers = false;
     // The last "world identity:" DEBUG line's facts (mode 1 only; INFO before the 18.32 fix batch): a new line only when one of them changes (1832-DESIGN-CHECK N2, S9)
     struct LoggedLookFacts
     {
@@ -2527,6 +2542,18 @@ struct ROWOWIdentity : public DataMap::Base
     int32 MetaLastSPRestorePre = 0;
     int32 MetaLastSPRestorePost = 0;
     uint32 MetaSPRestores = 0;
+    // MW-DEV4 36-X10, memory only: the per-cast latches (MetaMechOnCastEnd), one per skill (a ground skill's units hit on while other skills are
+    // cast; Lane Two's review F2): Elemental Balance's percent for its hits (20) and Lucky Strike's state (26).  A recast of the skill replaces its
+    // latch; one is read only for META_MECH_LATCH_MS after its cast, and never by an autospell's hits (SkillAutoCast: no cast end of its own)
+    struct MetaCastLatch
+    {
+        uint64 Tick = 0;
+        int32 ElementalPct = 0;
+        bool LuckyReady = false; // 26: the ready buff was up at the cast end and the skill can crit: its first hit that wouldn't crit spends it
+        bool CritForced = false; // 26: spent on this cast: every later hit of the cast crits too
+    };
+    std::unordered_map<uint16, MetaCastLatch> MetaCastLatches;
+    int32 MetaMechSPCarry = 0; // 28: the hundredths of an SP the landed autoattacks' 1% left over (a 40 SP pool earns 0.4 a hit)
 
     // A form change made before the character was in the world (arriving on a map), finished once it's in the world
     bool IsFormArrivalPending = false;
@@ -3442,6 +3469,13 @@ public:
     uint8 GetWorldIdentityMode(Player* player); // MW-DEV chunk 18.32 (D748): ROWOW_WORLD_IDENTITY_MODE_*, the character's override mode
     bool SetWorldIdentityMode(Player* player, uint8 mode, std::string& errorOut); // .identity mode: refused out of range and in combat; written at once
     char const* GetWorldIdentityModeText(uint8 mode) const; // The mode as .identity mode tells it
+    // MW-DEV4 chunk 18.32b (D749-D752): "Hide other worlds' identities", the viewer's setting
+    bool SetWorldIdentityHideOthers(Player* player, bool isHiding, std::string& errorOut); // .identity hideothers on|off: written at once, every visible player sent again
+    char const* GetWorldIdentityHideOthersText(bool isHiding) const; // The setting as .identity hideothers tells it
+    bool IsWorldIdentityHideTableReady() const; // mod_rowow_world_identity_hide exists (read once with the mode table's state, as IsWorldIdentityModeTableReady)
+    // What a hiding viewer draws for subject: ROWOW_HIDDEN_LOOK_NONE (as the subject shows itself), _RACE_BODY or _HERO.  The wearer's map thread,
+    // viewer on that map: memory only (no create, no query)
+    uint8 GetHiddenIdentityLook(Player const* viewer, Player const* subject) const;
     uint32 GetWorldIdentityRagnarokLookSpellID(Player* player); // The Ragnarok identity's body: the RO illusion spell of the job sprite shown (or of the outfit on)
     uint32 GetOutfitOption(Player* player); // The outfit options (ROWOW_OPTION_COSTUME's) of the statuses of the save slot in use: on now in the form, kept while out of it
     std::string GetOutfitIllusionJobKey(Player* player); // The mod_rowow_illusion JobKey of the outfit shown (wedding, xmas, summer), "" with none or no body for it
@@ -3470,6 +3504,7 @@ private:
     mutable std::mutex WorldIdentityModeTableStateMutex;
     mutable bool IsWorldIdentityModeTableStateRead = false;
     mutable bool WorldIdentityModeTableState = false;
+    mutable bool WorldIdentityHideTableState = false; // MW-DEV4 chunk 18.32b: mod_rowow_world_identity_hide, read with the mode table's
 public:
     void DressSpriteCorpse(Corpse* corpse); // A new corpse lying as an RO job sprite: its head and headgear named in its item fields, for the client
 
@@ -3767,6 +3802,35 @@ public:
     // MW-DEV4 30-M5, GM .ro meta: is_attack_critical's final chance (per mille, before the roll; Meta 42 in it unless inside a MetaReadsOffScope) of
     // attacker's normal attack on target, with no side effect (Auto Counter is not ended); 0 where it returns before the chance
     int32 MetaCritChancePreview(Unit* attacker, Unit const* target);
+    // MW-DEV4 36-X10 (Lane RO; scratch/lane/36x10/PLAN-36X10.md, research 36 R1.6, D1707): the seven Meta keystone mechanics in Ragnarok combat (20, 22,
+    // 25, 26, 28, 29, 31; T1192 dropped 21, 23, 27, 30).  Held: the player's total above 0 in the RO form (MetaTotal) and the core registry filled
+    // (MWMetaMechanics, mod-everquest's 36-X3; empty: nothing is held).  Every number is the registry's (MetaMechParam, the research value as fallback,
+    // a missing name logged once); the vector only says "held".  Elemental Balance's stacks and Lucky Strike's readiness are their auras (one state with
+    // mod-everquest, which owns every re-arm clock); one cast's spend and forced crit are decided once at SkillCastEnd (MetaMechOnCastEnd) and kept as the
+    // player's per-cast latch (ROWOWIdentity::MetaCast*), which the per-hit sites only read for 10 s.  BattleSimulationScope: the GM swing print reads no latch
+    struct BattleSimulationScope
+    {
+        BattleSimulationScope();
+        ~BattleSimulationScope();
+        BattleSimulationScope(BattleSimulationScope const&) = delete;
+        BattleSimulationScope& operator=(BattleSimulationScope const&) = delete;
+    };
+    bool MetaMechHeld(Unit const* unit, MWMetaStat stat) const;
+    int32 MetaMechParam(MWMetaStat stat, char const* name, int32 fallback) const;
+    bool IsMetaHarmfulSkill(uint16 skillID) const; // a damage skill: not NoDamage, not support; at an enemy, the ground or around (Q2, Grid v2)
+    bool IsMetaModulePet(Player const* player, Creature const* creature) const; // 22 (D1735): the player's homunculus or mercenary; never a taming pet (CQ20)
+    void MetaMechOnCastEnd(Player* sd, uint16 skillID, uint16 skillLevel); // 20 spend and build, 26 force: the cast's latch
+    void MetaMechDamage(Unit const* src, int32 attackType, uint16 skillID, ROWOWDamage& d) const; // 20: the latch's percent, end of BattleCalcAttack
+    bool IsMetaLuckyStrikeSkill(uint16 skillID) const; // 26 (D41): an ability that can crit: every weapon skill
+    bool MetaMechForceCrit(Unit const* src, uint16 skillID); // 26: asked only for a hit that would not crit (BattleCalcWeaponAttack); spends the ready buff
+    bool IsMetaBattlemageSkill(uint16 skillID, int32 skillLevel) const; // 28: a harmful skill with a base cast time (skillLevel 0: at any level)
+    int32 MetaMechCastTime(Unit const* src, uint16 skillID, uint16 skillLevel, int32 casttime) const; // 28: instant
+    int32 MetaMechRange(Unit const* unit, uint16 skillID, uint16 skillLevel, int32 range) const; // 28: melee
+    int32 MetaMechCooldown(Unit const* src, uint16 skillID, uint16 skillLevel, int32 cooldown) const; // 28: + 150% of the base cast time
+    void MetaMechOnAutoAttack(Unit* src, Unit* target, ROWOWDamage const& wd); // 28 SP, 29 extend
+    void MetaMechExtendDot(Unit* src, Unit* target); // 29: a landed physical single-target attack (autoattack or weapon skill)
+    void MetaMechOnBlock(Unit* blocker, Unit* attacker, int64 blocked); // 25
+    bool IsMetaMechSPFree(Player const* sd, uint16 skillID) const; // 31
     // The depth key (research 15e 3.3, research 32 D1513): the step, base level, job level, an adult job before a Baby job, then the lower identity ID.
     // True when a is deeper than b.  The placement's and (MW-DEV chunk R2, D534) the look fallback's (GetWorldIdentityRagnarokLookSpellID)
     static bool IsIdentityDeeper(ObjectGuid::LowType aID, ROWOWIdentityFacts const& a, int32 aStep, ObjectGuid::LowType bID, ROWOWIdentityFacts const& b, int32 bStep);

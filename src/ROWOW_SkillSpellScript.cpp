@@ -137,6 +137,13 @@ public:
             return;
         // No further than area_size, past which battle_check_range turns any target away (Double Strafe with Vulture's Eye 10 reaches 14, not 19)
         int32 rangeCells = std::min<int32>(ROWOW->SkillGetRange2(caster, skillID, skillLevel, true), ROWOW->BattleConfig.AreaSize);
+        // MW-DEV4 36-X10 (28 Battlemage): the skills it makes instant reach only melee (2 cells), also on the ground, where this is the only range check
+        int32 const metaCells = ROWOW->MetaMechRange(caster, skillID, skillLevel, rangeCells);
+        if (metaCells < rangeCells)
+        {
+            maxRange = std::min(maxRange, std::max(float(metaCells) * ROWOW->CellSize, NOMINAL_MELEE_RANGE));
+            return;
+        }
         if (rangeCells <= 2)
             return;
         maxRange = std::max(maxRange, float(rangeCells) * ROWOW->CellSize);
