@@ -2246,7 +2246,8 @@ enum ROWOWHiddenLook : uint8
 {
     ROWOW_HIDDEN_LOOK_NONE      = 0, // Nothing hidden: the subject as it shows itself
     ROWOW_HIDDEN_LOOK_RACE_BODY = 1, // Azeroth, Norrath: a City of Heroes hero drawn as its race's body (display and native display), no mirror bit
-    ROWOW_HIDDEN_LOOK_HERO      = 2  // Primal Earth: an EverQuest look over the hero drawn as the hero (the display back to the native display), no mirror bit
+    ROWOW_HIDDEN_LOOK_HERO      = 2, // Primal Earth: an EverQuest look over the hero drawn as the hero (the display back to the native display), no mirror bit
+    ROWOW_HIDDEN_LOOK_SPRITE    = 3  // MW-DEV4 T1284: Midgard: another world's identity in the RO form drawn as the job sprite (KeptLookSpriteDisplayID), no mirror bit
 };
 
 // A character's identity for each world (mod_rowow_world_identity), kept on the player while logged in, apart from its RO identity (which is its
@@ -2277,6 +2278,11 @@ struct ROWOWWorldIdentityState : public DataMap::Base
     // the picks.  Read by OnPatchValuesUpdate on the map thread for the viewer, which is on the wearer's map; written only by .identity hideothers
     // (the world thread, the maps idle)
     bool HideOthers = false;
+    // MW-DEV4 T1284 (PLAN-T1284 design K, K2): in Midgard in the RO form with another world's identity shown (no look put on by hand, no shapeshift form
+    // with its own model), the display the job sprite's illusion would set (GetIllusionDisplayIDForPlayer), else 0.  While it is set the sprite's look
+    // auras stay on the unit (GetKeptLookIllusion) and only hiding viewers get them (KeptLookSubjects).  Written by RefreshIllusionDisplay (the player's
+    // own thread); read by OnPatchValuesUpdate for the viewers on its map
+    uint32 KeptLookSpriteDisplayID = 0;
     // The last "world identity:" DEBUG line's facts (mode 1 only; INFO before the 18.32 fix batch): a new line only when one of them changes (1832-DESIGN-CHECK N2, S9)
     struct LoggedLookFacts
     {
@@ -3476,6 +3482,16 @@ public:
     // What a hiding viewer draws for subject: ROWOW_HIDDEN_LOOK_NONE (as the subject shows itself), _RACE_BODY or _HERO.  The wearer's map thread,
     // viewer on that map: memory only (no create, no query)
     uint8 GetHiddenIdentityLook(Player const* viewer, Player const* subject) const;
+    // MW-DEV4 T1284 (PLAN-T1284 design K): the job sprite's look auras kept on a character showing another world's identity in Midgard.  The illusion
+    // whose look auras are kept (the Ragnarok identity's, GetWorldIdentityRagnarokLookSpellID), or null when K1 doesn't apply: the one test for K1, K2
+    // and K4.  The player's own thread
+    ROWOWIllusion const* GetKeptLookIllusion(Player* player);
+    // KeptLookSubjects: the characters whose look auras only hiding viewers (and never the character itself) are sent, by raw guid.  Written by the
+    // subject's own thread (RefreshIllusionDisplay, logout), read by CanPacketSend on any thread: under KeptLookMutex, with the count read first
+    // without it, so a realm with no subject pays nothing
+    void SetKeptLookSubject(Player* player, bool isSubject);
+    bool IsKeptLookSubject(uint64 rawGUID) const;
+    std::atomic<uint32> KeptLookSubjectCount{ 0 };
     uint32 GetWorldIdentityRagnarokLookSpellID(Player* player); // The Ragnarok identity's body: the RO illusion spell of the job sprite shown (or of the outfit on)
     uint32 GetOutfitOption(Player* player); // The outfit options (ROWOW_OPTION_COSTUME's) of the statuses of the save slot in use: on now in the form, kept while out of it
     std::string GetOutfitIllusionJobKey(Player* player); // The mod_rowow_illusion JobKey of the outfit shown (wedding, xmas, summer), "" with none or no body for it
@@ -3500,6 +3516,8 @@ public:
     void SendJobNamesToClient(Player* player); // ROWOWJOBNAMES, at ".ro sync": the jobs' names by ID, which UnitRagnarokJob gives
     void DeleteWorldIdentityRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans);
 private:
+    mutable std::mutex KeptLookMutex;
+    std::unordered_set<uint64> KeptLookSubjects;
     void ReadWorldIdentityModeTableStateLocked() const; // Under WorldIdentityModeTableStateMutex (MW-DEV chunk 18.32 fix batch, 1832-REVIEW M1)
     mutable std::mutex WorldIdentityModeTableStateMutex;
     mutable bool IsWorldIdentityModeTableStateRead = false;

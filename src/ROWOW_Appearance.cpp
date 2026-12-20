@@ -125,7 +125,8 @@ namespace
         // 18.16 snapshot is written at the next save, logout or trip off the RO world, never here
         void OnAppliedLooksChanged(Player* player, uint32 /*changedSlots*/, uint8 /*cause*/) override
         {
-            if (player != nullptr && ROWOW->GetActiveIllusion(player) != nullptr)
+            // MW-DEV4 T1284: and while the sprite's look is kept under another world's identity (GetKeptLookIllusion), its headgear following the rows too
+            if (player != nullptr && (ROWOW->GetActiveIllusion(player) != nullptr || ROWOW->GetKeptLookIllusion(player) != nullptr))
                 ROWOW->RefreshIllusionDisplay(player);
         }
 

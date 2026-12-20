@@ -440,10 +440,14 @@ void ROWOWMod::RefreshIllusionDisplay(Player* player)
     if (IsEnabled == false || player == nullptr)
         return;
     ROWOWIllusion const* illusion = GetActiveIllusion(player);
+    // MW-DEV4 T1284 (PLAN-T1284 K1): with another world's identity shown in Midgard the illusion is off, and its look auras are kept on under the override
+    // (lookIllusion) for hiding viewers only (K3); the display set below stays the active illusion's alone, so the server's display is the override's
+    ROWOWIllusion const* keptIllusion = illusion == nullptr ? GetKeptLookIllusion(player) : nullptr;
+    ROWOWIllusion const* lookIllusion = illusion != nullptr ? illusion : keptIllusion;
 
     // A Druid form taken in the RO form (Midgard Worldwalker) shows as itself, with none of the sprite's head and wear on it
     uint32 druidFormDisplayID = 0;
-    if (illusion != nullptr && IsInROForm(player) == true)
+    if (lookIllusion != nullptr && IsInROForm(player) == true)
     {
         for (AuraEffect const* shapeshift : player->GetAuraEffectsByType(SPELL_AURA_MOD_SHAPESHIFT))
         {
@@ -454,13 +458,42 @@ void ROWOWMod::RefreshIllusionDisplay(Player* player)
         }
     }
     if (druidFormDisplayID != 0)
+    {
         illusion = nullptr;
+        keptIllusion = nullptr;
+        lookIllusion = nullptr;
+    }
 
-    RefreshIllusionHead(player, illusion);
-    RefreshIllusionHeadgear(player, illusion);
-    RefreshIllusionOptionLooks(player, illusion);
-    RefreshIllusionGarment(player, illusion);
-    RefreshIllusionHatEffects(player, illusion);
+    // MW-DEV4 T1284 (K2, K3): the kept look published.  When it starts or ends the look auras are already on the unit, so no aura packet would reach the
+    // viewers that must drop or regain them: the five come off (every viewer is told) and go on again below (each viewer through CanPacketSend's filter),
+    // with the subject set changed first.  A change of the sprite's display (its weapon) sends the body fields again, which hiding viewers get patched
+    ROWOWWorldIdentityState* worldState = player->CustomData.Get<ROWOWWorldIdentityState>("ROWOWWorldIdentity");
+    uint32 keptDisplayID = keptIllusion != nullptr && worldState != nullptr ? GetIllusionDisplayIDForPlayer(player, *keptIllusion) : 0;
+    if (worldState != nullptr && worldState->KeptLookSpriteDisplayID != keptDisplayID)
+    {
+        bool isTransition = (worldState->KeptLookSpriteDisplayID != 0) != (keptDisplayID != 0);
+        worldState->KeptLookSpriteDisplayID = keptDisplayID;
+        if (isTransition == true)
+        {
+            SetKeptLookSubject(player, keptDisplayID != 0);
+            RefreshIllusionHead(player, nullptr);
+            RefreshIllusionHeadgear(player, nullptr);
+            RefreshIllusionOptionLooks(player, nullptr);
+            RefreshIllusionGarment(player, nullptr);
+            RefreshIllusionHatEffects(player, nullptr);
+        }
+        player->ForceValuesUpdateAtIndex(UNIT_FIELD_DISPLAYID);
+        player->ForceValuesUpdateAtIndex(UNIT_FIELD_NATIVEDISPLAYID);
+        player->ForceValuesUpdateAtIndex(UNIT_FIELD_FLAGS_2);
+        LOG_DEBUG("module.ROWOW", "kept look: {} ({}) sprite display {}{}", player->GetName(), player->GetGUID().GetCounter(), keptDisplayID,
+            isTransition == true ? " (the look auras sent again)" : "");
+    }
+
+    RefreshIllusionHead(player, lookIllusion);
+    RefreshIllusionHeadgear(player, lookIllusion);
+    RefreshIllusionOptionLooks(player, lookIllusion);
+    RefreshIllusionGarment(player, lookIllusion);
+    RefreshIllusionHatEffects(player, lookIllusion);
     if (druidFormDisplayID != 0 && player->GetDisplayId() != druidFormDisplayID)
         player->SetDisplayId(druidFormDisplayID);
     if (illusion == nullptr)

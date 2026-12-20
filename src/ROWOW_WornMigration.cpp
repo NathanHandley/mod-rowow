@@ -772,7 +772,10 @@ void ROWOWMod::RunWornMigrationPass(Player* player, ROWOWIdentity& identity, ROW
     if (isBagWait == true && links.IsWornMigrationBagLineSent == false)
     {
         links.IsWornMigrationBagLineSent = true;
-        ChatHandler(player->GetSession()).SendSysMessage("Some of your old Ragnarok equipment is waiting: make room in your bags.");
+        // MW-DEV C4 step A2 (DESIGN-C4 Unstow check): outside Midgard the bags refuse an RO item whatever their room (C4's world rule), so "make room"
+        // would mislead there; the item waits in its row until a login in Midgard
+        ChatHandler(player->GetSession()).SendSysMessage(IsInMidgard(player) == true ? "Some of your old Ragnarok equipment is waiting: make room in your bags." :
+            "Some of your old Ragnarok equipment is waiting: it comes to your bags in Midgard.");
     }
     LOG_INFO("module.ROWOW", "WornMigration: {} ({}): {} sets looked at: {} into the class equipment, {} into the bags{}", player->GetName(), guid, sets.size(), inboxCount,
         bagCount, isBagWait == true ? ", some wait for room in the bags (the next login tries again)" : "");

@@ -408,11 +408,72 @@ bool ROWOWMod::SetWorldIdentityHideOthers(Player* player, bool isHiding, std::st
                 subject->ForceValuesUpdateAtIndex(UNIT_FIELD_NATIVEDISPLAYID);
                 subject->ForceValuesUpdateAtIndex(UNIT_FIELD_FLAGS_2);
                 subject->MarkLookFieldsForViewers();
+                // MW-DEV4 T1284 (PLAN-T1284 K5): a subject whose sprite look is kept: its look auras sent to this viewer (switched on; CanPacketSend now
+                // lets them through, the setting being written above) or taken off its client (switched off), as ApplyContentChange does
+                ROWOWWorldIdentityState const* subjectState = subject->CustomData.Get<ROWOWWorldIdentityState>(WorldIdentityStateKey);
+                if (subjectState == nullptr || subjectState->KeptLookSpriteDisplayID == 0)
+                    continue;
+                if (isHiding == true)
+                {
+                    player->GetAurasForTarget(subject, true);
+                    continue;
+                }
+                for (auto const& visibleAura : *subject->GetVisibleAuras())
+                {
+                    if (visibleAura.second == nullptr || IsRagnarokLookSpell(visibleAura.second->GetBase()->GetId()) == false)
+                        continue;
+                    WorldPacket data(SMSG_AURA_UPDATE, 8 + 1 + 4);
+                    data << subject->GetPackGUID();
+                    data << uint8(visibleAura.first);
+                    data << uint32(0);
+                    player->SendDirectMessage(&data);
+                }
             }
         }
     }
     SendWorldIdentityToClient(player, true);
     return true;
+}
+
+ROWOWIllusion const* ROWOWMod::GetKeptLookIllusion(Player* player)
+{
+    // MW-DEV4 T1284 (PLAN-T1284 K1, K4): the RO form in Midgard showing another world's identity (RefreshWorldIdentityLook's last shown state), with no
+    // look put on by hand over it (no transform but the identity's EverQuest look) and no shapeshift form drawn with its own model.  Memory only and
+    // lock free: RefreshIllusionDisplay asks it every update (Lane Core's review M1, the core's "never every tick" for the map registry's lock), so the
+    // cheap tests come first and the map's world is the shown state's: ShownWorld is GetWorldOfMap of the map, written by RefreshWorldIdentityLook at
+    // every arrival on a map (a login, a change of map: isArriving) and every refresh after
+    if (IsEnabled == false || player == nullptr || IsInROForm(player) == false)
+        return nullptr;
+    ROWOWWorldIdentityState const* state = player->CustomData.Get<ROWOWWorldIdentityState>(WorldIdentityStateKey);
+    if (state == nullptr || state->ShownWorld != ROWOW_WORLD_MIDGARD || state->ShownIdentity == ROWOW_WORLD_IDENTITY_RAGNAROK)
+        return nullptr;
+    uint32 transformSpellID = player->getTransForm();
+    if (transformSpellID != 0 && (state->LookEverQuestSpellID == 0 || transformSpellID != state->LookEverQuestSpellID))
+        return nullptr;
+    Unit::AuraEffectList const& shapeshiftAuras = player->GetAuraEffectsByType(SPELL_AURA_MOD_SHAPESHIFT);
+    if (shapeshiftAuras.empty() == false && player->GetModelForForm(player->GetShapeshiftForm(), shapeshiftAuras.front()->GetId()) != 0)
+        return nullptr;
+    auto illusionIter = IllusionsBySpellID.find(GetWorldIdentityRagnarokLookSpellID(player));
+    return illusionIter != IllusionsBySpellID.end() ? &illusionIter->second : nullptr;
+}
+
+void ROWOWMod::SetKeptLookSubject(Player* player, bool isSubject)
+{
+    uint64 rawGUID = player->GetGUID().GetRawValue();
+    std::lock_guard<std::mutex> guard(KeptLookMutex);
+    if (isSubject == true)
+        KeptLookSubjects.insert(rawGUID);
+    else
+        KeptLookSubjects.erase(rawGUID);
+    KeptLookSubjectCount.store(uint32(KeptLookSubjects.size()));
+}
+
+bool ROWOWMod::IsKeptLookSubject(uint64 rawGUID) const
+{
+    if (KeptLookSubjectCount.load() == 0)
+        return false;
+    std::lock_guard<std::mutex> guard(KeptLookMutex);
+    return KeptLookSubjects.find(rawGUID) != KeptLookSubjects.end();
 }
 
 uint8 ROWOWMod::GetHiddenIdentityLook(Player const* viewer, Player const* subject) const
@@ -422,7 +483,8 @@ uint8 ROWOWMod::GetHiddenIdentityLook(Player const* viewer, Player const* subjec
     // - Azeroth and Norrath (one world, Q62: EverQuest and Warcraft are both at home in either): the City of Heroes hero, drawn as the race body
     //   (Q1, D37: "Plain race body"; no gear for now, ROWOW_HIDE_OTHERS_RACE_BODY_SHOWS_GEAR)
     // - Primal Earth: the EverQuest look over the hero, drawn as the hero.  Warcraft there is out while lock O holds (Q3)
-    // - Midgard is left out (Q2: the job sprite's look auras live only under the form's illusion); Ragnarok never shows out of Midgard (rule G3)
+    // - Midgard (MW-DEV4 T1284): another world's identity in the RO form, drawn as the job sprite while its look is kept (KeptLookSpriteDisplayID:
+    //   K1's test, written by the subject's RefreshIllusionDisplay).  Ragnarok never shows out of Midgard (rule G3)
     // The wearer's map thread building its update for viewer (on that map): no-create reads of both players' published state, no query
     if (IsEnabled == false || viewer == nullptr || subject == nullptr || viewer == subject)
         return ROWOW_HIDDEN_LOOK_NONE;
@@ -434,6 +496,8 @@ uint8 ROWOWMod::GetHiddenIdentityLook(Player const* viewer, Player const* subjec
         return ROWOW_HIDDEN_LOOK_NONE;
     uint8 world = subjectState->ShownWorld;
     uint8 shown = subjectState->ShownIdentity;
+    if (world == ROWOW_WORLD_MIDGARD && shown != ROWOW_WORLD_IDENTITY_RAGNAROK && subjectState->KeptLookSpriteDisplayID != 0)
+        return ROWOW_HIDDEN_LOOK_SPRITE;
     if ((world == ROWOW_WORLD_AZEROTH || world == ROWOW_WORLD_NORRATH) && shown == ROWOW_WORLD_IDENTITY_CITY_OF_HEROES)
         return ROWOW_HIDDEN_LOOK_RACE_BODY; // The display only while it is the hero (PatchHiddenIdentity); the body under anything is the race's
     // The hero only while the identity's EverQuest look is the transform showing: under a look put on by hand (a guise, a polymorph) the subject
