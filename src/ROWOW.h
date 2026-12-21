@@ -74,6 +74,7 @@ struct MWClassRecordRow; // MWClasses.h (MW-DEV4 Meta step 1: ROWOWMod::GetROCla
 struct MWClassBook; // MWClasses.h (MW-DEV 68b: ROWOWMod::FillClassBook)
 struct MWStateSection; // MWCharacterService.h (MW-DEV 18.27b: ROWOWMod::AppendCharacterServiceState)
 class MWCharacterServiceStateHolder; // MWCharacterService.h (MW-DEV 18.27b)
+struct MWCurrencyEntry; // MWCurrencies.h (MW-DEV 77: ROWOWMod::AppendMidgardCurrency)
 struct MWProgressionSummary; // MWProgression.h (MW-DEV chunk 35-R1b: ROWOWMod::FillROProgressionSummary)
 struct MWCreateBlock; // MWCreateBlock.h (MW-DEV chunk 18.6: the core create block, 18.4a; ROWOWMod::CheckCreateSections)
 struct SummonPropertiesEntry; // DBCStructure.h (MW-DEV4 RO-QUEUE 21a: ROWOWMod::HomunculusProperties)
@@ -3302,6 +3303,11 @@ public:
     // the items it paid for: SaveIdentity), false and nothing changed below 0, at or above MAX_MONEY_AMOUNT, or not shared yet with an identity made
     // (GetZenyAfterChange); one log line naming why.  Each player by its own form (vending and the buying store move zeny between two players)
     uint32 GetZeny(Player* player);
+    // MW-DEV 77 (PLAN-77; research 21 item 21.2): Midgard's row of the currency list 0x558, the character's zeny pool (one per character, every identity's:
+    // classId 0, no CLASS flag).  In the form the money field (IN_MONEY_FIELD, GetMoney), else the purse the next change works from (GetOutOfFormZeny); only
+    // for a character with the pool (in the form, an identity made or sharing the zeny, or a made one in the summaries: D905).  Memory only (the player's
+    // map thread): nothing is added while the identity or its summaries aren't loaded, and their load marks the list
+    void AppendMidgardCurrency(Player* player, std::vector<MWCurrencyEntry>& entries);
     bool ModifyZeny(Player* player, int64 delta, char const* why, char const** refusal = nullptr); // (fix batch N4: *refusal the reason when false)
     // Everything queued for the character before this is written (a save, the commit of an identity put away), so its identities' rows read after it
     // are current: ONE waited commit behind what was queued before it (MW-DEV chunk R3, R3-DESIGN-CHECK M2: a ROWOWMod member, was ROWOW_ClassHandler.cpp's

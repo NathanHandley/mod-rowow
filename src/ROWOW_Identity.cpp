@@ -21,6 +21,7 @@
 #include "MWCharacterService.h"
 #include "MWSelfTest.h"
 #include "Config.h"
+#include "MWCurrencies.h"
 #include "Bag.h"
 #include "Chat.h"
 #include "DBCStores.h"
@@ -1359,6 +1360,7 @@ ROWOWIdentity* ROWOWMod::GetIdentity(Player* player)
     LoadIdentityLook(player, *identity);
     SelectActiveClassIdentityAtLoad(player, *identity); // MW-DEV stage 10 chunk 10.3: with a Ragnarok class active, its identity (ROWOW_ClassHandler.cpp)
     LoadIdentityRows(player, *identity);
+    player->MarkCurrenciesChanged(); // MW-DEV 77: the zeny pool and the made identities are known now (Midgard's currency row)
     return identity;
 }
 
@@ -1780,11 +1782,11 @@ char const* ROWOWMod::GetZenyAfterChange(Player* player, ROWOWIdentity const& id
 
 void ROWOWMod::CreditMailZeny(Player* player, ROWOWIdentity& identity, uint32 zeny, CharacterDatabaseTransaction trans)
 {
-    // TODO (research 21 3.3, item 21.1): once MarkCurrenciesChanged is on this branch, call it here (and in ModifyZeny out of the form)
     // MW-DEV chunk W4 (W4-PLAN S5): out of the form only (HandleMailTake checks it).  Memory first, then the absolute value into the caller's transaction,
     // which also writes the mail's money 0; every later save writes this zeny again (SaveIdentity, S6), so a failed commit is healed with the mail's 0
     identity.Zeny = zeny;
     identity.IsZenyShared = true;
+    player->MarkCurrenciesChanged(); // MW-DEV 77: Midgard's currency row
     AppendCharacterZeny(player, identity, trans);
 }
 
@@ -1811,6 +1813,37 @@ uint32 ROWOWMod::GetZeny(Player* player)
     return GetOutOfFormZeny(player, *identity);
 }
 
+void ROWOWMod::AppendMidgardCurrency(Player* player, std::vector<MWCurrencyEntry>& entries)
+{
+    // MW-DEV 77 (PLAN-77): CustomData only, never GetIdentity or GetIdentitySummaries (they read the database)
+    if (IsEnabled == false || player == nullptr)
+        return;
+    ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries");
+    if (identity == nullptr || identity->IsLoaded == false || identity->AreRowsLoaded == false || summaries == nullptr || summaries->IsLoaded == false)
+        return;
+    MWCurrencyEntry entry;
+    entry.world = MW_WORLD_MIDGARD;
+    entry.currency = MW_CURRENCY_MIDGARD_ZENY;
+    if (identity->IsInForm == true)
+    {
+        entry.flags = MW_CURRENCY_FLAG_IN_MONEY_FIELD;
+        entry.amount = player->GetMoney(); // The money field is the zeny in the form (GetZeny)
+    }
+    else
+    {
+        // The pool: an identity made or sharing the zeny, or another made one (the summaries hold the made identities; HasOtherIdentity's rule)
+        bool hasPool = identity->Exists == true || identity->IsZenyShared == true;
+        for (auto const& summaryPair : summaries->ByID)
+            if (summaryPair.first != identity->IdentityID)
+                hasPool = true;
+        if (hasPool == false)
+            return;
+        entry.amount = GetOutOfFormZeny(player, *identity); // The summaries are loaded, so its HasOtherIdentity reads memory
+    }
+    entries.push_back(entry);
+}
+
 bool ROWOWMod::ModifyZeny(Player* player, int64 delta, char const* why, char const** refusalOut)
 {
     // MW-DEV chunk W4 (T227 b; W4-DESIGN-CHECK S4): in the form byte for byte what the callers did (the callers' amounts are int32)
@@ -1820,7 +1853,6 @@ bool ROWOWMod::ModifyZeny(Player* player, int64 delta, char const* why, char con
         return true;
     // Out of the form (I-3: the zeny purse).  M2: memory only, never a commit of its own: a script pays with items in the same step, which are saved at
     // the next save; the zeny is written by that save too (SaveIdentity: the full upsert for a made identity, S6 for the empty or an unmade one)
-    // TODO (research 21 3.3, item 21.1): once MarkCurrenciesChanged is on this branch, call it after an out-of-form change here
     if (IsLoginRefused(player) == true)
     {
         // (Fix batch N3: logged as the other refusals)
@@ -1843,6 +1875,7 @@ bool ROWOWMod::ModifyZeny(Player* player, int64 delta, char const* why, char con
     uint32 const before = GetOutOfFormZeny(player, *identity); // (fix batch S1)
     identity->Zeny = zeny;
     identity->IsZenyShared = true;
+    player->MarkCurrenciesChanged(); // MW-DEV 77: Midgard's currency row (in the form SetMoney marks it)
     LOG_INFO("module.ROWOW", "ModifyZeny: player {} ({}) out of the form, {}: {} zeny, {} -> {} (written at the next save)", player->GetName(),
         player->GetGUID().GetCounter(), why, delta, before, zeny);
     return true;
@@ -2914,6 +2947,7 @@ void ROWOWMod::InitNewIdentity(ROWOWIdentity& identity) const
 
 void ROWOWMod::MakeNewIdentity(Player* player, ROWOWIdentity& identity)
 {
+    player->MarkCurrenciesChanged(); // MW-DEV 77: a made identity gives the character its zeny pool (Midgard's currency row)
     // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.1, 15.2, 15.6 N-1/N-2; Nathan O-223..O-227): the one place an identity is made (EnterROForm's first
     // arrival, .ro create), so a reset's kept things are handled the same at both
     InitNewIdentity(identity);
@@ -3798,6 +3832,7 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     identity->IdentityID = identityID;
     identity->Zeny = zeny;
     identity->IsZenyShared = isZenyShared;
+    player->MarkCurrenciesChanged(); // MW-DEV 77: the zeny carried into the identity in use
     identity->MapKey = mapKey;
     if (isHairShared == true)
     {

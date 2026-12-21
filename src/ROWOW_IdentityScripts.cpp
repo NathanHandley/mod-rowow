@@ -49,6 +49,7 @@
 #include "WorldPacket.h"
 #include "WorldSession.h"
 #include "MWCharacterService.h"
+#include "MWCurrencies.h"
 
 #include "ROWOW.h"
 
@@ -1481,6 +1482,12 @@ public:
     }
 
 
+
+    // MW-DEV 77 (PLAN-77): Midgard's row of the currency list 0x558, the character's zeny (ROWOWMod::AppendMidgardCurrency).  The player's map thread
+    void OnPlayerCollectWorldCurrencies(Player* player, std::vector<MWCurrencyEntry>& entries) override
+    {
+        ROWOW->AppendMidgardCurrency(player, entries);
+    }
 
     bool OnPlayerCanCastItemUseSpell(Player* player, Item* item, SpellCastTargets const& /*targets*/, uint8 cast_count, uint32 /*glyphIndex*/) override
     {
@@ -4983,6 +4990,7 @@ public:
         identity->ClassID = ROWOW->GetIdentityClassID(player, identityID); // MW-DEV 10.3: a linked identity stays linked (its record keeps its level until the new one reports)
         identity->Zeny = zeny;
         identity->IsZenyShared = isZenyShared;
+        player->MarkCurrenciesChanged(); // MW-DEV 77: the identity remade (Midgard's currency row)
         identity->HairStyle = hairStyle;
         identity->HairColor = hairColor;
         identity->IsHairShared = isHairShared;
@@ -5736,7 +5744,10 @@ public:
         if (identity->IsInForm == true)
             player->SetMoney(zeny);
         else
+        {
             identity->Zeny = zeny;
+            player->MarkCurrenciesChanged(); // MW-DEV 77: Midgard's currency row (in the form SetMoney marks it)
+        }
         handler->PSendSysMessage("{} now has {} zeny.", player->GetName(), zeny);
         return true;
     }
