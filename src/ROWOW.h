@@ -3751,6 +3751,7 @@ public:
 
     // The character's pet is put away while in the form, as it can't go to the RO world: a far teleport only unsummons it for the trip (and the
     // core summons it again on arrival, as logging in does), so in the form its pet number is kept by the identity until the form comes off
+    bool HasCharacterPetOut(Player* player) const; // A pet of the character's is out: the one pet, or any class's (chunk 24-P6)
     void StowCharacterPet(Player* player, ROWOWIdentity& identity) const;
     void RestoreCharacterPet(Player* player, ROWOWIdentity& identity) const;
 
@@ -4472,7 +4473,7 @@ public:
     int32 GetFollowerDamageLogFlag(Unit const* attacker) const; // mob_log_damage's flag
     // MW-DEV4 RO-QUEUE 21a (Nathan O-119; 21a-PLAN): the homunculus is a module guardian of summon properties 6991 (E:\MW\SHARED.md section 11 "Module
     // guardians"), so the stock pet frame and bar show and command it.  FollowerAI stays its only brain; its core react state stays passive
-    void RegisterHomunculusGuardian(); // OnAfterConfigLoad(reload = false), the module on: MWModuleGuardians::Register(6991, world 1, keep on owner death, no owner combat)
+    void RegisterHomunculusGuardian(); // OnAfterConfigLoad(reload = false), the module on: MWModuleGuardians::Register(6991, world 1, keep on owner death, no owner combat, listed)
     bool HomPetCommand(Player* sd, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target); // OnPlayerBeforePetCommand for a world 1 guardian (always true)
     void HomOnCoreDespawn(Creature* md); // Its creature's OnDespawn with the tag still on: the core removed it (Lane Core C-1: never the Player)
     uint8 HomGetStance(ROWOWHomunData const& hd) const; // The bar's stance, the class's temperament until one is picked

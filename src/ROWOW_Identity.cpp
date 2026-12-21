@@ -4857,18 +4857,27 @@ void ROWOWMod::SendFormActionButtons(Player* player, ROWOWIdentity const& identi
         player->SendActionButtons(1);
 }
 
+bool ROWOWMod::HasCharacterPetOut(Player* player) const
+{
+    // Class pets off, the core lists no pet by class: GetPet is the character's one pet.  On, a pet beside the focused one is only in the list
+    return player->GetPet() != nullptr || player->HasAnyLiveClassPet() == true;
+}
+
 void ROWOWMod::StowCharacterPet(Player* player, ROWOWIdentity& identity) const
 {
-    // A pet the core or a module summoned again in the form (arriving, logging in) goes away again, its number kept by the identity rather than
-    // the character, so nothing summons it until the form comes off.  Its row stays the current pet's, so a logout in the form keeps it
-    if (player->GetPet() != nullptr)
+    // A pet the core or a module summoned again in the form (arriving, logging in) goes away again, by the core's place rule (chunk 24-P6, Q-N).  With
+    // class pets on (MW.ClassPets.Enable 1), every pet whose class is not usable in the form goes into its own class's entry, and the core brings none
+    // of them back while the form is on (a Ragnarok class has no pet of the core's: the homunculus is a module guardian).  With them off it is the
+    // one pet, as before.  Its row stays the current pet's, so a logout in the form keeps it
+    if (HasCharacterPetOut(player) == true && player->ApplyClassPetPlaceRule() != 0 && identity.Homunculus != nullptr)
     {
-        player->UnsummonPetTemporaryIfAny();
         // MW-DEV4 RO-QUEUE 21a (21a-PLAN 3.3 trigger 3): Player::RemovePet handed the pet frame back to the homunculus, then sent an empty bar; its poll
         // sends the bar again
-        if (identity.Homunculus != nullptr)
-            identity.Homunculus->IsBarDirty = true;
+        identity.Homunculus->IsBarDirty = true;
     }
+    if (Player::IsClassPetsEnabled() == true)
+        return; // The core's entries keep the numbers, and RestoreCharacterPet finds none here
+    // Class pets off: the number is kept by the identity rather than the character, so nothing summons the pet until the form comes off
     if (player->GetTemporaryUnsummonedPetNumber() != 0)
     {
         identity.StowedPetNumber = player->GetTemporaryUnsummonedPetNumber();
