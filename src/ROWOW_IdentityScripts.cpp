@@ -69,6 +69,27 @@ namespace
         ChatHandler(player->GetSession()).SendSysMessage("You can't do that as your Ragnarok Online self.");
     }
 
+    // MW-DEV RO-W7REL (PLAN-W7REL): the form's item use refusal, W7's release exactly (Player::CheckItemWorldUse): the item's first on-use spell
+    // fails with SPELL_FAILED_CUSTOM_ERROR (never DONT_REPORT: it leaves the client's global cooldown, T515/T519), EQUIP_ERR_NONE frees the item's
+    // grey lock, then the line.  Always false (the core does not cast)
+    bool RefuseROFormItemUse(Player* player, Item* item, uint8 castCount)
+    {
+        if (ItemTemplate const* proto = item->GetTemplate())
+        {
+            for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+            {
+                if (proto->Spells[i].SpellId <= 0 || proto->Spells[i].SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
+                    continue;
+                if (SpellInfo const* useSpell = sSpellMgr->GetSpellInfo(proto->Spells[i].SpellId))
+                    Spell::SendCastResult(player, useSpell, castCount, SPELL_FAILED_CUSTOM_ERROR);
+                break;
+            }
+        }
+        player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+        SendNotInROFormMessage(player);
+        return false;
+    }
+
     // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): the line for the refusal, or nullptr.  An RO item is put up for auction only in Midgard
     // (IsInMidgard; in the form every auction is refused already), then auction_register's NoAuction
     char const* GetAuctionSaleRefusal(Player* player, WorldPacket const& packet)
@@ -1436,13 +1457,15 @@ public:
 
 
 
-    bool OnPlayerCanCastItemUseSpell(Player* player, Item* item, SpellCastTargets const& /*targets*/, uint8 /*cast_count*/, uint32 /*glyphIndex*/) override
+    bool OnPlayerCanCastItemUseSpell(Player* player, Item* item, SpellCastTargets const& /*targets*/, uint8 cast_count, uint32 /*glyphIndex*/) override
     {
         // Only RO items work in the form, and the carriers of RO companion pets (18.24c, D622: no achievement opens the character's own)
         if (item == nullptr || ROWOW->IsInROForm(player) == false || ROWOW->IsROItemTemplate(item->GetEntry()) == true || ROWOW->IsROCompanionPetCarrier(item->GetTemplate()) == true)
             return true;
-        SendNotInROFormMessage(player);
-        return false;
+        // MW-DEV RO-W7REL: the refusal releases the item and the cast, as the core's W7 refusal.  W7 refuses every non-Midgard item first, so today
+        // only a Midgard item that is neither an RO template nor a carrier gets here (none on round 40); a future item usable anywhere
+        // (MWWorlds::IsItemUsableAnywhere) is this refusal's other path
+        return RefuseROFormItemUse(player, item, cast_count);
     }
 
     bool OnPlayerBeforeCriteriaProgress(Player* player, AchievementCriteriaEntry const* criteria) override
