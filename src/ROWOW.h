@@ -762,6 +762,8 @@ struct ROWOWJob
     bool IsUpper = false; // Transcendent (rAthena's JOBL_UPPER)
     bool IsBaby = false; // A Baby job (rAthena's JOBL_BABY)
     uint16 NormalJobID = 0; // A Baby job's job (its class_ less JOBL_BABY: Baby_Monk's Monk), the job itself for the others
+    // MW-DEV T1291: the client's Meta page counts on 99 for every job of a Ragnarok class (its bar to the next Meta point: CLIMB_TOP in
+    // Interface/FrameXML/MWProgressionMeta.lua), as no packet carries it.  Change this, or MaxBaseLevel in mod_rowow_db_job, only with it
     uint32 MaxBaseLevel = 99;
     uint32 MaxJobLevel = 10;
     std::vector<uint32> BaseHPByLevel; // Index is the base level less 1
