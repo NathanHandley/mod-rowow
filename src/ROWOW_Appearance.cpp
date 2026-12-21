@@ -27,7 +27,7 @@
 // Head 0, middle Neck 1, lower Shoulders 2, garment Back 14, weapon Main Hand 15, shield Off Hand 16.
 //
 // Threads: every answer is a lookup over the RO item rows (ItemsByItemTemplateID, LoadStatusData) and the item looks (ItemVisualsByItemID,
-// LoadIllusionData), both loaded once in OnStartup before any session exists and only read after (no lock).  Registered from OnAfterConfigLoad,
+// LoadIllusionData), both loaded once in OnWorldDataLoaded (OnStartup before ROWOW (b)) before any session exists and only read after (no lock).  Registered from OnAfterConfigLoad,
 // before those loads: nothing asks a handler before a player loads.  IsLookOfferedTo and OnAppliedLooksChanged also read the player: its own thread
 
 #include "Item.h"

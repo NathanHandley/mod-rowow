@@ -178,13 +178,21 @@ void ROWOWMod::LoadPetData()
             PetTalkLinesByKey[GetPetTalkKey(fields[0].Get<uint32>(), fields[1].Get<uint8>(), fields[2].Get<uint8>())].push_back(fields[3].Get<std::string>());
         } while (result->NextRow());
     }
+    LOG_INFO("module.ROWOW", "ROWOWMod::LoadPetData loaded {} pets ({} scripts can't run), {} looks, the talk of {} acts", PetsByMobID.size(), unrunnableCount, PetLookEntriesByKey.size(),
+        PetTalkLinesByKey.size());
+}
+
+// MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: the char server's pet id, split from LoadPetData's end (a characters read): in OnStartup.  Read when LoadPetData read it
+// (the module on and both data tables there)
+void ROWOWMod::LoadPetNextID()
+{
+    if (IsEnabled == false || GetDataTable("mod_rowow_db_pet") == nullptr || GetDataTable(ROWOW_DATA_TABLE_MOB) == nullptr)
+        return;
     if (QueryResult result = CharacterDatabase.Query("SELECT MAX(`PetID`) FROM `mod_rowow_pet`"))
         LastPetID = result->Fetch()[0].Get<uint32>();
     // MergedWorlds devops (DevOpsNotes/plan.md section 22): as LoadLastIdentityID
     if (sMWStandby->BesideOutgoing() == true)
         LastPetID += ROWOW_ROLLOVER_ID_BLOCK;
-    LOG_INFO("module.ROWOW", "ROWOWMod::LoadPetData loaded {} pets ({} scripts can't run), {} looks, the talk of {} acts", PetsByMobID.size(), unrunnableCount, PetLookEntriesByKey.size(),
-        PetTalkLinesByKey.size());
 }
 
 void ROWOWMod::RegisterPetCommands()

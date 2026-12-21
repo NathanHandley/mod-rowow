@@ -935,7 +935,7 @@ public:
     // identity takes the next ID of the counter every slot, class link and creation takes (++LastIdentityID, atomic; in a standby rollover window it
     // already starts ROWOW_ROLLOVER_ID_BLOCK above the old release's, LoadLastIdentityID).  "rowow_pet": the next pet ID, as a tamed egg's
     // (++LastPetID, atomic).  An ID given to a load that then stops is only skipped, as a creation's that does not commit.  With the module off the
-    // pet counter was never read (LoadPetData returns first), so no ID is given and the core stops the load.  The thread of the load command.
+    // pet counter was never read (LoadPetNextID returns first; LoadPetData's read before ROWOW (b)), so no ID is given and the core stops the load.  The thread of the load command.
     // O-295 T817 (core af7b9e692, Rev 3; Integrator T817: traded-egg adoption): an identity outside the dump's own set (inDumpSet false) is a foreign
     // owner: a traded egg's pet still names the seller's identity that last hatched it.  It is adopted to slot 1 (newCharGuid), so the pet's
     // OwnerGUID never names another character's identity here; every foreign identity maps to that one ID
@@ -4965,6 +4965,7 @@ public:
         ROWOW->SendLentTreesToClient(player, *identity, true); // (The part went with the old body: an empty lent tree, ROWOWTREES lent 0)
         ROWOW->SendSpriteJobsToClient(player); // With no identity left in any slot, the options page's job sprite is off
         ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M6): the reset identity's row (not made: count 0) and its summary gone
+        ROWOW->MarkClassBook(player); // MW-DEV 68b (PLAN-68b S1): an identity reset
         LOG_INFO("module.ROWOW", "{} ({}): Ragnarok identity {} reset (progress only, O-162): its bags, items, worn set, cart ({} slots used) and family are kept",
             player->GetName(), player->GetGUID().GetCounter(), identityID, cartNum);
         handler->PSendSysMessage("Reset {}'s Ragnarok Online identity (its progress; its bags and items stay).", player->GetName());

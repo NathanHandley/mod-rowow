@@ -57,29 +57,26 @@ public:
         ++ROWOW->WorldTick;
     }
 
-    void OnStartup() override
+    // MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: the world data, before a standby process claims the realm (WorldScript::OnWorldDataLoaded's contract: world reads,
+    // DBC and sObjectMgr only; no characters or auth statement, no MapWorlds, no map, no game time).  Before the maps start updating, so the
+    // creature AIs only ever read it.  The order is the one OnStartup had, without the steps that stay there
+    void OnWorldDataLoaded() override
     {
-        // Before the maps start updating, so the creature AIs only ever read it
         ROWOW->LoadDataTables();
         ROWOW->LoadCreatureMobData();
         ROWOW->LoadCreatureTemplateData();
         ROWOW->LoadIllusionData();
         ROWOW->LoadContentData(); // After the illusions, whose looks' auras it lists
-        ROWOW->LoadMapGridData();
-        ROWOW->LoadIdentityData();
-        ROWOW->LoadLastIdentityID();
-        ROWOW->CheckCharacterWorkerThreads(); // MW-DEV chunk R3's fix batch (R3-REVIEW S3): the identity swap's flush assumes CharacterDatabase.WorkerThreads = 1
-        ROWOW->RunCarriedSetCut(); // MW-DEV chunk W3a: the cut when ROWOW.CarriedSetCut is on, and the markers' state the gates read (no session yet)
-        ROWOW->CheckLookSnapshotTable(); // MW-DEV4 chunk 18.16: the Midgard look snapshot's table (one error line and the feature off if missing)
-        ROWOW->CheckWorldIdentityAtStartup(); // MW-DEV chunk 18.32 fix batch (1832-REVIEW M1, N5): the mode table's state (one error line if missing), the CoH form body call
+        ROWOW->LoadMapGridData(); // The grids and parts only; their map worlds are registered in OnStartup
+        ROWOW->LoadIdentityData(); // Without the saved spots' moves, which OnStartup runs
+        ROWOW->CheckCharacterWorkerThreads(); // MW-DEV chunk R3's fix batch (R3-REVIEW S3): the identity swap's flush assumes CharacterDatabase.WorkerThreads = 1 (configuration only)
         ROWOW->LoadStatusData();
         ROWOW->LoadBattleData();
         ROWOW->LoadMobSpawnData();
         ROWOW->LoadItemScriptData();
         ROWOW->LoadBonusData();
         ROWOW->LoadProduceData(); // After the items, which its recipes make and use
-        ROWOW->LoadFameLists();
-        ROWOW->LoadPetData(); // After the items and the bonus engine, which its rows and scripts use
+        ROWOW->LoadPetData(); // After the items and the bonus engine, which its rows and scripts use; the next pet id is read in OnStartup
         ROWOW->LoadPartyData();
         ROWOW->LoadSkillData(); // After the items, whose names the skills' item costs use
         ROWOW->LoadFollowerData(); // After the items and skills homunculi and mercenaries name
@@ -89,7 +86,21 @@ public:
         ROWOW->LoadSkillUnitData();
         ROWOW->LoadStatusChangeData(); // After the skills, whose durations the statuses take, and the script commands their scripts use
         ROWOW->LoadQuestData(); // After the monsters, whose AegisNames its hunting targets name
-        ROWOW->LoadNpcScriptData(); // Last: the NPC scripts' commands come after every other script is compiled, and OnInit runs
+        ROWOW->LoadNpcScriptData(); // Last: the NPC scripts' commands come after every other script is compiled; the parse reads no global variable
+    }
+
+    // MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: what needs the characters database or MapWorlds, once this process is the realm
+    void OnStartup() override
+    {
+        ROWOW->RegisterMapWorlds(); // The RO maps are Midgard's, beside CoH's map worlds
+        ROWOW->MoveSavedSpotsAtStartup(); // Characters reads and writes, and MapWorlds reads: after the registration
+        ROWOW->LoadLastIdentityID();
+        ROWOW->RunCarriedSetCut(); // MW-DEV chunk W3a: the cut when ROWOW.CarriedSetCut is on, and the markers' state the gates read (no session yet)
+        ROWOW->CheckLookSnapshotTable(); // MW-DEV4 chunk 18.16: the Midgard look snapshot's table (one error line and the feature off if missing)
+        ROWOW->CheckWorldIdentityAtStartup(); // MW-DEV chunk 18.32 fix batch (1832-REVIEW M1, N5): the mode table's state (one error line if missing), the CoH form body call
+        ROWOW->LoadFameLists();
+        ROWOW->LoadPetNextID();
+        ROWOW->LoadNpcGlobalsAndRunInit(); // The global variables kept from before, then every NPC's OnInit
     }
 };
 

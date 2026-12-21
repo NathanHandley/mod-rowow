@@ -71,6 +71,7 @@ bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag);
 
 struct MWClassStage; // MWClasses.h (MW-DEV chunk R1: ROWOWMod::GetBabyLineEndStep)
 struct MWClassRecordRow; // MWClasses.h (MW-DEV4 Meta step 1: ROWOWMod::GetROClassMetaProgress)
+struct MWClassBook; // MWClasses.h (MW-DEV 68b: ROWOWMod::FillClassBook)
 struct MWProgressionSummary; // MWProgression.h (MW-DEV chunk 35-R1b: ROWOWMod::FillROProgressionSummary)
 struct MWCreateBlock; // MWCreateBlock.h (MW-DEV chunk 18.6: the core create block, 18.4a; ROWOWMod::CheckCreateSections)
 struct SummonPropertiesEntry; // DBCStructure.h (MW-DEV4 RO-QUEUE 21a: ROWOWMod::HomunculusProperties)
@@ -3074,6 +3075,7 @@ public:
     void LoadCreatureTemplateData();
     void LoadIllusionData();
     void LoadMapGridData();
+    void RegisterMapWorlds(); // MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: LoadMapGridData's MapWorlds half, in OnStartup
 
     // The RO cell grid of a map, or null when it isn't an RO map
     ROWOWMapGrid const* GetMapGrid(uint32 mapID) const;
@@ -3219,6 +3221,7 @@ public:
     uint32 ResolveMapArea(std::string const& mapName, int32& x1, int32& y1, int32& x2, int32& y2) const; // A box's both corners; a part's whole area for -1
     void MoveSavedSpotsOffStitchedMaps(); // Characters and save points on a map that's now a part of a bigger one go onto it
     void MoveSavedSpotsOnMovedParts(); // ... and on a part that moved in its stitched map since the last startup (mod_rowow_map_layout) go with it
+    void MoveSavedSpotsAtStartup(); // MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: both moves, split from LoadIdentityData (OnStartup)
     bool IsMapAliasOfAnother(std::string const& mapName) const; // An rAthena alias (pvp_y_1-1) of a map that has its own name (prontera)
     std::unordered_map<std::string, std::unordered_set<uint32>> GetMapIDsByMapFlag() const; // RoMapFlags by map key (a stitched map's parts their own)
 
@@ -3302,7 +3305,7 @@ public:
     // are current: ONE waited commit behind what was queued before it (MW-DEV chunk R3, R3-DESIGN-CHECK M2: a ROWOWMod member, was ROWOW_ClassHandler.cpp's
     // own; SwapIdentityInUse flushes before every load of a made identity, S1).  It assumes CharacterDatabase.WorkerThreads = 1 (this env's and the dist
     // default): one connection runs the queue in order.  MW-DEV chunk R3's fix batch (R3-REVIEW S3): CheckCharacterWorkerThreads reads the setting at
-    // startup; with another value it logs one error and this waits for the whole queue instead (WaitForQueuedCharacterWrites, a mitigation only).  The
+    // startup (OnWorldDataLoaded since ROWOW (b)); with another value it logs one error and this waits for the whole queue instead (WaitForQueuedCharacterWrites, a mitigation only).  The
     // core already refuses to start with more than one (World.cpp, the account bank's gate), so that branch is a backstop.  The caller's thread blocks
     void FlushCharacterWrites(ObjectGuid::LowType guid) const;
     void CheckCharacterWorkerThreads(); // OnStartup: CharacterDatabase.WorkerThreads read once (IsCharacterWriteOrderUnsure)
@@ -3777,6 +3780,16 @@ public:
     // total (each base-level run's MaxBaseLevel - 1 from the job table; a Baby's line is its first run), num those gained (the runs before a rebirth in
     // full).  den 0 (no answer) while the linked identity's job is not in memory.  The world handler's override; memory only
     void GetROClassMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const;
+    // MW-DEV 68b (Lane RO; scratch/lane/68b/PLAN-68b.md Rev 1c; the core's OnPlayerBuildClassBook, 68a): the Ragnarok part of SMSG_MW_CLASS_BOOK
+    // (0x559).  FillClassBook: every held Midgard class's stage (its linked identity's job's step on the class's line + 1; 0 unknown: no link, the job
+    // not in memory or off the line) and the waiting identities (made, not the one in use, linked to no class; the name the job's display name, Baby
+    // included, jobId the real job).  Memory only (CustomData.Get, as GetROClassMetaProgress): the player's own thread, or the world thread while the maps are
+    // idle; never loads, reads the database, sends or marks.  MarkClassBook: the book is sent again at the player's next update (one send however many
+    // marks), only at the five events the book shows (Lane Core S1): an identity's first load, a put away, a link or unlink, a reset, a job change.
+    // Never on exp.  UpdateClassBook: the player's update, the send when marked and the inputs are in memory (else the mark waits)
+    void FillClassBook(Player* player, MWClassBook& book) const;
+    void MarkClassBook(Player* player) const;
+    void UpdateClassBook(Player* player) const;
     // MW-DEV4 30-M5 (Lane RO; scratch/lane/30m5/30M5-PLAN.md Revision 0; ROWOW_Meta.cpp): the Meta bonus vector's reads in Ragnarok combat, each the
     // player's total in the RO form only (0 out of it, Q7), never stored into a base status.  MetaTotal: a player's total (0 for any other unit, and
     // inside a MetaReadsOffScope on its thread: the GM print's "without" pass).  MetaScale: value x (100 + total) / 100 in double, never below 0.  The
@@ -4363,6 +4376,7 @@ public:
 
     // RO taming pets (ROWOW_Pet.cpp)
     void LoadPetData();
+    void LoadPetNextID(); // MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: LoadPetData's MAX(PetID) read, in OnStartup
     void RegisterPetCommands(); // pet, bpet, makepet, getpetinfo and petloot
     ROWOWPetData* GetPet(Player const* player) const; // sd->pd
     void LoadIdentityPet(Player* player, ROWOWIdentity& identity);
@@ -5053,6 +5067,8 @@ public:
     // player's thread (its session's commands, its map's update); runs with none (OnInit, timers, events) in the world update, which
     // also applies what scripts changed of other NPCs (shown, hidden) to their creatures
     void LoadNpcScriptData(); // After every other script command is registered
+    void LoadNpcGlobalsAndRunInit(); // MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: the global variables, then every NPC's OnInit (OnStartup)
+    bool NpcScriptFilesLoaded = false; // LoadNpcScriptData read the script files (OnInit runs only then)
     void RegisterNpcScriptCommands(); // ROWOW_ScriptCommands.cpp
     void UpdateNpcScripts(uint32 diff); // The world update
     ROWOWNpc const* GetNpc(uint32 npcID) const;

@@ -257,6 +257,7 @@ void ROWOWMod::LoadNpcScriptData()
     for (std::vector<ROWOWNpcEvent>& eventLabels : PlayerEventLabels)
         eventLabels.clear();
     ClockEventsByLabel.clear();
+    NpcScriptFilesLoaded = false;
     if (IsEnabled == false)
         return;
     uint32 oldMSTime = getMSTime();
@@ -308,23 +309,7 @@ void ROWOWMod::LoadNpcScriptData()
     // (battle.cpp's PACKETVER check), so the refiners talk (refinemain) instead
     BattleFlagsByName["feature.refineui"] = 0;
 
-    // The global variables kept from before ($name)
-    {
-        std::lock_guard<std::mutex> lock(ROWOWSCRIPT->VariableMutex);
-        ROWOWSCRIPT->GlobalVariables.Clear();
-        ROWOWSCRIPT->GlobalTempVariables.Clear();
-        if (QueryResult result = CharacterDatabase.Query("SELECT `name`, `index`, `value`, `text` FROM `mod_rowow_global_variable`"))
-        {
-            do
-            {
-                Field* fields = result->Fetch();
-                std::string name = ToLower(fields[0].Get<std::string>());
-                ROWOWSCRIPT->GlobalVariables.Set(name, fields[1].Get<uint32>(), GetStoredVariableValue(name, fields[2].Get<int64>(), fields[3].Get<std::string>()));
-            } while (result->NextRow());
-        }
-        ROWOWSCRIPT->GlobalVariables.ChangedElements.clear();
-        ROWOWSCRIPT->GlobalTempVariables.ChangedElements.clear();
-    }
+    // The global variables kept from before are read in LoadNpcGlobalsAndRunInit (MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: a characters read, after the claim)
 
     // The script files, in load order
     ROWOWSCRIPT->IsNpcLanguage = true;
@@ -557,8 +542,8 @@ void ROWOWMod::LoadNpcScriptData()
             clockLabelCount++;
         }
     }
-    time_t nowTime = time(nullptr);
-    LastClockMinute = int64(nowTime / 60);
+    // The clock events' minute (LastClockMinute) is taken in LoadNpcGlobalsAndRunInit, once the process is the realm (ROWOW (b), Lane Two M1:
+    // OnWorldDataLoaded takes no timestamp, or a standby that claims in a later hour would run that hour's OnHour labels again)
 
     uint32 scriptNpcCount = 0;
     uint32 floatingNpcCount = 0;
@@ -593,6 +578,38 @@ void ROWOWMod::LoadNpcScriptData()
         commandReport += fmt::format("{}{}:{}:{}:{}", commandReport.empty() == true ? "" : ";", commandUse.first, commandUse.second.first, commandUse.second.second.size(), status);
     }
     LOG_INFO("module.ROWOW", "ROWOWMod::LoadNpcScriptData command uses (name:uses:files:status): {}", commandReport);
+    NpcScriptFilesLoaded = true;
+}
+
+// MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: split from LoadNpcScriptData (which runs in OnWorldDataLoaded): the global variables (a characters read) and then
+// every NPC's OnInit (which can change them, queue script monsters and park sleeping runs), in OnStartup, once the process is the realm.  As
+// before, the globals load whenever the module is on, and OnInit runs only when the script files were read
+void ROWOWMod::LoadNpcGlobalsAndRunInit()
+{
+    if (IsEnabled == false)
+        return;
+
+    // The global variables kept from before ($name)
+    {
+        std::lock_guard<std::mutex> lock(ROWOWSCRIPT->VariableMutex);
+        ROWOWSCRIPT->GlobalVariables.Clear();
+        ROWOWSCRIPT->GlobalTempVariables.Clear();
+        if (QueryResult result = CharacterDatabase.Query("SELECT `name`, `index`, `value`, `text` FROM `mod_rowow_global_variable`"))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                std::string name = ToLower(fields[0].Get<std::string>());
+                ROWOWSCRIPT->GlobalVariables.Set(name, fields[1].Get<uint32>(), GetStoredVariableValue(name, fields[2].Get<int64>(), fields[3].Get<std::string>()));
+            } while (result->NextRow());
+        }
+        ROWOWSCRIPT->GlobalVariables.ChangedElements.clear();
+        ROWOWSCRIPT->GlobalTempVariables.ChangedElements.clear();
+    }
+
+    if (NpcScriptFilesLoaded == false)
+        return;
+    LastClockMinute = int64(time(nullptr) / 60);
 
     // OnInit of every NPC, in load order (npc_event_doall("OnInit")), attached to no player
     uint32 initCount = 0;
@@ -619,6 +636,7 @@ void ROWOWMod::LoadNpcScriptData()
         std::lock_guard<std::mutex> lock(NpcStateMutex);
         pendingMobCount = PendingScriptMobs.size();
     }
+    // Printed by LoadNpcGlobalsAndRunInit since ROWOW (b), with LoadNpcScriptData's name kept (scripts grep this line)
     LOG_INFO("module.ROWOW", "ROWOWMod::LoadNpcScriptData ran {} OnInit labels, {} of them stopped early (a command not in yet, or an error); {} script monsters wait for "
         "their maps to load", initCount, initStoppedCount, pendingMobCount);
 }
