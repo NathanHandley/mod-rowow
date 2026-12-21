@@ -72,6 +72,8 @@ bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag);
 struct MWClassStage; // MWClasses.h (MW-DEV chunk R1: ROWOWMod::GetBabyLineEndStep)
 struct MWClassRecordRow; // MWClasses.h (MW-DEV4 Meta step 1: ROWOWMod::GetROClassMetaProgress)
 struct MWClassBook; // MWClasses.h (MW-DEV 68b: ROWOWMod::FillClassBook)
+struct MWStateSection; // MWCharacterService.h (MW-DEV 18.27b: ROWOWMod::AppendCharacterServiceState)
+class MWCharacterServiceStateHolder; // MWCharacterService.h (MW-DEV 18.27b)
 struct MWProgressionSummary; // MWProgression.h (MW-DEV chunk 35-R1b: ROWOWMod::FillROProgressionSummary)
 struct MWCreateBlock; // MWCreateBlock.h (MW-DEV chunk 18.6: the core create block, 18.4a; ROWOWMod::CheckCreateSections)
 struct SummonPropertiesEntry; // DBCStructure.h (MW-DEV4 RO-QUEUE 21a: ROWOWMod::HomunculusProperties)
@@ -3899,6 +3901,16 @@ public:
     //   placement row (outcome LINKED_BEFORE, a Novice's facts, "linked at creation") appended to trans; the new identity ID
     bool CheckCreateSections(MWCreateBlock const& block, std::string const& name, std::string& reason) const;
     void AppendCreateRows(Player* newChar, CharacterDatabaseTransaction trans);
+    // MW-DEV 18.27b (PLAN-1827b 3; Lane Core APPROVED): Ragnarok's part of the character service (MSG_MW_CHARACTER_SERVICE).  Section 17 of the state
+    // answer (op 0, and op 1's guard): v1, flags (ROWOW_STATE_FLAG_ROW), the character row's head; always sent while the module is on (Q-A3), one
+    // blocking primary-key read (the phase-2 fallback, as 18.27a2's section 16).  A Full reset (op 1): its head checked as a creation's
+    // (CheckCreateSections), written in its transaction (the character row and every identity's copy, by one UPDATE: Lane Core M1), and on a Midgard
+    // gender change the gendered jobs remapped (32-K5, the Integrator 2026-12-21).  The world thread; the character is offline
+    void AppendCharacterServiceState(ObjectGuid guid, std::vector<MWStateSection>& sections) const;
+    bool CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, std::string& reason) const;
+    void AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, CharacterDatabaseTransaction trans) const;
+    void AppendCharacterServiceJobRemap(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder,
+        CharacterDatabaseTransaction trans) const;
     ObjectGuid::LowType AppendCreationClassLink(ObjectGuid::LowType guid, uint16 classID, uint32 linkedAt, CharacterDatabaseTransaction trans);
     // MW-DEV chunk 10.12, re-made by R1 (research 15e 3.5's last paragraph, D536): LinkClassIdentity's choice of a waiting identity of the character (not
     // the one in use) for a class with no link: the deepest eligible one (IsIdentityEligibleForClass, Babies included), 0 for none.  R1's fix batch

@@ -12,6 +12,18 @@ ROWOW.Enabled = True
 
 ###################################################################################################
 #
+# 	ROWOW.Test.DropStateSection
+#		MW-DEV 18.27b's guard case (B4): the character service's state answer leaves out section 17, so a Full
+#		reset of a character with Midgard set up is refused (0x70/9).  Only with MW.TestTools.Enable = 1 in
+#		worldserver.conf; read at each answer.  NEVER on a realm players use
+#	Default: 0 (off)
+#
+###################################################################################################
+
+ROWOW.Test.DropStateSection = 0
+
+###################################################################################################
+#
 # 	ROWOW.Creature.MoveMaxRisePerStep
 #		How far (per yard) ground above a standing creature can be and still be what it stands on,
 #       when putting it back on the ground.  Higher ground is an overhang

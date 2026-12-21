@@ -18,6 +18,9 @@
 #include "MWClasses.h"
 #include "MWMetaMgr.h"
 #include "MWCreateBlock.h"
+#include "MWCharacterService.h"
+#include "MWSelfTest.h"
+#include "Config.h"
 #include "Bag.h"
 #include "Chat.h"
 #include "DBCStores.h"
@@ -3500,6 +3503,109 @@ bool ROWOWMod::CheckCreateSections(MWCreateBlock const& block, std::string const
         return false;
     }
     return true;
+}
+
+namespace
+{
+    constexpr uint8 ROWOW_STATE_SECTION_ID = 17;          // SHARED: the character service's module state sections (the Integrator's Q-D5)
+    constexpr uint8 ROWOW_STATE_SECTION_VERSION = 1;
+    constexpr uint8 ROWOW_STATE_FLAG_ROW = 0x01;          // The character has a mod_rowow_identity_character row
+    // The character's identities (GetCharacterIdentityIDs(guid, false)'s set), as a subquery for one UPDATE in the service's transaction
+    std::string GetCharacterIdentitySetSQL(ObjectGuid::LowType guid)
+    {
+        return fmt::format("(`guid` = {0} OR `guid` IN (SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {0} UNION SELECT `identity` "
+            "FROM `mod_rowow_class_identity` WHERE `guid` = {0} UNION SELECT `identity` FROM `mod_rowow_identity_placement` WHERE `guid` = {0}))", guid);
+    }
+}
+
+void ROWOWMod::AppendCharacterServiceState(ObjectGuid guid, std::vector<MWStateSection>& sections) const
+{
+    // MW-DEV 18.27b (PLAN-1827b 3.1): section 17, 4 bytes: u8 version, u8 flags, u8 hairStyle, u8 hairColor (the ids create section 2 writes)
+    if (IsEnabled == false)
+        return;
+    // The rig's guard case (B4): the section left out, only with MW.TestTools.Enable
+    if (sMWSelfTest->IsTestToolsEnabled() == true && sConfigMgr->GetOption<bool>("ROWOW.Test.DropStateSection", false, false) == true)
+    {
+        LOG_INFO("module.ROWOW", "ROWOWMod character {} state answer: section {} left out (ROWOW.Test.DropStateSection)", guid.GetCounter(),
+            uint32(ROWOW_STATE_SECTION_ID));
+        return;
+    }
+    uint32 const startMSTime = getMSTime();
+    MWStateSection section;
+    section.id = ROWOW_STATE_SECTION_ID;
+    section.bytes.assign(4, 0);
+    section.bytes[0] = ROWOW_STATE_SECTION_VERSION;
+    uint32 rows = 0;
+    if (QueryResult result = CharacterDatabase.Query("SELECT `hair_style`, `hair_color` FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid.GetCounter()))
+    {
+        rows = 1;
+        Field* fields = result->Fetch();
+        section.bytes[1] = ROWOW_STATE_FLAG_ROW;
+        section.bytes[2] = fields[0].Get<uint8>();
+        section.bytes[3] = fields[1].Get<uint8>();
+    }
+    sections.push_back(std::move(section));
+    LOG_DEBUG("module.ROWOW", "ROWOWMod character {} state answer: section {} from {} character rows in {} ms", guid.GetCounter(), uint32(ROWOW_STATE_SECTION_ID),
+        rows, getMSTimeDiff(startMSTime, getMSTime()));
+}
+
+bool ROWOWMod::CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, std::string& reason) const
+{
+    // MW-DEV 18.27b (PLAN-1827b 3.2): the reset's Midgard part as a creation's (V0-V8: off or not set up ignored, the head needed and in the table
+    // in the Midgard gender, the class's line, slot 3).  Startup data only
+    return CheckCreateSections(block, fmt::format("character {} (a Full reset)", guid.GetCounter()), reason);
+}
+
+void ROWOWMod::AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, CharacterDatabaseTransaction trans) const
+{
+    // MW-DEV 18.27b (PLAN-1827b 3.2; Lane Core M1, N2): the head, with Midgard set up and offered (the keys CheckCreateSections ignores on).  A new
+    // character row carries AppendCreateRows' columns (guid, zeny, hair_style, hair_color); an existing one gets the head only.  Every identity's
+    // copy by one UPDATE on the character's identity set.  No memory: the character is offline; its next login reads the rows
+    if (IsEnabled == false)
+        return;
+    MWCreateClass const* cls = block.GetClass(MW_WORLD_MIDGARD);
+    std::vector<uint8> const* head = block.GetSection(MW_CREATE_SECTION_RAGNAROK);
+    if (cls == nullptr || head == nullptr || head->size() < 2 || sMWClassMgr->IsClassOffered(MWClassId(MW_WORLD_MIDGARD, cls->classId)) == false)
+        return;
+    ObjectGuid::LowType const lowGuid = guid.GetCounter();
+    uint32 const hairStyle = (*head)[0];
+    uint32 const hairColor = (*head)[1];
+    trans->Append("INSERT INTO `mod_rowow_identity_character` (`guid`, `zeny`, `hair_style`, `hair_color`) VALUES ({}, {}, {}, {}) "
+        "ON DUPLICATE KEY UPDATE `hair_style` = VALUES(`hair_style`), `hair_color` = VALUES(`hair_color`)", lowGuid, StartZeny, hairStyle, hairColor);
+    trans->Append("UPDATE `mod_rowow_identity` SET `hair_style` = {}, `hair_color` = {} WHERE {}", hairStyle, hairColor, GetCharacterIdentitySetSQL(lowGuid));
+    LOG_INFO("module.ROWOW", "ROWOWMod character {} Full reset: the head {}/{} written to the character row and its identities", lowGuid, hairStyle, hairColor);
+}
+
+void ROWOWMod::AppendCharacterServiceJobRemap(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder,
+    CharacterDatabaseTransaction trans) const
+{
+    // MW-DEV 18.27b 32-K5 (research 32 D1511; the Integrator 2026-12-21: kept, inside 18.27b): a Full reset that changes Midgard's gender moves the
+    // character's identities in a gendered job to the job of the new gender (Bard 19 / Dancer 20, Clown 4020 / Gypsy 4021, Baby Bard 4042 / Baby
+    // Dancer 4043), as rAthena's sex change does.  The stored gender is the state read's world-1 identity row; no row, no change
+    if (IsEnabled == false)
+        return;
+    MWCreateIdentity const* midgard = block.GetIdentity(MW_WORLD_MIDGARD);
+    if (midgard == nullptr || (midgard->gender != GENDER_MALE && midgard->gender != GENDER_FEMALE))
+        return;
+    int32 storedGender = -1;
+    if (PreparedQueryResult identities = holder.GetPreparedResult(MWCharacterServiceStateHolder::QUERY_IDENTITY))
+    {
+        do
+        {
+            Field* row = identities->Fetch();
+            if (row[0].Get<uint8>() == MW_WORLD_MIDGARD)
+                storedGender = row[1].Get<uint8>();
+        } while (identities->NextRow());
+    }
+    if (storedGender < 0 || storedGender == midgard->gender)
+        return;
+    bool const toFemale = midgard->gender == GENDER_FEMALE;
+    std::string const remap = toFemale == true ? "CASE `job` WHEN 19 THEN 20 WHEN 4020 THEN 4021 WHEN 4042 THEN 4043 ELSE `job` END" :
+        "CASE `job` WHEN 20 THEN 19 WHEN 4021 THEN 4020 WHEN 4043 THEN 4042 ELSE `job` END";
+    std::string const from = toFemale == true ? "19, 4020, 4042" : "20, 4021, 4043";
+    trans->Append("UPDATE `mod_rowow_identity` SET `job` = {} WHERE `job` IN ({}) AND {}", remap, from, GetCharacterIdentitySetSQL(guid.GetCounter()));
+    LOG_INFO("module.ROWOW", "ROWOWMod character {} Full reset: Midgard gender {} to {}: the gendered jobs ({}) remapped", guid.GetCounter(),
+        storedGender == GENDER_MALE ? "m" : "f", toFemale == true ? "f" : "m", from);
 }
 
 void ROWOWMod::AppendCreateRows(Player* newChar, CharacterDatabaseTransaction trans)

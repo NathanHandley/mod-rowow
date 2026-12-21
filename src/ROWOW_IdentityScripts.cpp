@@ -48,6 +48,7 @@
 #include "Tokenize.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+#include "MWCharacterService.h"
 
 #include "ROWOW.h"
 
@@ -653,6 +654,30 @@ public:
     void OnPlayerCreateSave(Player* newChar, CharacterDatabaseTransaction trans) override
     {
         ROWOW->AppendCreateRows(newChar, trans);
+    }
+
+    // MW-DEV 18.27b (PLAN-1827b 3; Lane Core APPROVED): Ragnarok's part of the character service (ROWOW_Identity.cpp).  The world thread; the
+    // character is offline.  A Full reset's Midgard part is checked as a creation's, its head written in the reset's transaction, and on a Midgard
+    // gender change the gendered jobs remapped (32-K5); section 17 of the state answer
+    bool CanMWCharacterService(uint32 /*accountId*/, ObjectGuid guid, uint8 /*type*/, CharacterCreateInfo const& info, std::string& reason) override
+    {
+        return ROWOW->CheckCharacterServiceSections(guid, info.GetMWCreate(), reason);
+    }
+
+    void OnMWCharacterService(ObjectGuid guid, uint8 /*type*/, CharacterCreateInfo const& info, CharacterDatabaseTransaction trans) override
+    {
+        ROWOW->AppendCharacterServiceRows(guid, info.GetMWCreate(), trans);
+    }
+
+    void OnMWCharacterServiceWithState(ObjectGuid guid, uint8 /*type*/, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder,
+        CharacterDatabaseTransaction trans) override
+    {
+        ROWOW->AppendCharacterServiceJobRemap(guid, info.GetMWCreate(), holder, trans);
+    }
+
+    void OnMWCharacterServiceState(MWCharacterServiceStateHolder const& /*holder*/, ObjectGuid guid, std::vector<MWStateSection>& sections) override
+    {
+        ROWOW->AppendCharacterServiceState(guid, sections);
     }
 
     void OnPlayerSendInitialPacketsBeforeAddToMap(Player* player, WorldPacket& /*data*/) override
