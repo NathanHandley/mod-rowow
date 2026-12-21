@@ -3917,7 +3917,9 @@ public:
     // (CheckCreateSections), written in its transaction (the character row and every identity's copy, by one UPDATE: Lane Core M1), and on a Midgard
     // gender change the gendered jobs remapped (32-K5, the Integrator 2026-12-21).  The world thread; the character is offline
     void RegisterCharacterServiceState() const; // Lane Core M-B1: (1, 17) for op 1's guard, once at startup, only while the module is on
-    void AppendCharacterServiceState(ObjectGuid guid, std::vector<MWStateSection>& sections) const;
+    static void RegisterCharacterStatements(); // CORE-MODSTMT: the module's prepared statements, from Addmod_rowowScripts (before the databases open)
+    void AddCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid) const;
+    void AppendCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections) const;
     bool CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, std::string& reason) const;
     void AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, CharacterDatabaseTransaction trans) const;
     void AppendCharacterServiceJobRemap(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder,

@@ -14,6 +14,10 @@
 //  You should have received a copy of the GNU General Public License
 //  along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+#include "StringFormat.h"
+
+#include "ROWOW.h"
+
 void AddROWOWWorldScripts();
 void AddROWOWCreatureScripts();
 void AddROWOWPlayerScripts();
@@ -39,6 +43,7 @@ void AddROWOWProgressionScripts(); // MW-DEV chunk 35-R1b (ROWOW_Progression.cpp
 
 void Addmod_rowowScripts()
 {
+    ROWOWMod::RegisterCharacterStatements(); // CORE-MODSTMT: before the databases open
     AddROWOWWorldScripts();
     AddROWOWCreatureScripts();
     AddROWOWPlayerScripts();

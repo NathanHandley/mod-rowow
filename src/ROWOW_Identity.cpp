@@ -3544,6 +3544,7 @@ namespace
     constexpr uint8 ROWOW_STATE_SECTION_ID = 17;          // SHARED: the character service's module state sections (the Integrator's Q-D5)
     constexpr uint8 ROWOW_STATE_SECTION_VERSION = 1;
     constexpr uint8 ROWOW_STATE_FLAG_ROW = 0x01;          // The character has a mod_rowow_identity_character row
+    CharacterDatabaseStatements StateHeadStatement = MW_MODULE_STATEMENT_NONE; // CORE-MODSTMT: section 17's read (RegisterCharacterStatements)
     // The character's identities (GetCharacterIdentityIDs(guid, false)'s set), as a subquery for one UPDATE in the service's transaction
     std::string GetCharacterIdentitySetSQL(ObjectGuid::LowType guid)
     {
@@ -3560,10 +3561,29 @@ void ROWOWMod::RegisterCharacterServiceState() const
         RegisterMWStateSection(MW_WORLD_MIDGARD, ROWOW_STATE_SECTION_ID, "mod-rowow");
 }
 
-void ROWOWMod::AppendCharacterServiceState(ObjectGuid guid, std::vector<MWStateSection>& sections) const
+void ROWOWMod::RegisterCharacterStatements()
 {
-    // MW-DEV 18.27b (PLAN-1827b 3.1): section 17, 4 bytes: u8 version, u8 flags, u8 hairStyle, u8 hairColor (the ids create section 2 writes)
-    if (IsEnabled == false)
+    // CORE-MODSTMT (PLAN-MODSTMT Rev 1): the module's own prepared statements, before the configuration is read, so whether the module is on or not
+    // (its tables exist either way: its SQL updates run anyway)
+    StateHeadStatement = RegisterMWModuleStatement("mod-rowow", "state head", "SELECT `hair_style`, `hair_color` FROM `mod_rowow_identity_character` "
+        "WHERE `guid` = ?", CONNECTION_ASYNC);
+}
+
+void ROWOWMod::AddCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid) const
+{
+    // CORE-MODSTMT: section 17's read, in the service's one async read (it was a blocking one on the world thread)
+    if (IsEnabled == false || IsMWModuleStatementReady(StateHeadStatement) == false)
+        return;
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(StateHeadStatement);
+    stmt->SetData(0, guid.GetCounter());
+    holder.AddModuleQuery(MW_WORLD_MIDGARD, ROWOW_STATE_SECTION_ID, stmt);
+}
+
+void ROWOWMod::AppendCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections) const
+{
+    // MW-DEV 18.27b (PLAN-1827b 3.1): section 17, 4 bytes: u8 version, u8 flags, u8 hairStyle, u8 hairColor (the ids create section 2 writes).  With its
+    // statement not ready there is no section, so op 1's guard refuses rather than let defaults be written over what is stored
+    if (IsEnabled == false || IsMWModuleStatementReady(StateHeadStatement) == false)
         return;
     // The rig's guard case (B4): the section left out, only with MW.TestTools.Enable
     if (sMWSelfTest->IsTestToolsEnabled() == true && sConfigMgr->GetOption<bool>("ROWOW.Test.DropStateSection", false, false) == true)
@@ -3572,13 +3592,12 @@ void ROWOWMod::AppendCharacterServiceState(ObjectGuid guid, std::vector<MWStateS
             uint32(ROWOW_STATE_SECTION_ID));
         return;
     }
-    uint32 const startMSTime = getMSTime();
     MWStateSection section;
     section.id = ROWOW_STATE_SECTION_ID;
     section.bytes.assign(4, 0);
     section.bytes[0] = ROWOW_STATE_SECTION_VERSION;
     uint32 rows = 0;
-    if (QueryResult result = CharacterDatabase.Query("SELECT `hair_style`, `hair_color` FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid.GetCounter()))
+    if (PreparedQueryResult result = holder.GetModuleResult(MW_WORLD_MIDGARD, ROWOW_STATE_SECTION_ID))
     {
         rows = 1;
         Field* fields = result->Fetch();
@@ -3587,8 +3606,7 @@ void ROWOWMod::AppendCharacterServiceState(ObjectGuid guid, std::vector<MWStateS
         section.bytes[3] = fields[1].Get<uint8>();
     }
     sections.push_back(std::move(section));
-    LOG_DEBUG("module.ROWOW", "ROWOWMod character {} state answer: section {} from {} character rows in {} ms", guid.GetCounter(), uint32(ROWOW_STATE_SECTION_ID),
-        rows, getMSTimeDiff(startMSTime, getMSTime()));
+    LOG_DEBUG("module.ROWOW", "ROWOWMod character {} state answer: section {} from {} character rows", guid.GetCounter(), uint32(ROWOW_STATE_SECTION_ID), rows);
 }
 
 bool ROWOWMod::CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, std::string& reason) const

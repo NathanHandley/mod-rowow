@@ -676,9 +676,14 @@ public:
         ROWOW->AppendCharacterServiceJobRemap(guid, info.GetMWCreate(), holder, trans);
     }
 
-    void OnMWCharacterServiceState(MWCharacterServiceStateHolder const& /*holder*/, ObjectGuid guid, std::vector<MWStateSection>& sections) override
+    void OnMWCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid) override
     {
-        ROWOW->AppendCharacterServiceState(guid, sections);
+        ROWOW->AddCharacterServiceStateQuery(holder, guid);
+    }
+
+    void OnMWCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections) override
+    {
+        ROWOW->AppendCharacterServiceState(holder, guid, sections);
     }
 
     void OnPlayerSendInitialPacketsBeforeAddToMap(Player* player, WorldPacket& /*data*/) override
