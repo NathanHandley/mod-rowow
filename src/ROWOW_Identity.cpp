@@ -22,6 +22,7 @@
 #include "MWSelfTest.h"
 #include "Config.h"
 #include "MWCurrencies.h"
+#include "MWWorldTeleport.h"
 #include "Bag.h"
 #include "Chat.h"
 #include "DBCStores.h"
@@ -2467,6 +2468,8 @@ bool ROWOWMod::IsSpellKeptInROForm(SpellInfo const* spellInfo) const
         return true;
     if (IsROCompanionPetSpell(spellInfo) == true)
         return true;
+    if (MWWorldTeleport::IsTeleportSpell(spellInfo->Id) == true)
+        return true; // MW-DEV 18.26: the per-world teleports, the ways out of Midgard to a chosen world
     return spellInfo->HasEffect(SPELL_EFFECT_LANGUAGE);
 }
 
