@@ -4727,45 +4727,51 @@ void ROWOWMod::SendROFormClientSpellsAndActions(Player* player, ROWOWIdentity co
             SendQuietSpellChange(player, spellID, false);
 }
 
+void ROWOWMod::CollectIdentitySkillSpells(ROWOWIdentity const& identity, std::vector<uint32>& own, std::vector<uint32>& lent) const
+{
+    own.clear();
+    lent.clear();
+    // Each level 1..n of a skill whose spell is in the store (a lower level can be picked, as in RO)
+    auto addLevels = [this](std::vector<uint32>& out, uint16 skillID, uint16 skillLevel)
+    {
+        if (ROWOWSkill const* skill = GetSkill(skillID))
+            for (uint16 level = 1; level <= skillLevel && level <= skill->SpellIDsByLevel.size(); level++)
+                if (skill->SpellIDsByLevel[level - 1] != 0 && sSpellMgr->GetSpellInfo(skill->SpellIDsByLevel[level - 1]) != nullptr)
+                    out.push_back(skill->SpellIDsByLevel[level - 1]);
+    };
+    // Own: every learned skill on the tree it may use; the skills it has for now (a spirit link's, its equipment's); the skill Plagiarism copied
+    for (auto const& levelBySkillID : identity.SkillLevelsByID)
+        if (identity.TreeSkillIDs.find(levelBySkillID.first) != identity.TreeSkillIDs.end())
+            addLevels(own, levelBySkillID.first, levelBySkillID.second);
+    for (std::map<uint16, uint16> const* tempSkills : { &identity.TempSkillLevelsByID, &identity.ItemSkillLevelsByID })
+        for (auto const& levelBySkillID : *tempSkills)
+            addLevels(own, levelBySkillID.first, levelBySkillID.second);
+    if (identity.CloneSkillID != 0)
+        addLevels(own, identity.CloneSkillID, identity.CloneSkillLevel);
+    // MW-DEV chunk 31-B23 (B23-PLAN 6.3): the attached lent part's learned skills, each level up to its own
+    if (IsLentAttached(identity) == true)
+        for (auto const& levelBySkillID : identity.LentSkillLevelsByID)
+            addLevels(lent, levelBySkillID.first, levelBySkillID.second);
+    for (std::vector<uint32>* list : { &own, &lent })
+    {
+        std::sort(list->begin(), list->end());
+        list->erase(std::unique(list->begin(), list->end()), list->end());
+    }
+}
+
 void ROWOWMod::GrantIdentitySkillSpells(Player* player, ROWOWIdentity& identity)
 {
-    // In the form, the spells of every learned level of each skill on the tree it may use (a lower level can be picked, as in RO), learned
-    // as temporary spells so they're never saved with the character's own.  Each is only learned and forgotten as that changes: forgetting
-    // a spell takes off its auras.  The client is told quietly
+    // In the form, the spells of every learned level of each skill (CollectIdentitySkillSpells: own and lent in one list, sorted and unique: a skill
+    // in both trees gives one set of spells up to the higher level; a second call would take away the other's shared spells), learned as temporary
+    // spells so they're never saved with the character's own.  Each is only learned and forgotten as that changes: forgetting a spell takes off its
+    // auras.  The client is told quietly
     std::vector<uint32> spellIDs;
+    std::vector<uint32> ownIDs;
+    std::vector<uint32> lentIDs;
     if (identity.IsInForm == true)
     {
-        for (auto const& levelBySkillID : identity.SkillLevelsByID)
-        {
-            ROWOWSkill const* skill = GetSkill(levelBySkillID.first);
-            if (skill == nullptr || identity.TreeSkillIDs.find(levelBySkillID.first) == identity.TreeSkillIDs.end())
-                continue;
-            for (uint16 level = 1; level <= levelBySkillID.second && level <= skill->SpellIDsByLevel.size(); level++)
-                if (skill->SpellIDsByLevel[level - 1] != 0 && sSpellMgr->GetSpellInfo(skill->SpellIDsByLevel[level - 1]) != nullptr)
-                    spellIDs.push_back(skill->SpellIDsByLevel[level - 1]);
-        }
-        // The skills it has for now (a spirit link's, its equipment's), each level up to that one
-        for (std::map<uint16, uint16> const* tempSkills : { &identity.TempSkillLevelsByID, &identity.ItemSkillLevelsByID })
-            for (auto const& levelBySkillID : *tempSkills)
-                if (ROWOWSkill const* tempSkill = GetSkill(levelBySkillID.first))
-                    for (uint16 level = 1; level <= levelBySkillID.second && level <= tempSkill->SpellIDsByLevel.size(); level++)
-                        if (tempSkill->SpellIDsByLevel[level - 1] != 0 && sSpellMgr->GetSpellInfo(tempSkill->SpellIDsByLevel[level - 1]) != nullptr)
-                            spellIDs.push_back(tempSkill->SpellIDsByLevel[level - 1]);
-        // MW-DEV chunk 31-B23 (B23-PLAN 6.3): the attached lent part's learned skills, each level up to its own, in the same one list (sorted and unique
-        // below: a skill in both trees gives one set of spells up to the higher level; a second call would take away the other's shared spells)
-        if (IsLentAttached(identity) == true)
-            for (auto const& levelBySkillID : identity.LentSkillLevelsByID)
-                if (ROWOWSkill const* lentSkill = GetSkill(levelBySkillID.first))
-                    for (uint16 level = 1; level <= levelBySkillID.second && level <= lentSkill->SpellIDsByLevel.size(); level++)
-                        if (lentSkill->SpellIDsByLevel[level - 1] != 0 && sSpellMgr->GetSpellInfo(lentSkill->SpellIDsByLevel[level - 1]) != nullptr)
-                            spellIDs.push_back(lentSkill->SpellIDsByLevel[level - 1]);
-        // The skill Plagiarism copied, each level up to the copied one
-        if (ROWOWSkill const* cloneSkill = GetSkill(identity.CloneSkillID))
-            for (uint16 level = 1; level <= identity.CloneSkillLevel && level <= cloneSkill->SpellIDsByLevel.size(); level++)
-                if (cloneSkill->SpellIDsByLevel[level - 1] != 0 && sSpellMgr->GetSpellInfo(cloneSkill->SpellIDsByLevel[level - 1]) != nullptr)
-                    spellIDs.push_back(cloneSkill->SpellIDsByLevel[level - 1]);
-        std::sort(spellIDs.begin(), spellIDs.end());
-        spellIDs.erase(std::unique(spellIDs.begin(), spellIDs.end()), spellIDs.end());
+        CollectIdentitySkillSpells(identity, ownIDs, lentIDs);
+        std::set_union(ownIDs.begin(), ownIDs.end(), lentIDs.begin(), lentIDs.end(), std::back_inserter(spellIDs));
     }
     for (uint32 spellID : identity.SkillSpellIDs)
     {
@@ -4782,7 +4788,17 @@ void ROWOWMod::GrantIdentitySkillSpells(Player* player, ROWOWIdentity& identity)
         SendQuietSpellChange(player, spellID, true);
     }
     identity.SkillSpellIDs = spellIDs;
+    // MW-DEV 75d (PLAN-75d 3, Lane Core M1): 0x560's owners follow the two shares.  The set's own changes mark through the core's _addSpell and
+    // removeSpell; a share that changes with the same set (a lent part attaching or detaching over skills the body already has: mask 1 to 1+2, or a
+    // tree change moving a skill between own and lent) is marked here
+    if (ownIDs != identity.OwnSkillSpellIDs || lentIDs != identity.LentSkillSpellIDs)
+    {
+        identity.OwnSkillSpellIDs = std::move(ownIDs);
+        identity.LentSkillSpellIDs = std::move(lentIDs);
+        player->MarkSpellOwnersChanged();
+    }
 }
+
 
 bool ROWOWMod::IsIdentitySkillSpell(Player* player, uint32 spellID) const
 {

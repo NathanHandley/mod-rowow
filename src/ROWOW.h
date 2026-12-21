@@ -2416,6 +2416,10 @@ struct ROWOWIdentity : public DataMap::Base
     uint16 CloneSkillID = 0; // cloneskill_idx: the skill Plagiarism copied (SKILL_FLAG_PLAGIARIZED, from CLONE_SKILL while it knows Plagiarism)
     uint16 CloneSkillLevel = 0; // ... and its level (CLONE_SKILL_LV, at most Plagiarism's)
     std::vector<uint32> SkillSpellIDs; // The learned skills' spells, which the character knows while in the form
+    // MW-DEV 75d (PLAN-75d 2, Lane Core M1): the two shares of SkillSpellIDs, sorted, empty out of the form: the body's own (its tree, its temporary,
+    // item and Plagiarism skills) and the attached lent part's (31-B23).  A spell in both is in both.  0x560 owners (GetSeatedAbilities) read them
+    std::vector<uint32> OwnSkillSpellIDs;
+    std::vector<uint32> LentSkillSpellIDs;
     std::string SentSkillsMessage; // What the client's RO interface was last told of the skills
     ROWOWScriptVariables Variables; // Its character variables (rAthena's char_reg_num and char_reg_str, mod_rowow_identity_variable), like
                                     // jobchange_level and the NPC scripts' quest variables; saved when ChangedElements has any
@@ -4318,6 +4322,10 @@ public:
     void RefreshIdentitySkills(Player* player, ROWOWIdentity& identity); // The tree, then the skill spells the form knows
     void GrantIdentitySkillSpells(Player* player, ROWOWIdentity& identity); // The learned skills' spells while in the form, none otherwise
     bool IsIdentitySkillSpell(Player* player, uint32 spellID) const; // A spell of a skill the form knows
+    // MW-DEV 75d (PLAN-75d 2): the skill spells the identity would know in the form, whether it is in it or not: own (its tree's learned levels, its
+    // temporary, item and Plagiarism skills) and lent (the attached lent part's tree, IsLentAttached); each sorted and unique.  Memory only, const:
+    // GrantIdentitySkillSpells grants own + lent in the form, and the Midgard handler's GetSeatedAbilities answers from the same rule
+    void CollectIdentitySkillSpells(ROWOWIdentity const& identity, std::vector<uint32>& own, std::vector<uint32>& lent) const;
     // The skill window's tree (ROWOWSKILLS).  MW-DEV chunk 35-R1b (35R1b-PLAN 2.3; B23-PLAN 8.1 plans the same argument): prefix ROWOW_SKILL_VIEW_PREFIX
     // sends a read-only tree (a scratch identity's) under its own prefix, which FrameXML's spell book and the addon's live tree never read; only the live
     // prefix marks the Progression summary (design check N1)
