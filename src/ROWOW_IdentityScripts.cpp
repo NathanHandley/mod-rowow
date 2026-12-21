@@ -1878,7 +1878,7 @@ public:
     }
 };
 
-// The world travel spell: 8 seconds to the RO world (where the identity last left it, or the training ground for a new one), or back
+// The world travel spell: 10 seconds to the RO world (where the identity last left it, or the training ground for a new one), or back
 // to where the character came from.  The form follows the arrival (ROWOW_IdentityPlayerScript::OnPlayerMapChanged)
 class ROWOW_WorldTravelSpellScript : public SpellScript
 {
