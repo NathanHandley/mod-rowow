@@ -3518,6 +3518,14 @@ namespace
     }
 }
 
+void ROWOWMod::RegisterCharacterServiceState() const
+{
+    // MW-DEV 18.27b (Lane Core M-B1, C4): Midgard's section is registered for op 1's guard in the commit that ships it, and only while the module is
+    // on (off: no section, so no guard: Q-B2).  A .reload that turns the module off leaves it registered until the restart (C2: the safe direction)
+    if (IsEnabled == true)
+        RegisterMWStateSection(MW_WORLD_MIDGARD, ROWOW_STATE_SECTION_ID, "mod-rowow");
+}
+
 void ROWOWMod::AppendCharacterServiceState(ObjectGuid guid, std::vector<MWStateSection>& sections) const
 {
     // MW-DEV 18.27b (PLAN-1827b 3.1): section 17, 4 bytes: u8 version, u8 flags, u8 hairStyle, u8 hairColor (the ids create section 2 writes)
