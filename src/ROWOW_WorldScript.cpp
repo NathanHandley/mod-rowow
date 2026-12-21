@@ -47,6 +47,7 @@ public:
             ROWOW->RegisterClassHandler(); // MW-DEV stage 10 chunk 10.3: the Ragnarok classes' world handler (ROWOW_ClassHandler.cpp)
             ROWOW->RegisterHomunculusGuardian(); // MW-DEV4 RO-QUEUE 21a: summon properties 6991, the homunculus's module guardian row (before Freeze)
             ROWOW->RegisterAppearanceHandler(); // MW-DEV4 chunk 66g-1: world 1's appearance handler (ROWOW_Appearance.cpp), so RO items are learned
+            ROWOW->RegisterIdentityLookProvider(); // MW-DEV4 29-L O1: the character's look at an Ability Link's trigger (ROWOW_WorldIdentity.cpp)
         }
     }
 

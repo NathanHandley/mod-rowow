@@ -2280,6 +2280,10 @@ struct ROWOWWorldIdentityState : public DataMap::Base
     // 1832-DESIGN-CHECK S0: what RefreshWorldIdentityLook last showed, for readers on any thread of the map (GetShownWorldIdentity: no create, no query)
     uint8 ShownWorld = ROWOW_WORLD_NONE;
     uint8 ShownIdentity = ROWOW_WORLD_IDENTITY_WARCRAFT;
+    // MW-DEV4 29-L O1 (D1222, PLAN-C8 Rev 1): the identity shown in the pick's place for an Ability Link's trigger (ROWOW_WORLD_IDENTITY_COUNT: none), and
+    // when it ends by itself should the core never end it (GameTime ms).  Memory only: the pick is neither changed nor saved, nor is the client told
+    uint8 AssumedIdentity = ROWOW_WORLD_IDENTITY_COUNT;
+    uint64 AssumedUntilMS = 0;
     // MW-DEV4 chunk 18.32b (D749, D37): the viewer setting "Hide other worlds' identities" (mod_rowow_world_identity_hide; no row is off), read with
     // the picks.  Read by OnPatchValuesUpdate on the map thread for the viewer, which is on the wearer's map; written only by .identity hideothers
     // (the world thread, the maps idle)
@@ -3483,6 +3487,12 @@ public:
     void CheckWorldIdentityAtStartup() const; // OnStartup: the mode table's state read (its error line, if missing), and one line for the CoH form body call (1832-REVIEW N5)
     char const* GetWorldIdentityLockText(char lock) const;
     bool IsWorldIdentityHeldBack(Player const* player) const; // In a battleground or arena: the Warcraft identity is shown whatever was picked
+    // MW-DEV4 29-L O1: the core's look provider (MWIdentityLook.h), an identity assumed for an Ability Link's trigger.  The player's own thread
+    void RegisterIdentityLookProvider(); // OnAfterConfigLoad(reload = false), the module on
+    bool IsAssumedIdentityHeldBack(Player const* player) const; // In a physical battleground or arena; an astral one holds only the pick
+    bool IsIdentityLookHeld(Player* player, uint8 mwWorld, uint8& shownWorld, std::string& why);
+    void AssumeIdentityLook(Player* player, uint8 mwWorld, uint32 backstopInMS);
+    void RestoreIdentityLook(Player* player);
     bool HasByHandLook(Player const* player) const; // A transform no identity put on (a guise spell, a polymorph): it shows over the identity's look
     void OnEverQuestIdentityLookHidden(Player* player); // The identity's EverQuest look was put on: mod-everquest's faction reactions made right again
     void RefreshEverQuestIdentityLookDisplay(Player* player); // The EverQuest look's display taken back from whatever set another under it (the core, at every arrival)
