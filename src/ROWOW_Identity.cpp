@@ -3550,7 +3550,9 @@ namespace
     constexpr uint8 ROWOW_STATE_FLAG_ROW = 0x01;          // The character has a mod_rowow_identity_character row
     CharacterDatabaseStatements StateHeadStatement = MW_MODULE_STATEMENT_NONE; // CORE-MODSTMT: section 17's read (RegisterCharacterStatements)
     constexpr uint8 ROWOW_STATE_OLD_JOB_TAG = 1;          // MW-DEV 18.27 old profiles: its key among the module's queries of the state read (no section id)
+    constexpr uint8 ROWOW_STATE_LOOK_JOB_TAG = 2;         // MW-DEV4 T1316: StateLookJobStatement's key (no section id)
     CharacterDatabaseStatements StateOldJobStatement = MW_MODULE_STATEMENT_NONE;
+    CharacterDatabaseStatements StateLookJobStatement = MW_MODULE_STATEMENT_NONE; // MW-DEV4 T1316
     // The character's identities (GetCharacterIdentityIDs(guid, false)'s set), as a subquery for one UPDATE in the service's transaction
     std::string GetCharacterIdentitySetSQL(ObjectGuid::LowType guid)
     {
@@ -3580,6 +3582,12 @@ void ROWOWMod::RegisterCharacterStatements()
         "`mod_rowow_identity_variable` v ON v.`guid` = i.`guid` AND LOWER(v.`name`) = 'advjob' AND v.`index` = 0 WHERE i.`guid` = COALESCE((SELECT s.`identity` FROM "
         "`mod_rowow_identity_slot` s WHERE s.`guid` = ? AND s.`slot` = COALESCE((SELECT c.`slot` FROM `mod_rowow_identity_character` c WHERE c.`guid` = ?), 1)), ?) "
         "AND NOT EXISTS (SELECT 1 FROM `mod_rowow_class_identity` l WHERE l.`guid` = ?)", CONNECTION_ASYNC);
+    // MW-DEV4 T1316: the jobs a service's look may show (AppendCharacterServiceLook): each linked class's made identity's, and as class 0 the job picked
+    // to be shown, while the character has been it (GetIdentityLookJob's rule)
+    StateLookJobStatement = RegisterMWModuleStatement("mod-rowow", "state look job", "SELECT CAST(l.`class_id` AS UNSIGNED), CAST(i.`job` AS UNSIGNED) FROM "
+        "`mod_rowow_class_identity` l JOIN `mod_rowow_identity` i ON i.`guid` = l.`identity` WHERE l.`guid` = ? UNION ALL SELECT 0, CAST(c.`sprite_job` AS UNSIGNED) "
+        "FROM `mod_rowow_identity_character` c JOIN `mod_rowow_identity_job_history` h ON h.`guid` = c.`guid` AND h.`job` = c.`sprite_job` WHERE c.`guid` = ? AND "
+        "c.`sprite_job` >= 0", CONNECTION_ASYNC);
 }
 
 void ROWOWMod::AddCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid) const
@@ -3590,6 +3598,13 @@ void ROWOWMod::AddCharacterServiceStateQuery(MWCharacterServiceStateHolder& hold
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(StateHeadStatement);
     stmt->SetData(0, guid.GetCounter());
     holder.AddModuleQuery(MW_WORLD_MIDGARD, ROWOW_STATE_SECTION_ID, stmt);
+    if (IsMWModuleStatementReady(StateLookJobStatement) == true) // MW-DEV4 T1316
+    {
+        stmt = CharacterDatabase.GetPreparedStatement(StateLookJobStatement);
+        stmt->SetData(0, guid.GetCounter());
+        stmt->SetData(1, guid.GetCounter());
+        holder.AddModuleQuery(MW_WORLD_MIDGARD, ROWOW_STATE_LOOK_JOB_TAG, stmt);
+    }
     if (IsMWModuleStatementReady(StateOldJobStatement) == false)
         return;
     stmt = CharacterDatabase.GetPreparedStatement(StateOldJobStatement);
@@ -3738,6 +3753,63 @@ void ROWOWMod::AppendCharacterServiceJobRemap(ObjectGuid guid, MWCreateBlock con
         storedGender == GENDER_MALE ? "m" : "f", toFemale == true ? "f" : "m", from);
 }
 
+void ROWOWMod::AppendCharacterServiceLook(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder,
+    CharacterDatabaseTransaction trans) const
+{
+    // MW-DEV4 T1316 B2: a Full reset or Race change with Midgard set up and offered (AppendCharacterServiceRows' keys).  The job shown next: the one picked
+    // to be shown, else the picked class's linked identity's, else that of the identity from before the links when it is on the class's line (the class
+    // adopts it), else a new Novice.  A gendered job without a body in the new gender is the other gender's (AppendCharacterServiceJobRemap)
+    if (IsEnabled == false || IsLookSnapshotReady == false)
+        return;
+    MWCreateClass const* cls = block.GetClass(MW_WORLD_MIDGARD);
+    MWCreateIdentity const* midgard = block.GetIdentity(MW_WORLD_MIDGARD);
+    std::vector<uint8> const* head = block.GetSection(MW_CREATE_SECTION_RAGNAROK);
+    if (cls == nullptr || midgard == nullptr || head == nullptr || head->size() < 2 || sMWClassMgr->IsClassOffered(MWClassId(MW_WORLD_MIDGARD, cls->classId)) == false)
+        return;
+    bool const isMale = midgard->gender == GENDER_MALE;
+    auto toShown = [this, isMale](uint16 jobID) -> int32
+    {
+        for (uint16 candidate : { jobID, uint16(jobID == 19 || jobID == 4020 || jobID == 4042 ? jobID + 1 : (jobID == 20 || jobID == 4021 || jobID == 4043 ? jobID - 1 : jobID)) })
+            if (HasJobIllusion(GetJob(candidate), isMale) == true)
+                return candidate;
+        return -1;
+    };
+    int32 pickedJobID = -1;
+    int32 classJobID = -1;
+    if (PreparedQueryResult rows = holder.GetModuleResult(MW_WORLD_MIDGARD, ROWOW_STATE_LOOK_JOB_TAG))
+    {
+        do
+        {
+            Field* row = rows->Fetch();
+            uint32 const classID = uint32(row[0].Get<uint64>());
+            if (classID == 0)
+                pickedJobID = toShown(uint16(row[1].Get<uint64>()));
+            else if (classID == cls->classId)
+                classJobID = toShown(uint16(row[1].Get<uint64>()));
+        } while (rows->NextRow());
+    }
+    if (classJobID < 0)
+    {
+        if (PreparedQueryResult old = holder.GetModuleResult(MW_WORLD_MIDGARD, ROWOW_STATE_OLD_JOB_TAG))
+        {
+            Field* row = old->Fetch();
+            ROWOWIdentityFacts facts;
+            facts.IsMade = true;
+            facts.JobID = row[0].Get<uint16>();
+            facts.BaseLevel = row[1].Get<uint8>();
+            facts.AdvJobID = row[2].IsNull() == true ? 0 : uint32(std::clamp<int64>(row[2].Get<int64>(), 0, int64(0xFFFFFFFF)));
+            int32 step = -1;
+            uint16 memoClassID = 0;
+            bool isMemoContradicted = false;
+            std::vector<uint16> const lines = GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
+            if (std::find(lines.begin(), lines.end(), cls->classId) != lines.end())
+                classJobID = toShown(facts.JobID);
+        }
+    }
+    int32 const jobID = pickedJobID >= 0 ? pickedJobID : classJobID;
+    AppendOfflineLookSnapshot(guid.GetCounter(), jobID >= 0 ? uint16(jobID) : uint16(ROWOW_JOB_NOVICE), jobID < 0, midgard->gender, (*head)[0], (*head)[1], trans);
+}
+
 void ROWOWMod::AppendCreateRows(Player* newChar, CharacterDatabaseTransaction trans)
 {
     // MW-DEV chunk 18.6 (18.6-PLAN 2.2): a creation that passed CheckCreateSections with world 1 set up, right after the new character's SaveToDB and
@@ -3774,7 +3846,7 @@ void ROWOWMod::AppendCreateRows(Player* newChar, CharacterDatabaseTransaction tr
         hairColor);
     uint32 const linkedAt = uint32(GameTime::GetGameTime().count());
     ObjectGuid::LowType const identityID = AppendCreationClassLink(guid, cls->classId, linkedAt, trans);
-    AppendCreationLookSnapshot(guid, midgard->gender, uint8(hairStyle), uint8(hairColor), trans); // MW-DEV4 T1316 B2: its sprite in the character list from now on
+    AppendOfflineLookSnapshot(guid, ROWOW_JOB_NOVICE, true, midgard->gender, uint8(hairStyle), uint8(hairColor), trans); // MW-DEV4 T1316 B2: its sprite in the character list from now on
     // Logged before the commit: "written with" the creation, which may still not commit (then nothing exists)
     LOG_INFO("module.ROWOW", "{} ({}): Ragnarok rows written with the creation: class {} {}, identity {} (head {}/{}, Midgard {}, zeny {}); made at its first arrival",
         newChar->GetName(), guid, cls->classId, sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, cls->classId)), identityID, hairStyle, hairColor,

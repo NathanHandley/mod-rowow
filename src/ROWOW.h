@@ -2286,6 +2286,9 @@ struct ROWOWWorldIdentityState : public DataMap::Base
     // when it ends by itself should the core never end it (GameTime ms).  Memory only: the pick is neither changed nor saved, nor is the client told
     uint8 AssumedIdentity = ROWOW_WORLD_IDENTITY_COUNT;
     uint64 AssumedUntilMS = 0;
+    // MW-DEV4 T1316 B3: the Midgard class a character service picked (0 none), read once, only while the core holds picks to land (HasPendingServicePicks)
+    bool IsServicePickRead = false;
+    uint16 ServicePickClassID = 0;
     // MW-DEV4 chunk 18.32b (D749, D37): the viewer setting "Hide other worlds' identities" (mod_rowow_world_identity_hide; no row is off), read with
     // the picks.  Read by OnPatchValuesUpdate on the map thread for the viewer, which is on the wearer's map; written only by .identity hideothers
     // (the world thread, the maps idle)
@@ -3144,9 +3147,13 @@ public:
     uint32 GetMidgardLookKey(ItemTemplate const* proto, uint8 slot) const; // 66g-1's look key (E4), one rule for the handler and the snapshot; 0 for none
     static uint16 GetMidgardLookViewKey(uint32 lookKey, uint8 slot); // The snapshot's u16 view of a look key
     bool BuildLookSnapshot(Player* player, std::vector<uint8>& bytes, std::string& reason); // False (with the reason) when there is no body to draw
-    // MW-DEV4 T1316 B2: the v1 bytes of a character just created with a Ragnarok class (a Novice with this head and the start weapon), before any login
-    bool BuildCreationLookSnapshot(uint8 sex, uint8 hairStyle, uint8 hairColor, std::vector<uint8>& bytes, std::string& reason) const;
-    void AppendCreationLookSnapshot(ObjectGuid::LowType guid, uint8 sex, uint8 hairStyle, uint8 hairColor, CharacterDatabaseTransaction trans) const; // ... in the creation's transaction
+    // MW-DEV4 T1316 B2: the v1 bytes of a character that is not in the world: a job's body with this head, and the start weapon when its identity is
+    // still to be made (isNew).  AppendOfflineLookSnapshot writes them in the creation's or the character service's transaction
+    bool BuildOfflineLookSnapshot(uint16 jobID, bool isNew, uint8 sex, uint8 hairStyle, uint8 hairColor, std::vector<uint8>& bytes, std::string& reason) const;
+    void AppendOfflineLookSnapshot(ObjectGuid::LowType guid, uint16 jobID, bool isNew, uint8 sex, uint8 hairStyle, uint8 hairColor,
+        CharacterDatabaseTransaction trans) const;
+    // A Full reset or Race change with Midgard set up: the picked class's look with the new head and gender, until the next Midgard session writes its own
+    void AppendCharacterServiceLook(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder, CharacterDatabaseTransaction trans) const;
     static bool IsLookSnapshotValid(std::vector<uint8> const& bytes); // 62 bytes, version 1, 6 slots of 8
     bool IsLookSnapshotReady = false; // The table exists (CheckLookSnapshotTable at startup); off, nothing is written or read
     void CheckLookSnapshotTable(); // At startup: one error line and the feature off without mod_rowow_look_snapshot
@@ -3528,6 +3535,7 @@ public:
     // MW-DEV4 T1316 B3: on an RO map out of the form with the form still to come (the core's arrival repair seats the Ragnarok class seconds after a
     // login by world): the body on foot of the identity that repair will put in use.  0 when no Ragnarok class can be seated.  Memory only
     uint32 GetComingFormLookSpellID(Player* player);
+    uint16 GetComingIdentityJobID(Player* player, ROWOWIdentity const& identity, uint16 classID); // ... its job: the linked identity's, the one it will adopt, else a Novice
     uint32 GetOutfitOption(Player* player); // The outfit options (ROWOW_OPTION_COSTUME's) of the statuses of the save slot in use: on now in the form, kept while out of it
     std::string GetOutfitIllusionJobKey(Player* player); // The mod_rowow_illusion JobKey of the outfit shown (wedding, xmas, summer), "" with none or no body for it
     uint32 GetOutfitIllusionSpellID(Player* player); // Its illusion spell in the character's gender, 0 with none
