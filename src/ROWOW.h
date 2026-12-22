@@ -3872,6 +3872,17 @@ public:
         BattleSimulationScope(BattleSimulationScope const&) = delete;
         BattleSimulationScope& operator=(BattleSimulationScope const&) = delete;
     };
+    // MW-DEV T1314 (ROWOW_MetaLink.cpp): the Link keystones' Ragnarok part.  MetaAreaHarmScope: the statuses given inside come from an area, which 71
+    // Spreading Misery doesn't spread
+    struct MetaAreaHarmScope
+    {
+        MetaAreaHarmScope();
+        ~MetaAreaHarmScope();
+        MetaAreaHarmScope(MetaAreaHarmScope const&) = delete;
+        MetaAreaHarmScope& operator=(MetaAreaHarmScope const&) = delete;
+    };
+    void MetaNoteHarm(Unit* src, Unit* bl, int32 type) const;
+    static void RegisterMetaLinkHooks();
     bool MetaMechHeld(Unit const* unit, MWMetaStat stat) const;
     int32 MetaMechParam(MWMetaStat stat, char const* name, int32 fallback) const;
     bool IsMetaHarmfulSkill(uint16 skillID) const; // a damage skill: not NoDamage, not support; at an enemy, the ground or around (Q2, Grid v2)

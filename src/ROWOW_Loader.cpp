@@ -44,6 +44,7 @@ void AddROWOWProgressionScripts(); // MW-DEV chunk 35-R1b (ROWOW_Progression.cpp
 void Addmod_rowowScripts()
 {
     ROWOWMod::RegisterCharacterStatements(); // CORE-MODSTMT: before the databases open
+    ROWOWMod::RegisterMetaLinkHooks(); // MW-DEV T1314: the Link keystones' Ragnarok part
     AddROWOWWorldScripts();
     AddROWOWCreatureScripts();
     AddROWOWPlayerScripts();
