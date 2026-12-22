@@ -15,7 +15,8 @@
 //  along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 // MW-DEV4 chunk 18.16 (RO-QUEUE row 15; Integrator ruling 2026-12-15, Lane Two's SCOPE-D4 "18.16 Midgard look v1"): the Midgard look snapshot.  The
-// look of a character's Ragnarok body as last seen in a MIDGARD session (the RO form on, on an RO map), kept in mod_rowow_look_snapshot and sent in
+// look of a character's Ragnarok body as last seen in a MIDGARD session (the RO form on, on an RO map; MW-DEV4 T1316: until the first one, the
+// one its creation or a character service described, AppendOfflineLookSnapshot), kept in mod_rowow_look_snapshot and sent in
 // the framed character list as looks[guidLow][MW_WORLD_MIDGARD] (never another world's entry), so Lane Two's character select (18.15f-3) can draw it.
 //
 // The bytes (v1, 62, little endian):
@@ -224,6 +225,90 @@ bool ROWOWMod::BuildLookSnapshot(Player* player, std::vector<uint8>& bytes, std:
         PutU32(bytes, itemEntry);
     }
     return bytes.size() == ROWOWLookSnapshotBytes;
+}
+
+bool ROWOWMod::BuildOfflineLookSnapshot(uint16 jobID, bool isNew, uint8 sex, uint8 hairStyle, uint8 hairColor, std::vector<uint8>& bytes,
+    std::string& reason) const
+{
+    // MW-DEV4 T1316 B2: what the character's next Midgard save would write (BuildLookSnapshot), from the startup data only.  An identity made at its first
+    // arrival (isNew) is a Novice (InitNewIdentity) whatever its class, wearing StartItems: only the start weapon shows in v1's six slots and on the
+    // body.  A made one's gear is not read here (its next Midgard session writes it)
+    bytes.clear();
+    ROWOWJob const* job = GetJob(jobID);
+    if (job == nullptr || (sex != GENDER_MALE && sex != GENDER_FEMALE))
+    {
+        reason = job == nullptr ? Acore::StringFormat("no job {}", jobID) : Acore::StringFormat("gender {} is neither 0 nor 1", uint32(sex));
+        return false;
+    }
+    auto illusionSpellIter = IllusionSpellIDsByJobKey.find(GetIllusionJobKey(job->IllusionJobKey, sex == GENDER_MALE));
+    auto illusionIter = illusionSpellIter != IllusionSpellIDsByJobKey.end() ? IllusionsBySpellID.find(illusionSpellIter->second) : IllusionsBySpellID.end();
+    if (illusionIter == IllusionsBySpellID.end())
+    {
+        reason = Acore::StringFormat("job {} has no illusion in gender {}", job->JobID, uint32(sex));
+        return false;
+    }
+    ROWOWIllusion const& illusion = illusionIter->second;
+    ItemTemplate const* weaponProto = nullptr;
+    uint32 weaponTypeID = 0;
+    for (ROWOWStartItem const& startItem : StartItems)
+    {
+        ROWOWItem const* roItem = isNew == true && (startItem.EquipPosition & ROWOW_EQUIP_POSITION_HAND_R) != 0 ? GetROItemByItemTemplateID(startItem.ItemTemplateID) : nullptr;
+        if (roItem == nullptr || roItem->IsWeapon == false || roItem->WeaponType >= ROWOW_WEAPON_TYPE_MAX)
+            continue;
+        weaponProto = sObjectMgr->GetItemTemplate(startItem.ItemTemplateID);
+        weaponTypeID = GetIllusionWeaponSpriteTypeID(illusion, roItem->WeaponType);
+        break;
+    }
+    auto displayIter = illusion.DisplayIDsByKey.find(ROWOWIllusion::GetIllusionDisplayKey(weaponTypeID, 0));
+    if (displayIter == illusion.DisplayIDsByKey.end())
+        displayIter = illusion.DisplayIDsByKey.find(ROWOWIllusion::GetIllusionDisplayKey(0, 0));
+    if (displayIter == illusion.DisplayIDsByKey.end() || displayIter->second == 0)
+    {
+        reason = Acore::StringFormat("illusion {} has no display", illusionSpellIter->second);
+        return false;
+    }
+
+    bytes.reserve(ROWOWLookSnapshotBytes);
+    bytes.push_back(ROWOWLookSnapshotVersion);
+    bytes.push_back(sex);
+    PutU16(bytes, job->JobID);
+    PutU32(bytes, displayIter->second);
+    bytes.push_back(hairStyle);
+    bytes.push_back(hairColor);
+    PutU16(bytes, 0);   // clothColor, as BuildLookSnapshot
+    bytes.push_back(ROWOWLookSnapshotSlotCount);
+    bytes.push_back(ROWOWLookSnapshotSlotStride);
+    for (uint8 slot : ROWOWLookSnapshotSlots)
+    {
+        ItemTemplate const* proto = slot == EQUIPMENT_SLOT_MAINHAND ? weaponProto : nullptr;
+        bytes.push_back(slot);
+        bytes.push_back(ROWOWLookSourceWorn);
+        PutU16(bytes, proto != nullptr ? GetMidgardLookViewKey(GetMidgardLookKey(proto, slot), slot) : uint16(0));
+        PutU32(bytes, proto != nullptr ? proto->ItemId : 0);
+    }
+    return bytes.size() == ROWOWLookSnapshotBytes;
+}
+
+void ROWOWMod::AppendOfflineLookSnapshot(ObjectGuid::LowType guid, uint16 jobID, bool isNew, uint8 sex, uint8 hairStyle, uint8 hairColor,
+    CharacterDatabaseTransaction trans) const
+{
+    // MW-DEV4 T1316 B2 (Nathan 2026-12-22): the character list asked for right after the creation (or the service) draws the sprite, before the next login.
+    // Never a reason for either to fail: nothing without the table or a body to draw.  Over a row there: the same version, gender and job (the first 4
+    // bytes) keeps its body and gear and takes the new head (bytes 9 and 10); anything else is written whole
+    if (IsLookSnapshotReady == false)
+        return;
+    std::vector<uint8> bytes;
+    std::string reason;
+    if (BuildOfflineLookSnapshot(jobID, isNew, sex, hairStyle, hairColor, bytes, reason) == false)
+    {
+        LOG_INFO("module.ROWOW", "look snapshot for the offline character {}: not written: {}", guid, reason);
+        return;
+    }
+    trans->Append("INSERT INTO `mod_rowow_look_snapshot` (`guid`, `version`, `look`, `updated_at`) VALUES ({}, {}, 0x{}, UNIX_TIMESTAMP()) "
+        "ON DUPLICATE KEY UPDATE `look` = IF(LEFT(`look`, 4) = LEFT(VALUES(`look`), 4), CONCAT(LEFT(`look`, 8), SUBSTRING(VALUES(`look`), 9, 2), SUBSTRING(`look`, 11)), "
+        "VALUES(`look`)), `version` = VALUES(`version`), `updated_at` = VALUES(`updated_at`)", guid, uint32(ROWOWLookSnapshotVersion), ToHex(bytes));
+    LOG_DEBUG("module.ROWOW", "look snapshot for the offline character {}: job {}{}, gender {}, head {}/{}, display {}", guid, jobID, isNew == true ? " (new)" : "",
+        uint32(sex), uint32(hairStyle), uint32(hairColor), GetU32(bytes, 4));
 }
 
 bool ROWOWMod::IsLookSnapshotValid(std::vector<uint8> const& bytes)

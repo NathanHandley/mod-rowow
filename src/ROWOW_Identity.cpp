@@ -22,6 +22,7 @@
 #include "MWSelfTest.h"
 #include "Config.h"
 #include "MWCurrencies.h"
+#include "MWWorldTeleport.h"
 #include "Bag.h"
 #include "Chat.h"
 #include "DBCStores.h"
@@ -2084,6 +2085,8 @@ bool ROWOWMod::SetRegenOptions(Player* player, Optional<bool> isWarcraftHPRegen,
     // Its row is there once a slot has had an identity (every save writes it too)
     if (isChanged == true)
         SaveIdentityCharacterColumns(*identity, "`hp_regen_type` = VALUES(`hp_regen_type`), `sp_regen_rule` = VALUES(`sp_regen_rule`)"); // MW-DEV R2 fix batch (S1)
+    if (isChanged == true)
+        SendROStatusToClient(player); // MW-DEV4 T1322: field 13 follows the options
     SendSpriteJobsToClient(player);
     return true;
 }
@@ -2259,6 +2262,7 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
     ActivateIdentityEquipment(player, *identity);
     PCCalcSkillTree(*identity);
     identity->AreRowsLoaded = true; // MW-DEV chunk R1 batch 2 (N4): its values are in memory now
+    player->MarkSpellOwnersChanged(); // MW-DEV 75e: out of the form no grant follows, and 0x560 lists its skills as not usable here
 }
 
 void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans)
@@ -2467,6 +2471,8 @@ bool ROWOWMod::IsSpellKeptInROForm(SpellInfo const* spellInfo) const
         return true;
     if (IsROCompanionPetSpell(spellInfo) == true)
         return true;
+    if (MWWorldTeleport::IsTeleportSpell(spellInfo->Id) == true)
+        return true; // MW-DEV 18.26: the per-world teleports, the ways out of Midgard to a chosen world
     return spellInfo->HasEffect(SPELL_EFFECT_LANGUAGE);
 }
 
@@ -2533,6 +2539,25 @@ bool ROWOWMod::IsRagnarokWorldItem(ItemTemplate const* itemTemplate) const
     if (MWWorlds::GetItemWorld(itemTemplate->ItemId) != MW_WORLD_MIDGARD)
         return false;
     return IsROCompanionPetCarrier(itemTemplate);
+}
+
+// T1317: the way out of Midgard on the form's action bars: the travel spell of the world the character came from (Azeroth when that isn't known), else the
+// first it can use.  As mod-cityofheroes' GetWayOutSpellID
+static uint32 GetWayOutSpellID(Player const* player, ROWOWIdentity const& identity)
+{
+    static constexpr uint32 WAY_OUT_SPELL_IDS[] = { ROWOW_SPELL_TRAVEL_AZEROTH, ROWOW_SPELL_TRAVEL_NORRATH, ROWOW_SPELL_TRAVEL_PARAGON_CITY, ROWOW_SPELL_TRAVEL_ROGUE_ISLES };
+    uint8 const cameFrom = identity.ReturnPosition.IsSet == true ? MapWorlds::GetWorldOfMap(identity.ReturnPosition.MapID) : uint8(MW_WORLD_AZEROTH);
+    uint32 firstUsable = 0;
+    for (uint32 spellID : WAY_OUT_SPELL_IDS)
+        if (MWWorldTeleportRow const* row = MWWorldTeleport::Find(spellID); row != nullptr && MWWorldTeleport::GetTravelState(player, row->world) == MW_WORLD_TRAVEL_USABLE &&
+            (row->world != MW_WORLD_PRIMAL_EARTH || player->HasSpell(spellID) == true)) // (Primal Earth's go by the side)
+        {
+            if (row->world == cameFrom)
+                return spellID;
+            if (firstUsable == 0)
+                firstUsable = spellID;
+        }
+    return firstUsable != 0 ? firstUsable : ROWOW_SPELL_TRAVEL_AZEROTH;
 }
 
 void ROWOWMod::EnterROForm(Player* player)
@@ -2634,13 +2659,12 @@ void ROWOWMod::EnterROForm(Player* player)
         ReportClassProgress(player, *identity, identity->IsRemadeByReset); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again, after a reset): its record follows (MW-DEV4 F1: lowered only by a reset)
     }
 
-    // The world travel spell's way back on the form's action bars is World Return (identities from before it had the travel spell itself, and since R4
-    // one the player dragged from the form's book: both make the same trip, so the swap is meant)
+    // T1317: Midgard's own travel spell (a new identity's button, InitNewIdentity) and the old World Return become the way out on the form's action bars
     for (auto& actionByButton : identity->ActionsByButton)
     {
-        if (actionByButton.second == ROWOW_SPELL_WORLD_TRAVEL)
+        if (actionByButton.second == ROWOW_SPELL_WORLD_TRAVEL || actionByButton.second == ROWOW_SPELL_WORLD_RETURN)
         {
-            actionByButton.second = ROWOW_SPELL_WORLD_RETURN;
+            actionByButton.second = GetWayOutSpellID(player, *identity);
             identity->AreActionsChanged = true;
         }
     }
@@ -2913,7 +2937,7 @@ void ROWOWMod::InitNewIdentity(ROWOWIdentity& identity) const
     identity.LastPosition = ROWOWPosition();
     identity.ActionsByButton.clear();
     identity.ActionsByButton[0] = ROWOW_SPELL_AUTO_ATTACK;
-    identity.ActionsByButton[1] = ROWOW_SPELL_WORLD_RETURN;
+    identity.ActionsByButton[1] = ROWOW_SPELL_WORLD_TRAVEL; // The way out: EnterROForm puts the right world's there (T1317)
     identity.AreActionsChanged = true;
     identity.ItemGUIDsByEquipPosition.clear();
     identity.IsEquipmentChanged = true;
@@ -2981,7 +3005,7 @@ bool ROWOWMod::AppendLinkMadeIdentityRows(Player* player, ROWOWIdentity const& b
 {
     // MW-DEV4 round 32 (Lane RO, SECMAKE): a Secondary's new identity made at its link (MakeSecondaryLinkedIdentity) with what a first entry writes to the
     // identity's own rows: EnterROForm -> MakeNewIdentity -> InitNewIdentity (a level 1 Novice, base 1, job 1, no exp, the start status points, stats 1,
-    // HP and SP full, the start point as its save point, the hotbar's Auto Attack and World Return), then SaveIdentity's first save: its row, its
+    // HP and SP full, the start point as its save point, the hotbar's Auto Attack and way out), then SaveIdentity's first save: its row, its
     // carried-set marker (outcome 4, so the row never exists without it) and its two action rows.  The first save's other identity tables get only
     // DELETEs of nothing for a new ID (skills, variables, statuses, cart, memo, tether, quests): none is written.  Not the character's rows
     // (mod_rowow_identity_character, the job history), no item, no start store.  Two columns differ, because this identity is not in the form: in_form 0
@@ -3544,6 +3568,11 @@ namespace
     constexpr uint8 ROWOW_STATE_SECTION_ID = 17;          // SHARED: the character service's module state sections (the Integrator's Q-D5)
     constexpr uint8 ROWOW_STATE_SECTION_VERSION = 1;
     constexpr uint8 ROWOW_STATE_FLAG_ROW = 0x01;          // The character has a mod_rowow_identity_character row
+    CharacterDatabaseStatements StateHeadStatement = MW_MODULE_STATEMENT_NONE; // CORE-MODSTMT: section 17's read (RegisterCharacterStatements)
+    constexpr uint8 ROWOW_STATE_OLD_JOB_TAG = 1;          // MW-DEV 18.27 old profiles: its key among the module's queries of the state read (no section id)
+    constexpr uint8 ROWOW_STATE_LOOK_JOB_TAG = 2;         // MW-DEV4 T1316: StateLookJobStatement's key (no section id)
+    CharacterDatabaseStatements StateOldJobStatement = MW_MODULE_STATEMENT_NONE;
+    CharacterDatabaseStatements StateLookJobStatement = MW_MODULE_STATEMENT_NONE; // MW-DEV4 T1316
     // The character's identities (GetCharacterIdentityIDs(guid, false)'s set), as a subquery for one UPDATE in the service's transaction
     std::string GetCharacterIdentitySetSQL(ObjectGuid::LowType guid)
     {
@@ -3560,10 +3589,90 @@ void ROWOWMod::RegisterCharacterServiceState() const
         RegisterMWStateSection(MW_WORLD_MIDGARD, ROWOW_STATE_SECTION_ID, "mod-rowow");
 }
 
-void ROWOWMod::AppendCharacterServiceState(ObjectGuid guid, std::vector<MWStateSection>& sections) const
+void ROWOWMod::RegisterCharacterStatements()
 {
-    // MW-DEV 18.27b (PLAN-1827b 3.1): section 17, 4 bytes: u8 version, u8 flags, u8 hairStyle, u8 hairColor (the ids create section 2 writes)
+    // CORE-MODSTMT (PLAN-MODSTMT Rev 1): the module's own prepared statements, before the configuration is read, so whether the module is on or not
+    // (its tables exist either way: its SQL updates run anyway)
+    StateHeadStatement = RegisterMWModuleStatement("mod-rowow", "state head", "SELECT `hair_style`, `hair_color`, (SELECT n.`gender` FROM "
+        "`mw_character_identity` n WHERE n.`guid` = `mod_rowow_identity_character`.`guid` AND n.`world` = 1) FROM `mod_rowow_identity_character` WHERE `guid` = ?",
+        CONNECTION_ASYNC);
+    // MW-DEV 18.27 old profiles: the identity a character without a class link plays, as the login finds it (LoadIdentitySlotRecord: the old pick's save slot,
+    // else the character's GUID), with the Valkyrie's memo
+    StateOldJobStatement = RegisterMWModuleStatement("mod-rowow", "state old job", "SELECT i.`job`, i.`base_level`, v.`value` FROM `mod_rowow_identity` i LEFT JOIN "
+        "`mod_rowow_identity_variable` v ON v.`guid` = i.`guid` AND LOWER(v.`name`) = 'advjob' AND v.`index` = 0 WHERE i.`guid` = COALESCE((SELECT s.`identity` FROM "
+        "`mod_rowow_identity_slot` s WHERE s.`guid` = ? AND s.`slot` = COALESCE((SELECT c.`slot` FROM `mod_rowow_identity_character` c WHERE c.`guid` = ?), 1)), ?) "
+        "AND NOT EXISTS (SELECT 1 FROM `mod_rowow_class_identity` l WHERE l.`guid` = ?)", CONNECTION_ASYNC);
+    // MW-DEV4 T1316: the jobs a service's look may show (AppendCharacterServiceLook): each linked class's made identity's, and as class 0 the job picked
+    // to be shown, while the character has been it (GetIdentityLookJob's rule)
+    StateLookJobStatement = RegisterMWModuleStatement("mod-rowow", "state look job", "SELECT CAST(l.`class_id` AS UNSIGNED), CAST(i.`job` AS UNSIGNED) FROM "
+        "`mod_rowow_class_identity` l JOIN `mod_rowow_identity` i ON i.`guid` = l.`identity` WHERE l.`guid` = ? UNION ALL SELECT CAST(0 AS UNSIGNED), CAST(c.`sprite_job` AS UNSIGNED) "
+        "FROM `mod_rowow_identity_character` c JOIN `mod_rowow_identity_job_history` h ON h.`guid` = c.`guid` AND h.`job` = c.`sprite_job` WHERE c.`guid` = ? AND "
+        "c.`sprite_job` >= 0", CONNECTION_ASYNC);
+}
+
+void ROWOWMod::AddCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid) const
+{
+    // CORE-MODSTMT: section 17's read, in the service's one async read (it was a blocking one on the world thread)
+    if (IsEnabled == false || IsMWModuleStatementReady(StateHeadStatement) == false)
+        return;
+    CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(StateHeadStatement);
+    stmt->SetData(0, guid.GetCounter());
+    holder.AddModuleQuery(MW_WORLD_MIDGARD, ROWOW_STATE_SECTION_ID, stmt);
+    if (IsMWModuleStatementReady(StateLookJobStatement) == true) // MW-DEV4 T1316
+    {
+        stmt = CharacterDatabase.GetPreparedStatement(StateLookJobStatement);
+        stmt->SetData(0, guid.GetCounter());
+        stmt->SetData(1, guid.GetCounter());
+        holder.AddModuleQuery(MW_WORLD_MIDGARD, ROWOW_STATE_LOOK_JOB_TAG, stmt);
+    }
+    if (IsMWModuleStatementReady(StateOldJobStatement) == false)
+        return;
+    stmt = CharacterDatabase.GetPreparedStatement(StateOldJobStatement);
+    for (uint8 index = 0; index < 4; ++index)
+        stmt->SetData(index, guid.GetCounter());
+    holder.AddModuleQuery(MW_WORLD_MIDGARD, ROWOW_STATE_OLD_JOB_TAG, stmt);
+}
+
+void ROWOWMod::AppendCharacterServiceOldClasses(MWCharacterServiceStateHolder const& holder, std::vector<MWOldWorldClasses>& oldClasses) const
+{
+    // MW-DEV 18.27 old profiles (PLAN-1827-OLD part B): Midgard's class of a character whose identity has no class yet: the class lines its job is on
+    // (GetIdentityClassLines, as the first login places it).  One line: the pick; several (a Swordman): held only, so the page asks; a Novice with no memo
+    // is on every line, which says nothing, so nothing is sent.  The world thread: the read's rows and startup data only
     if (IsEnabled == false)
+        return;
+    PreparedQueryResult result = holder.GetModuleResult(MW_WORLD_MIDGARD, ROWOW_STATE_OLD_JOB_TAG);
+    if (!result)
+        return;
+    Field* fields = result->Fetch();
+    ROWOWIdentityFacts facts;
+    facts.IsMade = true;
+    facts.JobID = fields[0].Get<uint16>();
+    facts.BaseLevel = fields[1].Get<uint8>();
+    facts.AdvJobID = fields[2].IsNull() == true ? 0 : uint32(std::clamp<int64>(fields[2].Get<int64>(), 0, int64(0xFFFFFFFF)));
+    int32 step = -1;
+    uint16 memoClassID = 0;
+    bool isMemoContradicted = false;
+    std::vector<uint16> lines = GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
+    std::erase_if(lines, [](uint16 classID) { return sMWClassMgr->IsClassOffered(MWClassId(MW_WORLD_MIDGARD, classID)) == false; });
+    if (lines.empty() == true || (step == 0 && memoClassID == 0))
+        return;
+    MWOldWorldClasses midgard;
+    midgard.world = MW_WORLD_MIDGARD;
+    for (uint16 classID : lines)
+        midgard.held.push_back({ classID, uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255)) });
+    if (lines.size() == 1)
+    {
+        midgard.pickSlot = MW_CREATE_SLOT_HELD;
+        midgard.pickClassId = lines.front();
+    }
+    oldClasses.push_back(std::move(midgard));
+}
+
+void ROWOWMod::AppendCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections) const
+{
+    // MW-DEV 18.27b (PLAN-1827b 3.1): section 17, 4 bytes: u8 version, u8 flags, u8 hairStyle, u8 hairColor (the ids create section 2 writes).  With its
+    // statement not ready there is no section, so op 1's guard refuses rather than let defaults be written over what is stored
+    if (IsEnabled == false || IsMWModuleStatementReady(StateHeadStatement) == false)
         return;
     // The rig's guard case (B4): the section left out, only with MW.TestTools.Enable
     if (sMWSelfTest->IsTestToolsEnabled() == true && sConfigMgr->GetOption<bool>("ROWOW.Test.DropStateSection", false, false) == true)
@@ -3572,33 +3681,47 @@ void ROWOWMod::AppendCharacterServiceState(ObjectGuid guid, std::vector<MWStateS
             uint32(ROWOW_STATE_SECTION_ID));
         return;
     }
-    uint32 const startMSTime = getMSTime();
     MWStateSection section;
     section.id = ROWOW_STATE_SECTION_ID;
     section.bytes.assign(4, 0);
     section.bytes[0] = ROWOW_STATE_SECTION_VERSION;
     uint32 rows = 0;
-    if (QueryResult result = CharacterDatabase.Query("SELECT `hair_style`, `hair_color` FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid.GetCounter()))
+    if (PreparedQueryResult result = holder.GetModuleResult(MW_WORLD_MIDGARD, ROWOW_STATE_SECTION_ID))
     {
         rows = 1;
         Field* fields = result->Fetch();
-        section.bytes[1] = ROWOW_STATE_FLAG_ROW;
-        section.bytes[2] = fields[0].Get<uint8>();
-        section.bytes[3] = fields[1].Get<uint8>();
+        uint8 const hairStyle = fields[0].Get<uint8>();
+        uint8 const hairColor = fields[1].Get<uint8>();
+        // MW-DEV 18.27 old profiles (PLAN-1827-OLD C1): a head op 1 would refuse (CheckCreateSections V6; style 0 is no head yet) is answered as none stored,
+        // so the page opens at its default head and the player can finish.  What is stored stays until they do.  Midgard's gender as op 0 answers it
+        uint8 gender = GENDER_MALE;
+        if (PreparedQueryResult info = holder.GetPreparedResult(MWCharacterServiceStateHolder::QUERY_INFO))
+            gender = info->Fetch()[2].Get<uint8>();
+        if (fields[2].IsNull() == false)
+            gender = fields[2].Get<uint8>(); // (In the module's own row: a holder's result is one cursor, and the core walks QUERY_IDENTITY itself)
+        if (HeadSpellIDsByKey.find(GetHeadKey(hairStyle, hairColor, gender == GENDER_MALE)) != HeadSpellIDsByKey.end())
+        {
+            section.bytes[1] = ROWOW_STATE_FLAG_ROW;
+            section.bytes[2] = hairStyle;
+            section.bytes[3] = hairColor;
+        }
+        else if (hairStyle != 0)
+            LOG_INFO("module.ROWOW", "ROWOWMod character {} state answer: the stored head {}/{} is not in the table for a {} Midgard character; answered as none stored",
+                guid.GetCounter(), uint32(hairStyle), uint32(hairColor), gender == GENDER_MALE ? "male" : "female");
     }
     sections.push_back(std::move(section));
-    LOG_DEBUG("module.ROWOW", "ROWOWMod character {} state answer: section {} from {} character rows in {} ms", guid.GetCounter(), uint32(ROWOW_STATE_SECTION_ID),
-        rows, getMSTimeDiff(startMSTime, getMSTime()));
+    LOG_DEBUG("module.ROWOW", "ROWOWMod character {} state answer: section {} from {} character rows", guid.GetCounter(), uint32(ROWOW_STATE_SECTION_ID), rows);
 }
 
-bool ROWOWMod::CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, std::string& reason) const
+bool ROWOWMod::CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, char const* serviceName, std::string& reason) const
 {
     // MW-DEV 18.27b (PLAN-1827b 3.2): the reset's Midgard part as a creation's (V0-V8: off or not set up ignored, the head needed and in the table
-    // in the Midgard gender, the class's line, slot 3).  Startup data only
-    return CheckCreateSections(block, fmt::format("character {} (a Full reset)", guid.GetCounter()), reason);
+    // in the Midgard gender, the class's line, slot 3).  Startup data only.  The Race change (type 2, 18.27 piece 2) the same way: its Midgard gender and
+    // class are the stored ones (the core's check), so only the head is new, and the job remap finds no change
+    return CheckCreateSections(block, fmt::format("character {} (a {})", guid.GetCounter(), serviceName), reason);
 }
 
-void ROWOWMod::AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, CharacterDatabaseTransaction trans) const
+void ROWOWMod::AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, char const* serviceName, CharacterDatabaseTransaction trans) const
 {
     // MW-DEV 18.27b (PLAN-1827b 3.2; Lane Core M1, N2): the head, with Midgard set up and offered (the keys CheckCreateSections ignores on).  A new
     // character row carries AppendCreateRows' columns (guid, zeny, hair_style, hair_color); an existing one gets the head only.  Every identity's
@@ -3615,7 +3738,7 @@ void ROWOWMod::AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& 
     trans->Append("INSERT INTO `mod_rowow_identity_character` (`guid`, `zeny`, `hair_style`, `hair_color`) VALUES ({}, {}, {}, {}) "
         "ON DUPLICATE KEY UPDATE `hair_style` = VALUES(`hair_style`), `hair_color` = VALUES(`hair_color`)", lowGuid, StartZeny, hairStyle, hairColor);
     trans->Append("UPDATE `mod_rowow_identity` SET `hair_style` = {}, `hair_color` = {} WHERE {}", hairStyle, hairColor, GetCharacterIdentitySetSQL(lowGuid));
-    LOG_INFO("module.ROWOW", "ROWOWMod character {} Full reset: the head {}/{} written to the character row and its identities", lowGuid, hairStyle, hairColor);
+    LOG_INFO("module.ROWOW", "ROWOWMod character {} {}: the head {}/{} written to the character row and its identities", lowGuid, serviceName, hairStyle, hairColor);
 }
 
 void ROWOWMod::AppendCharacterServiceJobRemap(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder,
@@ -3648,6 +3771,63 @@ void ROWOWMod::AppendCharacterServiceJobRemap(ObjectGuid guid, MWCreateBlock con
     trans->Append("UPDATE `mod_rowow_identity` SET `job` = {} WHERE `job` IN ({}) AND {}", remap, from, GetCharacterIdentitySetSQL(guid.GetCounter()));
     LOG_INFO("module.ROWOW", "ROWOWMod character {} Full reset: Midgard gender {} to {}: the gendered jobs ({}) remapped", guid.GetCounter(),
         storedGender == GENDER_MALE ? "m" : "f", toFemale == true ? "f" : "m", from);
+}
+
+void ROWOWMod::AppendCharacterServiceLook(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder,
+    CharacterDatabaseTransaction trans) const
+{
+    // MW-DEV4 T1316 B2: a Full reset or Race change with Midgard set up and offered (AppendCharacterServiceRows' keys).  The job shown next: the one picked
+    // to be shown, else the picked class's linked identity's, else that of the identity from before the links when it is on the class's line (the class
+    // adopts it), else a new Novice.  A gendered job without a body in the new gender is the other gender's (AppendCharacterServiceJobRemap)
+    if (IsEnabled == false || IsLookSnapshotReady == false)
+        return;
+    MWCreateClass const* cls = block.GetClass(MW_WORLD_MIDGARD);
+    MWCreateIdentity const* midgard = block.GetIdentity(MW_WORLD_MIDGARD);
+    std::vector<uint8> const* head = block.GetSection(MW_CREATE_SECTION_RAGNAROK);
+    if (cls == nullptr || midgard == nullptr || head == nullptr || head->size() < 2 || sMWClassMgr->IsClassOffered(MWClassId(MW_WORLD_MIDGARD, cls->classId)) == false)
+        return;
+    bool const isMale = midgard->gender == GENDER_MALE;
+    auto toShown = [this, isMale](uint16 jobID) -> int32
+    {
+        for (uint16 candidate : { jobID, uint16(jobID == 19 || jobID == 4020 || jobID == 4042 ? jobID + 1 : (jobID == 20 || jobID == 4021 || jobID == 4043 ? jobID - 1 : jobID)) })
+            if (HasJobIllusion(GetJob(candidate), isMale) == true)
+                return candidate;
+        return -1;
+    };
+    int32 pickedJobID = -1;
+    int32 classJobID = -1;
+    if (PreparedQueryResult rows = holder.GetModuleResult(MW_WORLD_MIDGARD, ROWOW_STATE_LOOK_JOB_TAG))
+    {
+        do
+        {
+            Field* row = rows->Fetch();
+            uint32 const classID = uint32(row[0].Get<uint64>());
+            if (classID == 0)
+                pickedJobID = toShown(uint16(row[1].Get<uint64>()));
+            else if (classID == cls->classId)
+                classJobID = toShown(uint16(row[1].Get<uint64>()));
+        } while (rows->NextRow());
+    }
+    if (classJobID < 0)
+    {
+        if (PreparedQueryResult old = holder.GetModuleResult(MW_WORLD_MIDGARD, ROWOW_STATE_OLD_JOB_TAG))
+        {
+            Field* row = old->Fetch();
+            ROWOWIdentityFacts facts;
+            facts.IsMade = true;
+            facts.JobID = row[0].Get<uint16>();
+            facts.BaseLevel = row[1].Get<uint8>();
+            facts.AdvJobID = row[2].IsNull() == true ? 0 : uint32(std::clamp<int64>(row[2].Get<int64>(), 0, int64(0xFFFFFFFF)));
+            int32 step = -1;
+            uint16 memoClassID = 0;
+            bool isMemoContradicted = false;
+            std::vector<uint16> const lines = GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
+            if (std::find(lines.begin(), lines.end(), cls->classId) != lines.end())
+                classJobID = toShown(facts.JobID);
+        }
+    }
+    int32 const jobID = pickedJobID >= 0 ? pickedJobID : classJobID;
+    AppendOfflineLookSnapshot(guid.GetCounter(), jobID >= 0 ? uint16(jobID) : uint16(ROWOW_JOB_NOVICE), jobID < 0, midgard->gender, (*head)[0], (*head)[1], trans);
 }
 
 void ROWOWMod::AppendCreateRows(Player* newChar, CharacterDatabaseTransaction trans)
@@ -3686,6 +3866,7 @@ void ROWOWMod::AppendCreateRows(Player* newChar, CharacterDatabaseTransaction tr
         hairColor);
     uint32 const linkedAt = uint32(GameTime::GetGameTime().count());
     ObjectGuid::LowType const identityID = AppendCreationClassLink(guid, cls->classId, linkedAt, trans);
+    AppendOfflineLookSnapshot(guid, ROWOW_JOB_NOVICE, true, midgard->gender, uint8(hairStyle), uint8(hairColor), trans); // MW-DEV4 T1316 B2: its sprite in the character list from now on
     // Logged before the commit: "written with" the creation, which may still not commit (then nothing exists)
     LOG_INFO("module.ROWOW", "{} ({}): Ragnarok rows written with the creation: class {} {}, identity {} (head {}/{}, Midgard {}, zeny {}); made at its first arrival",
         newChar->GetName(), guid, cls->classId, sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, cls->classId)), identityID, hairStyle, hairColor,
@@ -3879,7 +4060,7 @@ void ROWOWMod::AppendPendingTripReturnPosition(Player* player, CharacterDatabase
     // logs out before the session update runs it, the empty identity is never saved and a stale one's row is not the one the next login loads (the
     // active class's link).  So every save in that state (the logout's included: it runs before OnPlayerLogout) writes the trip's return point to the
     // waited-for identity's row too.  Only its return_* columns; nothing when that identity is not made yet (no row: the UPDATE changes nothing, and
-    // the form makes it with no return point, World Return then goes to the bind point); never keyed by 0 (linkID is not 0).  Memory only (the map
+    // the form makes it with no return point, the travel spell cast in Midgard then goes to the bind point); never keyed by 0 (linkID is not 0).  Memory only (the map
     // thread saves too).  The swap later flushes and reads that row back with the same value, and still carries it in memory as well
     ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
     if (IsEnabled == false || identity == nullptr || identity->IsInForm == true || identity->ReturnPosition.IsSet == false || IsROMap(player->GetMapId()) == false ||
@@ -4255,6 +4436,7 @@ void ROWOWMod::UpdateLentIdentity(Player* player, ROWOWIdentity& body, char cons
             currentID == 0 ? std::string("none") : std::to_string(currentID), why != nullptr ? why : "?");
     // Step 6: the arrival and the swap only derive (the caller's flow sends); the session update refreshes and sends
     RefreshLentSkills(body);
+    player->MarkSpellOwnersChanged(); // MW-DEV 75e: the lent skills not usable here, out of the form
     // Fix batch S4: the replace's deferred check, on the merged set with the new part (or none, when its read failed).  In the form at the session
     // update the check below runs it; anywhere else here (the arrival, the swap, out of the form) it edits the saved state now
     if (isCompanionCheckDue == true && (loadPoint != ROWOW_LENT_LOAD_SESSION || body.IsInForm == false))
@@ -4335,19 +4517,19 @@ bool ROWOWMod::IsWorldTravelRequested(Player* player) const
     return player->FindCurrentSpellBySpellId(ROWOW_SPELL_WORLD_TRAVEL) != nullptr;
 }
 
-void ROWOWMod::SendWorldTravelSpellsToClient(Player* player, bool isTravelSpellNew) const
+void ROWOWMod::SendWorldTravelSpellsToClient(Player* player, bool isTravelSpellNew, bool isWorldReturnGone) const
 {
     // MW-DEV4 (Lane UI's first real-flow create, Rigrolap): a new character is given the travel spell at its first login after the initial spell
-    // list went out, so its book lacked it until a relog.  Then the client is told it quietly, as World Return and Order are
+    // list went out, so its book lacked it until a relog.  Then the client is told it quietly, as Order is
     if (isTravelSpellNew == true && player->HasSpell(ROWOW_SPELL_WORLD_TRAVEL) == true)
         SendQuietSpellChange(player, ROWOW_SPELL_WORLD_TRAVEL, true);
-    // The RO world's spell book has World Return and Order, and the book out of it neither.  The travel spell is shown in every world (R4, research
-    // 15e W.4, D643): nothing is sent for it (the client knows it from the spells it was sent).  After the spells the client was sent on arriving (it
-    // was sent all it knows), so quietly
-    bool isInForm = IsInROForm(player);
-    for (uint32 spellID : { uint32(ROWOW_SPELL_WORLD_RETURN), uint32(ROWOW_SPELL_FOLLOWER_ORDER) })
-        if (player->HasSpell(spellID) == true)
-            SendQuietSpellChange(player, spellID, isInForm);
+    // T1317: World Return was taken from the character at this login, after the initial spell list named it
+    if (isWorldReturnGone == true)
+        SendQuietSpellChange(player, ROWOW_SPELL_WORLD_RETURN, false);
+    // Order is in the RO world's spell book only.  Nothing is sent for the travel spell (the client knows it from the spells it was sent, and leaves it
+    // out of the book of its own world: T1317).  After the spells the client was sent on arriving (it was sent all it knows), so quietly
+    if (player->HasSpell(ROWOW_SPELL_FOLLOWER_ORDER) == true)
+        SendQuietSpellChange(player, ROWOW_SPELL_FOLLOWER_ORDER, IsInROForm(player));
 }
 
 void ROWOWMod::RestoreWoWShapeshift(Player* player, ROWOWIdentity& identity)
@@ -4385,6 +4567,7 @@ void ROWOWMod::RefreshROForm(Player* player)
     // MW-DEV chunk 35-R1b (M3): before the out-of-form return.  Every changer of skills, skill points, the job and the levels refreshes here (PCSkillUp,
     // PCJobChange, the resets, the level-ups, .ro skillpoints, .ro level, .mwclass level)
     MarkROProgression(player);
+    player->MarkSpellOwnersChanged(); // MW-DEV 75e: the same changers change what 0x560 lists as not usable here, out of the form too
     if (identity->IsInForm == false)
     {
         // MW-DEV chunk R7a fix batch (R7a-REVIEW N1): the tree first (a job change or a level drop changes it; the passives' stats and field 9 read it).
@@ -4550,41 +4733,7 @@ bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinat
     ROWOWIdentity* identity = GetIdentity(player);
     isExactOut = false;
 
-    // Out of the RO world: back where the character came from (its bind point when that's unknown)
-    if (IsROMap(player->GetMapId()) == true)
-    {
-        if (identity->ReturnPosition.IsSet == true)
-        {
-            destinationOut = identity->ReturnPosition;
-            isExactOut = true; // A stored place (a true id)
-            return true;
-        }
-        // MW-DEV chunk R3's fix batch (R3-REVIEW S2): with the empty identity in use and no return point of its own (a character from before the
-        // switch-over standing in Midgard with no seatable class), the old pick's, from its summary, as GetContentWayOut does (ROWOW_Content.cpp).  This
-        // is the spell's CheckCast on the map thread: memory only (CustomData.Get)
-        if (identity->IdentityID == 0)
-        {
-            if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"))
-            {
-                if (auto summaryIter = summaries->ByID.find(summaries->GetRecordedPickIdentityID()); summaryIter != summaries->ByID.end() &&
-                    summaryIter->second.ReturnPosition.IsSet == true)
-                {
-                    destinationOut = summaryIter->second.ReturnPosition;
-                    isExactOut = true;
-                    return true;
-                }
-            }
-        }
-        destinationOut.IsSet = true;
-        destinationOut.MapID = player->m_homebindMapId;
-        destinationOut.X = player->m_homebindX;
-        destinationOut.Y = player->m_homebindY;
-        destinationOut.Z = player->m_homebindZ;
-        destinationOut.O = player->GetOrientation();
-        return true;
-    }
-
-    // Into it: where the identity last left it (its save point from a nosave map, as pc_makesavestatus), or the start point for a new one.  MW-DEV chunk
+    // Where the identity last left it (its save point from a nosave map, as pc_makesavestatus), or the start point for a new one.  MW-DEV chunk
     // R3 (R3-PLAN C6, N6; research 15e D541): the identity is the one the border will seat, not the one in use (outside Midgard the empty identity): the
     // core's resolver (Player::ResolveBorderSet, memory only) for Midgard at the training ground's place, as the departure judges its destination map
     // (its world and plane: MapWorlds), then the Primary's link; that identity's positions from memory when it is in use, else from its summary (kept at
@@ -4790,13 +4939,11 @@ void ROWOWMod::GrantIdentitySkillSpells(Player* player, ROWOWIdentity& identity)
     identity.SkillSpellIDs = spellIDs;
     // MW-DEV 75d (PLAN-75d 3, Lane Core M1): 0x560's owners follow the two shares.  The set's own changes mark through the core's _addSpell and
     // removeSpell; a share that changes with the same set (a lent part attaching or detaching over skills the body already has: mask 1 to 1+2, or a
-    // tree change moving a skill between own and lent) is marked here
-    if (ownIDs != identity.OwnSkillSpellIDs || lentIDs != identity.LentSkillSpellIDs)
-    {
-        identity.OwnSkillSpellIDs = std::move(ownIDs);
-        identity.LentSkillSpellIDs = std::move(lentIDs);
-        player->MarkSpellOwnersChanged();
-    }
+    // tree change moving a skill between own and lent) is marked here.  MW-DEV 75e: every call marks, as out of the form both shares are empty while the
+    // skills not usable here (GetSeatedAbilities' notUsable, on the wire since 75e) change with a learned skill; the core sends only a list that differs
+    identity.OwnSkillSpellIDs = std::move(ownIDs);
+    identity.LentSkillSpellIDs = std::move(lentIDs);
+    player->MarkSpellOwnersChanged();
 }
 
 
@@ -4839,18 +4986,27 @@ void ROWOWMod::SendFormActionButtons(Player* player, ROWOWIdentity const& identi
         player->SendActionButtons(1);
 }
 
+bool ROWOWMod::HasCharacterPetOut(Player* player) const
+{
+    // Class pets off, the core lists no pet by class: GetPet is the character's one pet.  On, a pet beside the focused one is only in the list
+    return player->GetPet() != nullptr || player->HasAnyLiveClassPet() == true;
+}
+
 void ROWOWMod::StowCharacterPet(Player* player, ROWOWIdentity& identity) const
 {
-    // A pet the core or a module summoned again in the form (arriving, logging in) goes away again, its number kept by the identity rather than
-    // the character, so nothing summons it until the form comes off.  Its row stays the current pet's, so a logout in the form keeps it
-    if (player->GetPet() != nullptr)
+    // A pet the core or a module summoned again in the form (arriving, logging in) goes away again, by the core's place rule (chunk 24-P6, Q-N).  With
+    // class pets on (MW.ClassPets.Enable 1), every pet whose class is not usable in the form goes into its own class's entry, and the core brings none
+    // of them back while the form is on (a Ragnarok class has no pet of the core's: the homunculus is a module guardian).  With them off it is the
+    // one pet, as before.  Its row stays the current pet's, so a logout in the form keeps it
+    if (HasCharacterPetOut(player) == true && player->ApplyClassPetPlaceRule() != 0 && identity.Homunculus != nullptr)
     {
-        player->UnsummonPetTemporaryIfAny();
         // MW-DEV4 RO-QUEUE 21a (21a-PLAN 3.3 trigger 3): Player::RemovePet handed the pet frame back to the homunculus, then sent an empty bar; its poll
         // sends the bar again
-        if (identity.Homunculus != nullptr)
-            identity.Homunculus->IsBarDirty = true;
+        identity.Homunculus->IsBarDirty = true;
     }
+    if (Player::IsClassPetsEnabled() == true)
+        return; // The core's entries keep the numbers, and RestoreCharacterPet finds none here
+    // Class pets off: the number is kept by the identity rather than the character, so nothing summons the pet until the form comes off
     if (player->GetTemporaryUnsummonedPetNumber() != 0)
     {
         identity.StowedPetNumber = player->GetTemporaryUnsummonedPetNumber();

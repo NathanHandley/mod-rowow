@@ -48,6 +48,7 @@
 #include "ROWOW.h"
 #include "ROWOW_Script.h"
 #include "ROWOW_Skill.h"
+#include "MWMetaPetKeys.h"
 
 #include <cmath>
 
@@ -310,7 +311,7 @@ void ROWOWMod::RegisterHomunculusGuardian()
 {
     // MW-DEV4 RO-QUEUE 21a (21a-PLAN 2.2): before MWModuleGuardians::Freeze, which checks the row against the store and drops it with an ERROR when the
     // converted SummonProperties.dbc is missing (it ships with or before this module).  Not KEEP_THROUGH_SWITCH (the Integrator's rule, 21a-PLAN 9)
-    MWModuleGuardians::Register(ROWOW_SUMMONPROPERTIES_HOMUNCULUS, MW_WORLD_MIDGARD, MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH | MW_MODULE_GUARDIAN_NO_OWNER_COMBAT); // RO has no combat state: the homunculus never puts its master in WoW combat (21A-PROOF H16, core 8k C1c)
+    MWModuleGuardians::Register(ROWOW_SUMMONPROPERTIES_HOMUNCULUS, MW_WORLD_MIDGARD, MW_MODULE_GUARDIAN_KEEP_ON_OWNER_DEATH | MW_MODULE_GUARDIAN_NO_OWNER_COMBAT | MW_MODULE_GUARDIAN_LISTED); // Listed among the class's pets (chunk 24-P6).  RO has no combat state: the homunculus never puts its master in WoW combat (21A-PROOF H16, core 8k C1c)
 }
 
 void ROWOWMod::HomCheckGuardianRow()
@@ -2192,6 +2193,8 @@ class ROWOW_FollowerOrderSpellScript : public SpellScript
         Player* player = GetCaster() != nullptr ? GetCaster()->ToPlayer() : nullptr;
         WorldLocation const* dest = GetExplTargetDest();
         if (player == nullptr || dest == nullptr || ROWOW->IsEnabled == false || ROWOW->IsInROForm(player) == false)
+            return;
+        if (MWMetaPetKeys::RefuseWindowCommand(player) == true) // MW-DEV T1314 (Meta 65)
             return;
         ROWOW->FollowerOrderMove(player, ROWOW->GetIdentity(player)->FollowerOrderType, dest->GetPositionX(), dest->GetPositionY(), dest->GetPositionZ());
     }

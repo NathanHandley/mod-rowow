@@ -18,6 +18,7 @@
 #include "CreatureAI.h"
 #include "GameTime.h"
 #include "Map.h"
+#include "MWMetaPetKeys.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "ThreatManager.h"
@@ -640,6 +641,18 @@ bool ROWOWMod::MobAISubHard(Creature* md, uint64 tick)
 
     // This prevents the lazy AI from being executed at the same time
     mob->NextThinkTime = tick;
+
+    // T1314 (Meta 72 Puppetmaster): what already slows or holds it goes when it turns berserk after a charm, and its speed is worked out again then and at the end
+    if (bool isCharmBerserk = MWMetaPetKeys::IsBerserk(md); isCharmBerserk != mob->IsCharmBerserk)
+    {
+        mob->IsCharmBerserk = isCharmBerserk;
+        if (isCharmBerserk == true)
+        {
+            StatusChangeEnd(md, ROWOW_SC_ANKLE);
+            StatusChangeEnd(md, ROWOW_SC_SPIDERWEB);
+        }
+        StatusCalcBL(md, std::bitset<ROWOW_SCB_MAX>().set(ROWOW_SCB_SPEED));
+    }
     if (md->HasUnitState(UNIT_STATE_CASTING) == true)
         return false;
 
@@ -680,6 +693,14 @@ bool ROWOWMod::MobAISubHard(Creature* md, uint64 tick)
     Unit* tbl = nullptr;
     Unit* abl = nullptr;
     ROWOWFloorItem const* fitem = nullptr;
+    // T1314 (Meta 72 Puppetmaster): a monster gone berserk after a charm attacks only the one who charmed it: no other attacker and no Provoke moves it
+    if (Player* berserkTarget = MWMetaPetKeys::GetBerserkTarget(md))
+    {
+        mob->TargetID = berserkTarget->GetGUID();
+        mob->AttackedID.Clear();
+        mob->ProvokeFlag.Clear();
+        mode &= ~uint32(ROWOW_MODE_CHANGECHASE);
+    }
     if (mob->TargetID.IsEmpty() == false)
         mob->LootTargetID.Clear();
     else if (mob->LootTargetID.IsEmpty() == false && (fitem = MapFindFloorItem(md->GetMap(), mob->LootTargetID)) == nullptr)

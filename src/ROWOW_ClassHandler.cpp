@@ -374,6 +374,7 @@ namespace
         // MW-DEV4 36-X10 (research 36 D1735, CQ20): the Meta mechanics' pets (Unstable Companion): the player's homunculus and mercenary, never a
         // taming pet.  The player's map thread; memory only
         bool IsModulePet(Player const* player, Creature const* creature) const override { return ROWOW->IsMetaModulePet(player, creature); }
+        void CollectModulePets(Player* player, std::vector<Creature*>& pets) const override { ROWOW->CollectMetaModulePets(player, pets); } // T1314
 
         // Inside the switch, after its transactions (the player's map thread): the link in its own transaction; the identity in use follows at the
         // player's next update, after the switch ended (UpdateClassIdentity).  MW-DEV chunk R1's fix batch (R1-REVIEW S2): the choice of its identity is
@@ -575,6 +576,31 @@ namespace
         void GetMetaProgress(Player const* player, MWClassRecordRow const& row, uint16& num, uint16& den) const override
         {
             ROWOW->GetROClassMetaProgress(player, row, num, den);
+        }
+        // T1290 (Lane Two; the Meta Points of class level milestones): the highest base level any of the character's made identities ever reached, for what
+        // no class record shows: an identity waiting for a class (the placement found no line, no open line or no roles yet) has no record, and one
+        // reborn before the records existed has a record that starts at its new level.  A rebirth is only for a character at the first run's top, so a
+        // transcendent job counts as that top.  Asked once per login, at the player's first update, after the login's placement; the player's map thread
+        uint8 GetHighestHeldClassLevel(Player* player) const override
+        {
+            if (ROWOW->IsEnabled == false || player == nullptr)
+                return 0;
+            uint32 highest = 0;
+            auto addIdentity = [&highest](uint16 jobID, uint32 baseLevel)
+            {
+                highest = std::max(highest, baseLevel);
+                ROWOWJob const* job = ROWOW->GetJob(jobID);
+                ROWOWJob const* noviceJob = ROWOW->GetJob(ROWOW_JOB_NOVICE);
+                if (job != nullptr && job->IsUpper == true && noviceJob != nullptr)
+                    highest = std::max<uint32>(highest, noviceJob->MaxBaseLevel);
+            };
+            ROWOWIdentity const* identity = ROWOW->GetIdentity(player);
+            if (identity->Exists == true)
+                addIdentity(identity->JobID, identity->BaseLevel);
+            for (auto const& summaryPair : ROWOW->GetIdentitySummaries(player)->ByID)
+                if (summaryPair.second.Facts.IsMade == true)
+                    addIdentity(summaryPair.second.Facts.JobID, summaryPair.second.Facts.BaseLevel);
+            return uint8(std::min<uint32>(highest, 255));
         }
         // MW-DEV4 chunk 37-E6 (research 37; Lane Core PLAN 3.9 A4): a Ragnarok Secondary's share (ROWOW_Experience.cpp), the flat SecondaryShare
         // percent (50) of a Ragnarok Primary's base and job award since Lane RO feed50 (BuildExperienceBaseline, Midgard's baseline row, is removed
@@ -2438,9 +2464,12 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
         if (links->IsIdentitySelectPending == true)
             MarkROProgression(player); // MW-DEV chunk 35-R1b (M10)
         links->IsIdentitySelectPending = false;
+        uint16 const oldClassID = identity->ClassID;
         identity->ClassID = GetIdentityClassID(player, identity->IdentityID);
+        if (identity->ClassID != oldClassID)
+            player->MarkSpellOwnersChanged(); // MW-DEV 75e: 0x560 lists its skills by its class
         // (Swapped in elsewhere since the refusal; or R3-REVIEW S4, the retry: the core refused the form after the swap.  Not every tick: EnterROForm
-        // interrupts the casts and the core logs each refusal, so every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS, and never during a cast, World Return's included.
+        // interrupts the casts and the core logs each refusal, so every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS, and never during a cast, the travel spell's included.
         // The core's own arrival repair and hold's end call EnterGameFormNow too: this is the module's own way, not the only one)
         if (isMidgardEntry == true && links->IsFormEntryPending == true && (isFormEntryRetry == false || (GetTick() - links->FormEntryRetryTick >=
             ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS && player->IsNonMeleeSpellCast(false) == false)))

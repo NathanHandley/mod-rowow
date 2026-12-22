@@ -24,7 +24,9 @@
 #include "Log.h"
 #include "Map.h"
 #include "MapWorlds.h"
+#include "MWAbilityLink.h"
 #include "MWClasses.h"
+#include "MWIdentityLook.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Player.h"
@@ -33,6 +35,7 @@
 #include "SpellAuras.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
+#include "StringFormat.h"
 #include "WhoListCacheMgr.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
@@ -577,6 +580,11 @@ uint8 ROWOWMod::ComputeShownWorldIdentity(Player* player, bool* isCombatLookAppl
     uint8 world = GetWorldOfMap(player->GetMapId());
     if (world >= ROWOW_WORLD_COUNT)
         return ROWOW_WORLD_IDENTITY_WARCRAFT;
+    // MW-DEV4 29-L O1 (D1219, D1222): an identity assumed for an Ability Link's trigger comes before the pick and before mode 1's flip (combat doesn't hold
+    // it), and in an astral battleground too, by the same test the core's question gets (IsIdentityLookHeld)
+    uint8 const assumedIdentity = GetWorldIdentityState(player)->AssumedIdentity;
+    if (assumedIdentity < ROWOW_WORLD_IDENTITY_COUNT && IsAssumedIdentityHeldBack(player) == false)
+        return assumedIdentity;
     if (IsWorldIdentityHeldBack(player) == true)
         return ROWOW_WORLD_IDENTITY_WARCRAFT;
     if (GetWorldIdentityState(player)->Mode == ROWOW_WORLD_IDENTITY_MODE_OUT_OF_COMBAT && IsWorldIdentityCombatLookShown(player) == true)
@@ -687,6 +695,93 @@ uint32 ROWOWMod::GetWorldIdentityRagnarokLookSpellID(Player* player)
             return illusionSpellIDIter->second;
     }
     return 0;
+}
+
+uint32 ROWOWMod::GetComingFormLookSpellID(Player* player)
+{
+    // MW-DEV4 T1316 B3 (Nathan 2026-12-22: "I would expect the sprite immediately show on login").  A login by world identity (18.19) arrives in Midgard
+    // with the saved world's class set; the core seats the Ragnarok class once the client has set its player up, and 3 seconds more (_UpdateBorderArrival),
+    // and only then the form comes on.  Until then the character stood there in its race's body.  The core's own resolver (memory only) says which class
+    // that will be, and its link and the summaries which job; the head is the character's shared one, on the identity in use whichever that is
+    // (RefreshIllusionHead).  The answer is the same at the arrival and at each check after it.  The loads below were done by the login already
+    if (player == nullptr || IsROMap(player->GetMapId()) == false || player->IsGameFormHeld() == true || IsLoginRefused(player) == true)
+        return 0;
+    ROWOWIdentity* identity = GetIdentity(player);
+    if (identity->IsInForm == true || identity->IsLeavingForReset == true)
+        return 0;
+    uint16 classID = 0;
+    if (player->HasPendingServicePicks() == true)
+    {
+        // A character service's picks land first, whatever the set, and the form waits for them (Player::_UpdateServicePickLanding): the Midgard one.  The
+        // core keeps them to itself: one read by the primary key, at the arrival, only in the login that lands them
+        ROWOWWorldIdentityState* state = GetWorldIdentityState(player);
+        if (state->IsServicePickRead == false)
+        {
+            state->IsServicePickRead = true;
+            if (QueryResult result = CharacterDatabase.Query("SELECT `class_id` FROM `mw_character_service_pick` WHERE `guid` = {} AND `world` = {}",
+                player->GetGUID().GetCounter(), uint32(MW_WORLD_MIDGARD)))
+                state->ServicePickClassID = result->Fetch()[0].Get<uint16>();
+        }
+        classID = state->ServicePickClassID;
+    }
+    if (classID == 0)
+    {
+        uint32 const mapID = player->GetMapId();
+        MWBorderResolution resolution;
+        player->ResolveBorderSet(MapWorlds::GetWorldOfMap(mapID), MapWorlds::GetPlaneOfMap(mapID), mapID, resolution);
+        if (resolution.primary.IsSet() == false || resolution.primary.world != MW_WORLD_MIDGARD)
+            return 0;
+        classID = resolution.primary.id;
+    }
+
+    // The job picked to be shown (as GetIdentityLookJob), else the class's identity's
+    ROWOWJob const* job = nullptr;
+    if (identity->SpriteJobID >= 0 && identity->JobHistoryJobIDs.find(uint16(identity->SpriteJobID)) != identity->JobHistoryJobIDs.end())
+    {
+        ROWOWJob const* spriteJob = GetJob(uint16(identity->SpriteJobID));
+        if (HasJobIllusion(spriteJob, ROWOWGetOwnGender(player) == GENDER_MALE) == true)
+            job = spriteJob;
+    }
+    if (job == nullptr)
+        job = GetJob(GetComingIdentityJobID(player, *identity, classID));
+    return GetIdentityLookIllusionSpellID(player, job, false);
+}
+
+uint16 ROWOWMod::GetComingIdentityJobID(Player* player, ROWOWIdentity const& identity, uint16 classID)
+{
+    // MW-DEV4 T1316 B3: the class's linked identity (one not made yet is made a Novice, InitNewIdentity); with no link, the made identity the class will
+    // adopt (PickAdoptedClassIdentity's rule, without the roles and alignment, which a service's landing is still to change), else a new one
+    ROWOWClassLinks const* links = GetClassLinks(player);
+    ROWOWIdentitySummaries const* summaries = GetIdentitySummaries(player);
+    auto linkIter = links->LinksByClassID.find(classID);
+    if (linkIter != links->LinksByClassID.end())
+    {
+        ObjectGuid::LowType const linkID = linkIter->second.IdentityID;
+        if (linkID == identity.IdentityID)
+            return identity.Exists == true ? identity.JobID : uint16(ROWOW_JOB_NOVICE);
+        auto summaryIter = summaries->ByID.find(linkID);
+        return summaryIter != summaries->ByID.end() ? summaryIter->second.Facts.JobID : uint16(ROWOW_JOB_NOVICE);
+    }
+    ObjectGuid::LowType adoptedID = 0;
+    ROWOWIdentityFacts adoptedFacts;
+    int32 adoptedStep = -1;
+    for (auto const& summaryPair : summaries->ByID)
+    {
+        ROWOWIdentityFacts const& facts = summaryPair.second.Facts;
+        if (IsIdentityEligibleForClass(nullptr, *links, summaryPair.first, facts, classID) == false)
+            continue;
+        int32 step = -1;
+        uint16 memoClassID = 0;
+        bool isMemoContradicted = false;
+        GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
+        if (adoptedID == 0 || IsIdentityDeeper(summaryPair.first, facts, step, adoptedID, adoptedFacts, adoptedStep) == true)
+        {
+            adoptedID = summaryPair.first;
+            adoptedFacts = facts;
+            adoptedStep = step;
+        }
+    }
+    return adoptedID != 0 ? adoptedFacts.JobID : uint16(ROWOW_JOB_NOVICE);
 }
 
 uint32 ROWOWMod::GetOutfitOption(Player* player)
@@ -885,10 +980,11 @@ void ROWOWMod::RefreshWorldIdentityLook(Player* player, bool isArriving /*= fals
     shownState->ShownWorld = world;
     shownState->ShownIdentity = worldIdentity; // The fields are sent again below, once the looks on are known
 
-    // On an RO map out of the form (an identity reset is leaving it) there is no Ragnarok look to show
+    // On an RO map out of the form there is no Ragnarok look to show (an identity reset is leaving it), but the one the form about to come will have
+    // (MW-DEV4 T1316 B3: GetComingFormLookSpellID, 0 in a reset): the form then finds its own illusion on and keeps it, so the body never changes
     uint32 wantedIllusionSpellID = 0;
-    if (worldIdentity == ROWOW_WORLD_IDENTITY_RAGNAROK && (isInForm == true || world != ROWOW_WORLD_MIDGARD))
-        wantedIllusionSpellID = GetWorldIdentityRagnarokLookSpellID(player);
+    if (worldIdentity == ROWOW_WORLD_IDENTITY_RAGNAROK)
+        wantedIllusionSpellID = isInForm == true || world != ROWOW_WORLD_MIDGARD ? GetWorldIdentityRagnarokLookSpellID(player) : GetComingFormLookSpellID(player);
     uint32 wantedEverQuestSpellID = worldIdentity == ROWOW_WORLD_IDENTITY_EVERQUEST ? GetEverQuestIdentityLookSpellID(player) : 0;
     // The City of Heroes look out of Primal Earth (in it the CoH form's own look is shown, whatever this says), which mod-cityofheroes puts on as the
     // character's native display: any transform below still shows over it, and the body under them is the hero's
@@ -1015,6 +1111,109 @@ void ROWOWMod::RefreshWorldIdentityLook(Player* player, bool isArriving /*= fals
         LogWorldIdentityLook(player, world, worldIdentity, isCombatLookApplied);
 }
 
+// ------------------------------------------------------------------ MW-DEV4 29-L O1: the core's look provider (MWIdentityLook.h, PLAN-C8 Rev 1)
+
+namespace
+{
+    // The identity of a core world the Ability Link pairs, ROWOW_WORLD_IDENTITY_COUNT for any other (it pairs only Azeroth's and Norrath's classes)
+    uint8 GetIdentityOfMWWorld(uint8 mwWorld)
+    {
+        if (mwWorld == MW_WORLD_AZEROTH)
+            return ROWOW_WORLD_IDENTITY_WARCRAFT;
+        if (mwWorld == MW_WORLD_NORRATH)
+            return ROWOW_WORLD_IDENTITY_EVERQUEST;
+        return ROWOW_WORLD_IDENTITY_COUNT;
+    }
+
+    class ROWOWIdentityLookProvider : public MWIdentityLookProvider
+    {
+    public:
+        bool IsLookHeld(Player* player, uint8 world, uint8& shownWorld, std::string& why) const override
+        {
+            return ROWOW->IsIdentityLookHeld(player, world, shownWorld, why);
+        }
+
+        void ShowIdentity(Player* player, uint8 world, uint32 backstopMs) override
+        {
+            ROWOW->AssumeIdentityLook(player, world, backstopMs);
+        }
+
+        void Restore(Player* player) override
+        {
+            ROWOW->RestoreIdentityLook(player);
+        }
+    };
+}
+
+void ROWOWMod::RegisterIdentityLookProvider()
+{
+    static ROWOWIdentityLookProvider provider;
+    MWAbilityLink::RegisterLookProvider(&provider, "mod-rowow");
+}
+
+bool ROWOWMod::IsAssumedIdentityHeldBack(Player const* player) const
+{
+    // Nathan's ruling (D1222): a physical battleground or arena shows the character's own body, an astral one doesn't hold the link's look
+    Map const* map = player != nullptr ? player->FindMap() : nullptr;
+    return map != nullptr && map->IsBattlegroundOrArena() == true && map->IsAstral() == false;
+}
+
+bool ROWOWMod::IsIdentityLookHeld(Player* player, uint8 mwWorld, uint8& shownWorld, std::string& why)
+{
+    // A look put on by hand (a guise, a polymorph) shows neither identity
+    if (HasByHandLook(player) == true)
+    {
+        shownWorld = MW_CLASS_WORLD_NONE;
+        why = "a look put on by hand";
+        return true;
+    }
+    uint8 const world = GetWorldOfMap(player->GetMapId());
+    uint8 const worldIdentity = GetIdentityOfMWWorld(mwWorld);
+    if (world >= ROWOW_WORLD_COUNT)
+        why = "a map of no world";
+    else if (IsAssumedIdentityHeldBack(player) == true)
+        why = "a battleground or arena";
+    else if (worldIdentity >= ROWOW_WORLD_IDENTITY_COUNT)
+        why = Acore::StringFormat("world {} has no identity to link", uint32(mwWorld));
+    else if (char lock = GetWorldIdentityLock(player, world, worldIdentity); lock != ROWOW_WORLD_IDENTITY_LOCK_NONE)
+        why = Acore::StringFormat("lock {}", lock);
+    else
+        return false;
+    // What it shows: the look that is on, as the last refresh left it.  A hero or a job sprite is neither of the pair's
+    ROWOWWorldIdentityState const* state = GetWorldIdentityState(player);
+    if (state->LookEverQuestSpellID != 0)
+        shownWorld = MW_WORLD_NORRATH;
+    else if (state->ShownIdentity == ROWOW_WORLD_IDENTITY_WARCRAFT || state->ShownIdentity == ROWOW_WORLD_IDENTITY_EVERQUEST)
+        shownWorld = MW_WORLD_AZEROTH;
+    else
+        shownWorld = MW_CLASS_WORLD_NONE;
+    return true;
+}
+
+void ROWOWMod::AssumeIdentityLook(Player* player, uint8 mwWorld, uint32 backstopInMS)
+{
+    uint8 const worldIdentity = GetIdentityOfMWWorld(mwWorld);
+    if (worldIdentity >= ROWOW_WORLD_IDENTITY_COUNT)
+        return;
+    ROWOWWorldIdentityState* state = GetWorldIdentityState(player);
+    state->AssumedUntilMS = uint64(GameTime::GetGameTimeMS().count()) + backstopInMS;
+    if (state->AssumedIdentity == worldIdentity)
+        return;
+    // The look is made at the end of the player's update (UpdateWorldIdentity), where every look change is: this may run inside Spell::prepare
+    state->AssumedIdentity = worldIdentity;
+    RequestWorldIdentityLookRefresh(player);
+}
+
+void ROWOWMod::RestoreIdentityLook(Player* player)
+{
+    ROWOWWorldIdentityState* state = GetWorldIdentityState(player);
+    if (state->AssumedIdentity >= ROWOW_WORLD_IDENTITY_COUNT)
+        return;
+    state->AssumedIdentity = ROWOW_WORLD_IDENTITY_COUNT;
+    state->AssumedUntilMS = 0;
+    RequestWorldIdentityLookRefresh(player);
+}
+
 void ROWOWMod::ReportShownIdentityWorld(Player* player)
 {
     // MW-DEV4 66g-2 (66g2-PLAN 3.2, 3.5; 66e design E12, Rev 2 S1; Q1 agreed with Lane CoH): the world whose identity the character shows, reporting the
@@ -1071,6 +1270,13 @@ void ROWOWMod::UpdateWorldIdentity(Player* player, uint32 diffInMS)
     {
         state->IsArrivalCheckPending = false;
         state->CheckTimer = ROWOW_WORLD_IDENTITY_CHECK_TIME_IN_MS;
+    }
+    // MW-DEV4 29-L O1: an assumed identity the core never ended (its backstop; the core moves it on while the look is wanted)
+    if (state->AssumedIdentity < ROWOW_WORLD_IDENTITY_COUNT && uint64(GameTime::GetGameTimeMS().count()) >= state->AssumedUntilMS)
+    {
+        LOG_WARN("module.ROWOW", "world identity: {} ({}): the identity {} assumed for an Ability Link was never ended; its backstop ends it", player->GetName(),
+            player->GetGUID().GetCounter(), WorldIdentityNames[state->AssumedIdentity]);
+        RestoreIdentityLook(player);
     }
     // A look the identity had on is gone (the secondary class change's profile swap takes every aura that isn't saved, as a dispel may), or a look
     // put on by hand over it has ended: made right now.  This runs at the end of the player's update, so in the one that took the look (the client

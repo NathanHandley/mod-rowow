@@ -73,6 +73,7 @@ struct MWClassStage; // MWClasses.h (MW-DEV chunk R1: ROWOWMod::GetBabyLineEndSt
 struct MWClassRecordRow; // MWClasses.h (MW-DEV4 Meta step 1: ROWOWMod::GetROClassMetaProgress)
 struct MWClassBook; // MWClasses.h (MW-DEV 68b: ROWOWMod::FillClassBook)
 struct MWStateSection; // MWCharacterService.h (MW-DEV 18.27b: ROWOWMod::AppendCharacterServiceState)
+struct MWOldWorldClasses; // The same file (MW-DEV 18.27 old profiles: ROWOWMod::AppendCharacterServiceOldClasses)
 class MWCharacterServiceStateHolder; // MWCharacterService.h (MW-DEV 18.27b)
 struct MWCurrencyEntry; // MWCurrencies.h (MW-DEV 77: ROWOWMod::AppendMidgardCurrency)
 struct MWProgressionSummary; // MWProgression.h (MW-DEV chunk 35-R1b: ROWOWMod::FillROProgressionSummary)
@@ -396,7 +397,7 @@ struct ROWOWDataTable
 #define ROWOW_NOTIFYEFFECT_PHARMACY_FAILURE         6   // EF_PHARMACY_FAIL
 
 // The fixed RO spells (200000-200099, the converter's RO_SPELL_ID_* values)
-#define ROWOW_SPELL_WORLD_TRAVEL                    200000  // Every character's 8 second cast into the RO world and back
+#define ROWOW_SPELL_WORLD_TRAVEL                    200000  // Every character's 10 second cast into the RO world
 #define ROWOW_SPELL_BASE_LEVEL_UP                   200001  // RO's base level up effect (the angel and levelup.wav)
 #define ROWOW_SPELL_JOB_LEVEL_UP                    200002  // RO's job level up effect
 #define ROWOW_SPELL_WEAPON_HIT_SOUND_START          200003  // RO's weapon hit sounds, 200003-200010 (see GetWeaponHitSoundSpellID)
@@ -404,7 +405,11 @@ struct ROWOWDataTable
 #define ROWOW_SPELL_TAME                            200012  // What a taming item casts: the use item spell with a target (RO's capture cursor)
 #define ROWOW_SPELL_FOLLOWER_ORDER                  200013  // A spot on the ground for a homunculus or mercenary (RO's Alt and click)
 #define ROWOW_SPELL_ARROW_ATTACK                    200014  // The arrow flying to the target of a bow attack (a visual-only missile)
-#define ROWOW_SPELL_WORLD_RETURN                    200015  // The world travel spell as the RO world's spell book shows it, World Return
+#define ROWOW_SPELL_WORLD_RETURN                    200015  // World Return, the old way back: no character has it any more (T1317), its Spell.dbc row stays
+#define ROWOW_SPELL_TRAVEL_AZEROTH                  86800   // The core's travel spells (MWWorldTeleport.h), the ways out of Midgard: Azeroth Travel
+#define ROWOW_SPELL_TRAVEL_NORRATH                  86801   // Norrath Travel
+#define ROWOW_SPELL_TRAVEL_ROGUE_ISLES              86802   // Primal Earth Travel, the villain side's
+#define ROWOW_SPELL_TRAVEL_PARAGON_CITY             299900  // Primal Earth Travel, the hero side's (mod-cityofheroes')
 #define ROWOW_WORLD_TRAVEL_REQUEST_TIME_IN_MS       15000   // How long the Ragnarok page's Enter button lets the world travel spell start and finish
 #define ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS           10000   // MW-DEV chunk R3 (R3-REVIEW S4): how often the session update tries a pending form entry again
 // MW-DEV chunk 31-B23 (B23-PLAN 9; design check S3): GainLentExp's answer.
@@ -762,6 +767,8 @@ struct ROWOWJob
     bool IsUpper = false; // Transcendent (rAthena's JOBL_UPPER)
     bool IsBaby = false; // A Baby job (rAthena's JOBL_BABY)
     uint16 NormalJobID = 0; // A Baby job's job (its class_ less JOBL_BABY: Baby_Monk's Monk), the job itself for the others
+    // MW-DEV T1291: the client's Meta page counts on 99 for every job of a Ragnarok class (its bar to the next Meta point: CLIMB_TOP in
+    // Interface/FrameXML/MWProgressionMeta.lua), as no packet carries it.  Change this, or MaxBaseLevel in mod_rowow_db_job, only with it
     uint32 MaxBaseLevel = 99;
     uint32 MaxJobLevel = 10;
     std::vector<uint32> BaseHPByLevel; // Index is the base level less 1
@@ -1557,6 +1564,7 @@ struct ROWOWMobData : public DataMap::Base
     ObjectGuid AttackedID; // attacked_id
     ObjectGuid NormAttackedID; // norm_attacked_id
     ObjectGuid ProvokeFlag; // state.provoke_flag
+    bool IsCharmBerserk = false; // T1314 (Meta 72 Puppetmaster): berserk after a charm, as its last AI pass saw it
     ObjectGuid MasterID; // master_id: the monster a slave follows (R10.2), not a summon's player (ROWOWMobSummon)
     uint8 SkillState = ROWOW_MSS_IDLE; // state.skillstate
     bool IsAggressive = false; // state.aggressive: the Angry state, which the first hit ends
@@ -2278,6 +2286,13 @@ struct ROWOWWorldIdentityState : public DataMap::Base
     // 1832-DESIGN-CHECK S0: what RefreshWorldIdentityLook last showed, for readers on any thread of the map (GetShownWorldIdentity: no create, no query)
     uint8 ShownWorld = ROWOW_WORLD_NONE;
     uint8 ShownIdentity = ROWOW_WORLD_IDENTITY_WARCRAFT;
+    // MW-DEV4 29-L O1 (D1222, PLAN-C8 Rev 1): the identity shown in the pick's place for an Ability Link's trigger (ROWOW_WORLD_IDENTITY_COUNT: none), and
+    // when it ends by itself should the core never end it (GameTime ms).  Memory only: the pick is neither changed nor saved, nor is the client told
+    uint8 AssumedIdentity = ROWOW_WORLD_IDENTITY_COUNT;
+    uint64 AssumedUntilMS = 0;
+    // MW-DEV4 T1316 B3: the Midgard class a character service picked (0 none), read once, only while the core holds picks to land (HasPendingServicePicks)
+    bool IsServicePickRead = false;
+    uint16 ServicePickClassID = 0;
     // MW-DEV4 chunk 18.32b (D749, D37): the viewer setting "Hide other worlds' identities" (mod_rowow_world_identity_hide; no row is off), read with
     // the picks.  Read by OnPatchValuesUpdate on the map thread for the viewer, which is on the wearer's map; written only by .identity hideothers
     // (the world thread, the maps idle)
@@ -2362,7 +2377,7 @@ struct ROWOWIdentity : public DataMap::Base
     uint32 Zeny = 0;
     ROWOWPosition SavePoint;
     ROWOWPosition LastPosition; // Where the identity last left the RO world, which the world travel spell goes back to
-    ROWOWPosition ReturnPosition; // Where the character entered the RO world from, which the world travel spell returns to
+    ROWOWPosition ReturnPosition; // Where the character entered the RO world from: its world's travel spell is the way out on the form's bars, and GetContentWayOut goes there
     // The return tether (Nathan 2026-11-10, ROWOW_ReturnTether.cpp; mod_rowow_identity_tether): where the last return-to-save teleport left from, for
     // ReturnTetherRemainingMS more, which counts down only while this identity is played in the RO world (Nathan 2026-11-11).  Clicking its aura off goes back there
     ROWOWPosition ReturnTetherOrigin;
@@ -3136,6 +3151,13 @@ public:
     uint32 GetMidgardLookKey(ItemTemplate const* proto, uint8 slot) const; // 66g-1's look key (E4), one rule for the handler and the snapshot; 0 for none
     static uint16 GetMidgardLookViewKey(uint32 lookKey, uint8 slot); // The snapshot's u16 view of a look key
     bool BuildLookSnapshot(Player* player, std::vector<uint8>& bytes, std::string& reason); // False (with the reason) when there is no body to draw
+    // MW-DEV4 T1316 B2: the v1 bytes of a character that is not in the world: a job's body with this head, and the start weapon when its identity is
+    // still to be made (isNew).  AppendOfflineLookSnapshot writes them in the creation's or the character service's transaction
+    bool BuildOfflineLookSnapshot(uint16 jobID, bool isNew, uint8 sex, uint8 hairStyle, uint8 hairColor, std::vector<uint8>& bytes, std::string& reason) const;
+    void AppendOfflineLookSnapshot(ObjectGuid::LowType guid, uint16 jobID, bool isNew, uint8 sex, uint8 hairStyle, uint8 hairColor,
+        CharacterDatabaseTransaction trans) const;
+    // A Full reset or Race change with Midgard set up: the picked class's look with the new head and gender, until the next Midgard session writes its own
+    void AppendCharacterServiceLook(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder, CharacterDatabaseTransaction trans) const;
     static bool IsLookSnapshotValid(std::vector<uint8> const& bytes); // 62 bytes, version 1, 6 slots of 8
     bool IsLookSnapshotReady = false; // The table exists (CheckLookSnapshotTable at startup); off, nothing is written or read
     void CheckLookSnapshotTable(); // At startup: one error line and the feature off without mod_rowow_look_snapshot
@@ -3428,9 +3450,9 @@ public:
     // Ragnarok page.  The character creation (.ro create): a new Novice, with its start items.  The hair is picked for the character's first identity only: with
     // one in another save slot the new one has their head, whatever is passed
     bool CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor);
-    void StartWorldTravel(Player* player); // .ro enter: the world travel spell's 8 second cast into the RO world
+    void StartWorldTravel(Player* player); // .ro enter: the world travel spell's 10 second cast into the RO world
     bool IsWorldTravelRequested(Player* player) const; // .ro enter's request, or a travel cast under way: a class or identity change waits (R4)
-    void SendWorldTravelSpellsToClient(Player* player, bool isTravelSpellNew = false) const; // The book shows the travel spell in every world (R4), World Return only in the RO world
+    void SendWorldTravelSpellsToClient(Player* player, bool isTravelSpellNew = false, bool isWorldReturnGone = false) const; // Order, in the RO world's book only; and a login's changes
 
     // Turning into the form and back, on arriving in and leaving the RO world (and at login).  These change the character's values,
     // spells and action bars, which works before the character is added to the map, so the client is first sent the character already
@@ -3481,6 +3503,12 @@ public:
     void CheckWorldIdentityAtStartup() const; // OnStartup: the mode table's state read (its error line, if missing), and one line for the CoH form body call (1832-REVIEW N5)
     char const* GetWorldIdentityLockText(char lock) const;
     bool IsWorldIdentityHeldBack(Player const* player) const; // In a battleground or arena: the Warcraft identity is shown whatever was picked
+    // MW-DEV4 29-L O1: the core's look provider (MWIdentityLook.h), an identity assumed for an Ability Link's trigger.  The player's own thread
+    void RegisterIdentityLookProvider(); // OnAfterConfigLoad(reload = false), the module on
+    bool IsAssumedIdentityHeldBack(Player const* player) const; // In a physical battleground or arena; an astral one holds only the pick
+    bool IsIdentityLookHeld(Player* player, uint8 mwWorld, uint8& shownWorld, std::string& why);
+    void AssumeIdentityLook(Player* player, uint8 mwWorld, uint32 backstopInMS);
+    void RestoreIdentityLook(Player* player);
     bool HasByHandLook(Player const* player) const; // A transform no identity put on (a guise spell, a polymorph): it shows over the identity's look
     void OnEverQuestIdentityLookHidden(Player* player); // The identity's EverQuest look was put on: mod-everquest's faction reactions made right again
     void RefreshEverQuestIdentityLookDisplay(Player* player); // The EverQuest look's display taken back from whatever set another under it (the core, at every arrival)
@@ -3508,6 +3536,10 @@ public:
     bool IsKeptLookSubject(uint64 rawGUID) const;
     std::atomic<uint32> KeptLookSubjectCount{ 0 };
     uint32 GetWorldIdentityRagnarokLookSpellID(Player* player); // The Ragnarok identity's body: the RO illusion spell of the job sprite shown (or of the outfit on)
+    // MW-DEV4 T1316 B3: on an RO map out of the form with the form still to come (the core's arrival repair seats the Ragnarok class seconds after a
+    // login by world): the body on foot of the identity that repair will put in use.  0 when no Ragnarok class can be seated.  Memory only
+    uint32 GetComingFormLookSpellID(Player* player);
+    uint16 GetComingIdentityJobID(Player* player, ROWOWIdentity const& identity, uint16 classID); // ... its job: the linked identity's, the one it will adopt, else a Novice
     uint32 GetOutfitOption(Player* player); // The outfit options (ROWOW_OPTION_COSTUME's) of the statuses of the save slot in use: on now in the form, kept while out of it
     std::string GetOutfitIllusionJobKey(Player* player); // The mod_rowow_illusion JobKey of the outfit shown (wedding, xmas, summer), "" with none or no body for it
     uint32 GetOutfitIllusionSpellID(Player* player); // Its illusion spell in the character's gender, 0 with none
@@ -3698,6 +3730,7 @@ public:
     // ROWOW.StatusPointsAnywhere), else "0": a capability, not "now" (the swap's own send goes out while its select is still pending).  MW-DEV chunk
     // F-2 (R7a2-PROOF F-2): out of the form also "0" while a form's leave is under way (IsROFormLeaveUnderWay), as CanRaiseROStatusNow
     void SendROStatusToClient(Player* player, bool isRequest = false);
+    std::string GetRegenStatusText(Player* player, ROWOWIdentity const& identity) const; // MW-DEV4 T1322: ROWOWSTATUS field 13
     bool CanSendROStatusOutOfForm(Player* player, ROWOWIdentity const& identity) const;
     // MW-DEV chunk R7a2 (O-281; B23's CanSpendROSkillsNow as the model): .ro statup's test.  In the form: true (as before).  Out of it: the switch
     // (ROWOW.StatusPointsAnywhere), the status sendable out of the form (CanSendROStatusOutOfForm: made, not 0, the active seat's linked identity, login
@@ -3711,9 +3744,8 @@ public:
     // else 0.  The record's key, never assumed equal to the class id (35-R1b)
     static uint32 GetROStatusClassKey(Player const* player, ROWOWIdentity const& identity);
 
-    // The world travel spell: into the RO world (to where the identity last left it, or the start point), or back to where the
-    // character came from.  isExactOut: the destination is a stored true id (the last or return position: travel with TELE_TO_EXACT_MAP, A1b), not
-    // data (home, the save point, the start point: no flag, the traveller's plane)
+    // The world travel spell: into the RO world, to where the identity last left it, or the start point.  isExactOut: the destination is a stored
+    // true id (the last position: travel with TELE_TO_EXACT_MAP, A1b), not data (the save point, the start point: no flag, the traveller's plane)
     bool GetWorldTravelDestination(Player* player, ROWOWPosition& destinationOut, bool& isExactOut);
 
     // An RO death's "return to save point": back to life at the save point with full HP and SP
@@ -3739,6 +3771,7 @@ public:
 
     // The character's pet is put away while in the form, as it can't go to the RO world: a far teleport only unsummons it for the trip (and the
     // core summons it again on arrival, as logging in does), so in the form its pet number is kept by the identity until the form comes off
+    bool HasCharacterPetOut(Player* player) const; // A pet of the character's is out: the one pet, or any class's (chunk 24-P6)
     void StowCharacterPet(Player* player, ROWOWIdentity& identity) const;
     void RestoreCharacterPet(Player* player, ROWOWIdentity& identity) const;
 
@@ -3858,22 +3891,45 @@ public:
         BattleSimulationScope(BattleSimulationScope const&) = delete;
         BattleSimulationScope& operator=(BattleSimulationScope const&) = delete;
     };
+    // MW-DEV T1314 (ROWOW_MetaLink.cpp): the Link keystones' Ragnarok part.  MetaAreaHarmScope: the statuses given inside come from an area, which 71
+    // Spreading Misery doesn't spread
+    struct MetaAreaHarmScope
+    {
+        MetaAreaHarmScope();
+        ~MetaAreaHarmScope();
+        MetaAreaHarmScope(MetaAreaHarmScope const&) = delete;
+        MetaAreaHarmScope& operator=(MetaAreaHarmScope const&) = delete;
+    };
+    void MetaNoteHarm(Unit* src, Unit* bl, int32 type) const;
+    static void RegisterMetaLinkHooks();
     bool MetaMechHeld(Unit const* unit, MWMetaStat stat) const;
     int32 MetaMechParam(MWMetaStat stat, char const* name, int32 fallback) const;
     bool IsMetaHarmfulSkill(uint16 skillID) const; // a damage skill: not NoDamage, not support; at an enemy, the ground or around (Q2, Grid v2)
     bool IsMetaModulePet(Player const* player, Creature const* creature) const; // 22 (D1735): the player's homunculus or mercenary; never a taming pet (CQ20)
+    void CollectMetaModulePets(Player* player, std::vector<Creature*>& pets) const; // T1314: the same ones, from the player
     void MetaMechOnCastEnd(Player* sd, uint16 skillID, uint16 skillLevel); // 20 spend and build, 26 force: the cast's latch
     void MetaMechDamage(Unit const* src, int32 attackType, uint16 skillID, ROWOWDamage& d) const; // 20: the latch's percent, end of BattleCalcAttack
     bool IsMetaLuckyStrikeSkill(uint16 skillID) const; // 26 (D41): an ability that can crit: every weapon skill
     bool MetaMechForceCrit(Unit const* src, uint16 skillID); // 26: asked only for a hit that would not crit (BattleCalcWeaponAttack); spends the ready buff
     bool IsMetaBattlemageSkill(uint16 skillID, int32 skillLevel) const; // 28: a harmful skill with a base cast time (skillLevel 0: at any level)
     int32 MetaMechCastTime(Unit const* src, uint16 skillID, uint16 skillLevel, int32 casttime) const; // 28: instant
+    // MW-DEV T1314 (ROWOW_MetaKeysCast.cpp): the keystones 67 Channeler's Focus, 69 Mindful Steps, 70 Astral Oscillation, 74 All for Others
+    int32 MetaKeysCastTime(Unit const* src, uint16 skillID, int32 casttime) const; // 74 on a healing skill, then 70, after 9
+    void MetaKeysFocusDamage(Unit const* src, ROWOWDamage& d) const; // 67: the player's own damage
+    bool IsMetaKeysOwnHealBlocked(Unit const* healer, Unit const* target) const; // 74: a player's own healing above its share does nothing
     int32 MetaMechRange(Unit const* unit, uint16 skillID, uint16 skillLevel, int32 range) const; // 28: melee
     int32 MetaMechCooldown(Unit const* src, uint16 skillID, uint16 skillLevel, int32 cooldown) const; // 28: + 150% of the base cast time
     void MetaMechOnAutoAttack(Unit* src, Unit* target, ROWOWDamage const& wd); // 28 SP, 29 extend
     void MetaMechExtendDot(Unit* src, Unit* target); // 29: a landed physical single-target attack (autoattack or weapon skill)
     void MetaMechOnBlock(Unit* blocker, Unit* attacker, int64 blocked); // 25
     bool IsMetaMechSPFree(Player const* sd, uint16 skillID) const; // 31
+    // T1314: 64 Blood Pact, 66 Reckless Swings, 68 Careful Strikes (the shared rules: the core's MWMetaMelee.h)
+    bool IsMetaBloodPact(Unit const* unit) const;
+    int64 GetMetaBloodPactHP(Unit const* unit, int64 sp) const; // the HP that pay this SP
+    bool CanPaySkillSP(Unit const* unit, int32 sp, int32 hpCost = 0) const; // a skill's SP, or the holder's HP for it
+    void PaySkillSP(Unit* unit, int32 sp);
+    bool IsMetaCarefulHit(Unit const* src, int32 flag) const; // 68: the holder's melee weapon hit (ROWOW_BF_*)
+    void MetaMechOnSkillHit(Unit* src, Unit* target, uint16 skillID, uint16 skillLevel, int32 flag, int64 damage); // 66
     // The depth key (research 15e 3.3, research 32 D1513): the step, base level, job level, an adult job before a Baby job, then the lower identity ID.
     // True when a is deeper than b.  The placement's and (MW-DEV chunk R2, D534) the look fallback's (GetWorldIdentityRagnarokLookSpellID)
     static bool IsIdentityDeeper(ObjectGuid::LowType aID, ROWOWIdentityFacts const& a, int32 aStep, ObjectGuid::LowType bID, ROWOWIdentityFacts const& b, int32 bStep);
@@ -3917,9 +3973,12 @@ public:
     // (CheckCreateSections), written in its transaction (the character row and every identity's copy, by one UPDATE: Lane Core M1), and on a Midgard
     // gender change the gendered jobs remapped (32-K5, the Integrator 2026-12-21).  The world thread; the character is offline
     void RegisterCharacterServiceState() const; // Lane Core M-B1: (1, 17) for op 1's guard, once at startup, only while the module is on
-    void AppendCharacterServiceState(ObjectGuid guid, std::vector<MWStateSection>& sections) const;
-    bool CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, std::string& reason) const;
-    void AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, CharacterDatabaseTransaction trans) const;
+    static void RegisterCharacterStatements(); // CORE-MODSTMT: the module's prepared statements, from Addmod_rowowScripts (before the databases open)
+    void AddCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid) const;
+    void AppendCharacterServiceOldClasses(MWCharacterServiceStateHolder const& holder, std::vector<MWOldWorldClasses>& oldClasses) const;
+    void AppendCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections) const;
+    bool CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, char const* serviceName, std::string& reason) const;
+    void AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, char const* serviceName, CharacterDatabaseTransaction trans) const;
     void AppendCharacterServiceJobRemap(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder,
         CharacterDatabaseTransaction trans) const;
     ObjectGuid::LowType AppendCreationClassLink(ObjectGuid::LowType guid, uint16 classID, uint32 linkedAt, CharacterDatabaseTransaction trans);
@@ -4458,7 +4517,7 @@ public:
     int32 GetFollowerDamageLogFlag(Unit const* attacker) const; // mob_log_damage's flag
     // MW-DEV4 RO-QUEUE 21a (Nathan O-119; 21a-PLAN): the homunculus is a module guardian of summon properties 6991 (E:\MW\SHARED.md section 11 "Module
     // guardians"), so the stock pet frame and bar show and command it.  FollowerAI stays its only brain; its core react state stays passive
-    void RegisterHomunculusGuardian(); // OnAfterConfigLoad(reload = false), the module on: MWModuleGuardians::Register(6991, world 1, keep on owner death, no owner combat)
+    void RegisterHomunculusGuardian(); // OnAfterConfigLoad(reload = false), the module on: MWModuleGuardians::Register(6991, world 1, keep on owner death, no owner combat, listed)
     bool HomPetCommand(Player* sd, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target); // OnPlayerBeforePetCommand for a world 1 guardian (always true)
     void HomOnCoreDespawn(Creature* md); // Its creature's OnDespawn with the tag still on: the core removed it (Lane Core C-1: never the Player)
     uint8 HomGetStance(ROWOWHomunData const& hd) const; // The bar's stance, the class's temperament until one is picked
@@ -5062,7 +5121,7 @@ public:
     bool IsCellNoPass(Unit const* unit, ROWOWMapGrid const& mapGrid, int32 cellX, int32 cellY) const; // map_getcell(CELL_CHKNOPASS), near the unit
     bool MapRandomDir(Unit const* bl, int32& x, int32& y) const; // map_random_dir (Confusion's walk), in RO cells
     void StatusZap(Unit* bl, uint32 hp, uint32 sp); // status_zap
-    bool StatusCharge(Unit* bl, int64 hp, int64 sp); // status_charge
+    bool StatusCharge(Unit* bl, int64 hp, int64 sp, bool isCost = true); // status_charge (isCost: Meta 64 Blood Pact pays the SP in HP)
 
     // The statuses of the identity while out of the form and in the character database (sc_data): kept on leaving the RO world (RO's
     // logout), and started again on entering it (as on login)

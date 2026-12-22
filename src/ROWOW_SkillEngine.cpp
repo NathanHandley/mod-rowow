@@ -1130,6 +1130,7 @@ int32 ROWOWMod::UnitSkillCastTime(Unit* src, Unit* target, uint16 skillID, uint1
     // MW-DEV4 36-X10 (28 Close-Quarters Casting): a harmful magic skill with a cast time is instant, before 9 (so it stays 0)
     casttime = MetaMechCastTime(src, skillID, skillLevel, casttime);
     casttime = MetaCastTime(src, casttime);
+    casttime = MetaKeysCastTime(src, skillID, casttime); // MW-DEV T1314 (74, 70): after 9
 
     // SC_MAGICPOWER needs to switch states at start of cast
     SkillToggleMagicPower(src, skillID);
@@ -2101,13 +2102,10 @@ bool ROWOWMod::SkillCheckConditionCastBegin(Player* sd, uint16 skillID, uint16 s
                 break;
             if (require.SP > 0)
             {
-                if (int32(sd->GetPower(POWER_RO_SP)) < require.SP)
-                    ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_SP_INSUFFICIENT);
+                if (CanPaySkillSP(sd, require.SP) == false)
+                    ClifSkillFail(sd, skillID, IsMetaBloodPact(sd) == true ? ROWOW_USESKILL_FAIL_HP_INSUFFICIENT : ROWOW_USESKILL_FAIL_SP_INSUFFICIENT);
                 else
-                {
-                    StatusZap(sd, 0, uint32(require.SP));
-                    MarkSPUse(sd);
-                }
+                    PaySkillSP(sd, require.SP);
             }
             return false;
         case ROWOW_SKILL_GS_GLITTERING:
@@ -2213,9 +2211,9 @@ bool ROWOWMod::SkillCheckConditionCastBegin(Player* sd, uint16 skillID, uint16 s
         ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_THIS_WEAPON);
         return false;
     }
-    if (require.SP > 0 && int32(sd->GetPower(POWER_RO_SP)) < require.SP)
+    if (CanPaySkillSP(sd, require.SP, require.HP) == false)
     {
-        ClifSkillFail(sd, skillID, ROWOW_USESKILL_FAIL_SP_INSUFFICIENT);
+        ClifSkillFail(sd, skillID, IsMetaBloodPact(sd) == true ? ROWOW_USESKILL_FAIL_HP_INSUFFICIENT : ROWOW_USESKILL_FAIL_SP_INSUFFICIENT);
         return false;
     }
     if (require.Zeny > 0 && GetZeny(sd) < uint32(require.Zeny)) // (MW-DEV chunk W4, T227 b)
@@ -2364,11 +2362,7 @@ void ROWOWMod::SkillConsumeRequirement(Player* sd, uint16 skillID, uint16 skillL
             require.HP = 0;
         if (require.HP > 0)
             sd->SetHealth(sd->GetHealth() > uint32(require.HP) ? sd->GetHealth() - uint32(require.HP) : 1);
-        if (require.SP > 0)
-        {
-            sd->SetPower(POWER_RO_SP, sd->GetPower(POWER_RO_SP) > uint32(require.SP) ? sd->GetPower(POWER_RO_SP) - uint32(require.SP) : 0);
-            MarkSPUse(sd); // The five second rule SP regen
-        }
+        PaySkillSP(sd, require.SP); // (and the five second rule of the SP regen)
         if (require.SpiritBall > 0) // Skills that require spirit spheres to use
             PCDelSpiritBall(sd, require.SpiritBall, 0);
         if (require.Zeny > 0 && skillID != ROWOW_SKILL_NJ_ZENYNAGE) // Zeny is reduced on skill_attack.
@@ -2376,11 +2370,8 @@ void ROWOWMod::SkillConsumeRequirement(Player* sd, uint16 skillID, uint16 skillL
     }
     if ((type & 2) != 0)
     {
-        if (skillID == ROWOW_SKILL_MC_IDENTIFY && require.SP > 0)
-        {
-            sd->SetPower(POWER_RO_SP, sd->GetPower(POWER_RO_SP) > uint32(require.SP) ? sd->GetPower(POWER_RO_SP) - uint32(require.SP) : 0);
-            MarkSPUse(sd);
-        }
+        if (skillID == ROWOW_SKILL_MC_IDENTIFY)
+            PaySkillSP(sd, require.SP);
         for (int32 i = 0; i < ROWOW_MAX_SKILL_ITEM_REQUIRE; ++i)
         {
             if (require.ItemIDs[i] == 0 || require.ItemAmounts[i] <= 0)
@@ -2946,7 +2937,10 @@ int64 ROWOWMod::SkillAttack(int32 attackType, Unit* src, Unit* dsrc, Unit* bl, u
     // MW-DEV4 36-X10 (29 Continued Suffering): a landed physical single-target hit of a player's weapon skill (not a splash, not a ground unit's)
     if (damage > 0 && (dmg.Flag & ROWOW_BF_WEAPON) != 0 && (flag & ROWOW_SD_SPLASH) == 0 && dsrcUnit == nullptr && dmg.DmgLv != ROWOW_ATK_MISS &&
         dmg.DmgLv != ROWOW_ATK_FLEE)
+    {
         MetaMechExtendDot(src, bl);
+        MetaMechOnSkillHit(src, bl, skillID, skillLevel, dmg.Flag, damage); // T1314: 66 Reckless Swings
+    }
 
     // Delayed damage must be dealt after the knockback (it needs to know actual position of target)
     if (dmg.AMotion != 0)
@@ -3697,6 +3691,8 @@ int64 ROWOWMod::StatusHeal(Unit* bl, int64 hp, int64 sp, int32 flag, Unit* src, 
         if (ROWOWStatusChangeEntry const* sce = GetSCE(bl, ROWOW_SC_BERSERK); sce != nullptr)
             hp = 0;
     }
+    if (hp > 0 && IsMetaKeysOwnHealBlocked(src != nullptr ? src : bl, bl) == true) // MW-DEV T1314 (74): neither healed nor shown
+        hp = 0;
     // MergedWorlds ro-recovery-numbers: what pc_heal's flag&2 shows (below) goes to the player alone, so the heal itself is logged as the use
     // item spell's, which the client shows nowhere
     Player* recoverySD = (flag & 2) != 0 ? bl->ToPlayer() : nullptr;

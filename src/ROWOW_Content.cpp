@@ -59,6 +59,10 @@
 //   home) before it is placed on any map, its identity keeping where it was for its next way in
 // - Its own client hides the rest (MW_CONTENT_RAGNAROK isn't set: the Ragnarok options pages, the Ragnarok identity, the character window's Ragnarok
 //   tab, Adopt as Child, and RO_Identity, whose .toc says X-MWContent: Ragnarok), and draws no RO sprite or look should one reach it anyway
+// The session's half (MW-DEV 18.30d, PLAN-1830d; DESIGN.md D625a): the player's HasRagnarok, which every gate here reads, is the core's
+// WorldSession::PlaysWorld(MW_WORLD_MIDGARD): the account's answer (AccountHasRagnarokContent, .ro content's override in it) narrowed by the play set
+// the client sent with its character list, so an override can't widen past a set without Midgard; with no set it is the account's answer alone.  The
+// account map itself never asks PlaysWorld (which asks it back)
 // What is decided where: a display is RO's when its CreatureModelData model is under Creature\Ragnarok\ (the client's own test, Unit_C.cpp
 // IsRagnarokSpriteModel), read from the server's DBC files at startup
 
@@ -232,8 +236,22 @@ std::string ROWOWMod::GetContentStatusText(uint32 accountID) const
     std::string accountName;
     AccountMgr::GetName(accountID, accountName);
     char const* overrideText = contentOverride == ROWOW_CONTENT_OVERRIDE_ON ? "on" : (contentOverride == ROWOW_CONTENT_OVERRIDE_OFF ? "off" : "auto");
-    return fmt::format("Ragnarok Online content of account {} ({}): client {}; override {}; in effect: {}.", accountID, accountName, clientText, overrideText,
-        AccountHasRagnarokContent(accountID) == true ? "shown" : "not shown");
+    // MW-DEV 18.30d: a session's (the world thread) is its play set and the account's answer together; the set's own part follows the old sentence
+    bool isShown = AccountHasRagnarokContent(accountID);
+    char const* sessionText = "";
+    if (WorldSession const* session = sWorldSessionMgr->FindSession(accountID); session != nullptr && IsEnabled == true)
+    {
+        isShown = session->PlaysWorld(MW_WORLD_MIDGARD);
+        Optional<uint16> const playSet = session->GetMWPlaySet();
+        if (!playSet)
+            sessionText = "  Session play set: none (the account's answer).";
+        else if ((*playSet & (1 << MW_WORLD_MIDGARD)) != 0)
+            sessionText = "  Session play set: Midgard played.";
+        else
+            sessionText = "  Session play set: Midgard not played (narrows the account's answer).";
+    }
+    return fmt::format("Ragnarok Online content of account {} ({}): client {}; override {}; in effect: {}.{}", accountID, accountName, clientText, overrideText,
+        isShown == true ? "shown" : "not shown", sessionText);
 }
 
 bool ROWOWMod::HasRagnarokContent(Player const* player) const
@@ -349,7 +367,7 @@ void ROWOWMod::ApplyContentAtLogin(Player* player)
     if (IsEnabled == false || player == nullptr || player->GetSession() == nullptr)
         return;
     ROWOWContentState* state = player->CustomData.GetDefault<ROWOWContentState>(ContentStateKey);
-    state->HasRagnarok = AccountHasRagnarokContent(player->GetSession()->GetAccountId());
+    state->HasRagnarok = player->GetSession()->PlaysWorld(MW_WORLD_MIDGARD); // MW-DEV 18.30d
     state->WasLoginRelocated = false;
     if (state->HasRagnarok == true || IsROMap(player->GetMapId()) == false)
         return;
@@ -397,10 +415,11 @@ void ROWOWMod::ApplyContentChange(Player* player)
     if (IsEnabled == false || player == nullptr || player->GetSession() == nullptr)
         return;
     ROWOWContentState* state = player->CustomData.GetDefault<ROWOWContentState>(ContentStateKey);
-    bool hasRagnarok = AccountHasRagnarokContent(player->GetSession()->GetAccountId());
+    bool hasRagnarok = player->GetSession()->PlaysWorld(MW_WORLD_MIDGARD); // MW-DEV 18.30d
     if (state->HasRagnarok == hasRagnarok)
         return;
     state->HasRagnarok = hasRagnarok;
+    player->MarkSpellOwnersChanged(); // 75b-TRAVEL: Midgard's teleport opens or closes with it (0x560's travel byte), at the next update
 
     // What its client shows made right now: everything it sees is sent its looks again (patched for it, OnPatchValuesUpdate, the corpse hook), and the
     // RO look auras on them are taken off its client, or sent again
@@ -580,7 +599,7 @@ public:
         if (ROWOW->IsEnabled == false || player == nullptr || player->GetSession() == nullptr)
             return;
         ROWOWContentState* state = player->CustomData.GetDefault<ROWOWContentState>(ContentStateKey);
-        state->HasRagnarok = ROWOW->AccountHasRagnarokContent(player->GetSession()->GetAccountId());
+        state->HasRagnarok = player->GetSession()->PlaysWorld(MW_WORLD_MIDGARD); // MW-DEV 18.30d (the player's thread: the set is frozen by now)
         state->IsWayOutPending = state->HasRagnarok == false && ROWOW->IsROMap(player->GetMapId()) == true;
     }
 

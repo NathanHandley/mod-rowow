@@ -26,8 +26,10 @@
 #include "MWClasses.h"
 #include "MWExperience.h"
 #include "MWMetaMgr.h"
+#include "MWMetaPetKeys.h"
 #include "MWModuleGuardians.h"
 #include "MWWorldStart.h"
+#include "MWWorldTeleport.h"
 #include "MWWorlds.h"
 #include "Mail.h"
 #include "MailScript.h"
@@ -660,25 +662,36 @@ public:
     // MW-DEV 18.27b (PLAN-1827b 3; Lane Core APPROVED): Ragnarok's part of the character service (ROWOW_Identity.cpp).  The world thread; the
     // character is offline.  A Full reset's Midgard part is checked as a creation's, its head written in the reset's transaction, and on a Midgard
     // gender change the gendered jobs remapped (32-K5); section 17 of the state answer
-    bool CanMWCharacterService(uint32 /*accountId*/, ObjectGuid guid, uint8 /*type*/, CharacterCreateInfo const& info, std::string& reason) override
+    bool CanMWCharacterService(uint32 /*accountId*/, ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, std::string& reason) override
     {
-        return ROWOW->CheckCharacterServiceSections(guid, info.GetMWCreate(), reason);
+        return ROWOW->CheckCharacterServiceSections(guid, info.GetMWCreate(), type == MW_CHARACTER_SERVICE_RACE_CHANGE ? "Race change" : "Full reset", reason);
     }
 
-    void OnMWCharacterService(ObjectGuid guid, uint8 /*type*/, CharacterCreateInfo const& info, CharacterDatabaseTransaction trans) override
+    void OnMWCharacterService(ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, CharacterDatabaseTransaction trans) override
     {
-        ROWOW->AppendCharacterServiceRows(guid, info.GetMWCreate(), trans);
+        ROWOW->AppendCharacterServiceRows(guid, info.GetMWCreate(), type == MW_CHARACTER_SERVICE_RACE_CHANGE ? "Race change" : "Full reset", trans);
     }
 
     void OnMWCharacterServiceWithState(ObjectGuid guid, uint8 /*type*/, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder,
         CharacterDatabaseTransaction trans) override
     {
         ROWOW->AppendCharacterServiceJobRemap(guid, info.GetMWCreate(), holder, trans);
+        ROWOW->AppendCharacterServiceLook(guid, info.GetMWCreate(), holder, trans); // MW-DEV4 T1316: the character list's Midgard look
     }
 
-    void OnMWCharacterServiceState(MWCharacterServiceStateHolder const& /*holder*/, ObjectGuid guid, std::vector<MWStateSection>& sections) override
+    void OnMWCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid) override
     {
-        ROWOW->AppendCharacterServiceState(guid, sections);
+        ROWOW->AddCharacterServiceStateQuery(holder, guid);
+    }
+
+    void OnMWCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections) override
+    {
+        ROWOW->AppendCharacterServiceState(holder, guid, sections);
+    }
+
+    void OnMWCharacterServiceOldClasses(MWCharacterServiceStateHolder const& holder, ObjectGuid /*guid*/, std::vector<MWOldWorldClasses>& oldClasses) override
+    {
+        ROWOW->AppendCharacterServiceOldClasses(holder, oldClasses);
     }
 
     void OnPlayerSendInitialPacketsBeforeAddToMap(Player* player, WorldPacket& /*data*/) override
@@ -774,8 +787,9 @@ public:
         ROWOW->UpdateMidgardAchievementCheck(player); // In every world: a Midgard achievement held back (GM mode, the login's loading)
         if (ROWOW->IsEnabled == false || ROWOW->IsInROForm(player) == false)
             return;
-        // The character's pet stays put away in the form, whatever summoned it again (the core on arrival or at login)
-        if (player->GetPet() != nullptr || player->GetTemporaryUnsummonedPetNumber() != 0)
+        // The character's pet stays put away in the form, whatever summoned it again (the core on arrival or at login).  With class pets on, the core
+        // keeps the put-away numbers for the whole form (chunk 24-P6), so only a pet that is out asks for it
+        if (ROWOW->HasCharacterPetOut(player) == true || (Player::IsClassPetsEnabled() == false && player->GetTemporaryUnsummonedPetNumber() != 0))
             ROWOW->StowCharacterPet(player, *ROWOW->GetIdentity(player));
         ROWOW->UpdateFreeCastAttack(player);
         ROWOW->CheckNoSaveArrival(player);
@@ -887,15 +901,16 @@ public:
             return;
         }
 
-        // Every character has the world travel spells (new ones start with the first).  The travel spell is in the spell book in every world (R4,
-        // research 15e W.4, D643); World Return and Order only in the RO world.  Added without learnSpell's learn packet: the client puts a spell it's
-        // told was learned on an empty action bar button (up to level 10), and World Return and Order are never the character's own buttons (the form's
-        // bars are its identity's).  The client is told quietly after, by SendWorldTravelSpellsToClient
+        // Every character has the world travel spell (new ones start with it) and Order, which is in the spell book in the RO world only.  Added without
+        // learnSpell's learn packet: the client puts a spell it's told was learned on an empty action bar button (up to level 10), and Order is never the
+        // character's own button (the form's bars are its identity's).  The client is told quietly after, by SendWorldTravelSpellsToClient.  World Return is
+        // no one's any more (T1317): a character that knew it loses it here, from its buttons too
         bool isTravelSpellOnButtons = false;
         bool isTravelSpellNew = false; // Added on this login (a new character): the client's initial spell list lacked it
         for (uint32 spellID : { uint32(ROWOW_SPELL_WORLD_TRAVEL), uint32(ROWOW_SPELL_WORLD_RETURN), uint32(ROWOW_SPELL_FOLLOWER_ORDER) })
         {
-            if (player->HasSpell(spellID) == false && sSpellMgr->GetSpellInfo(spellID) != nullptr && sScriptMgr->OnPlayerCanLearnSpell(player, spellID) == true)
+            if (spellID != ROWOW_SPELL_WORLD_RETURN && player->HasSpell(spellID) == false && sSpellMgr->GetSpellInfo(spellID) != nullptr &&
+                sScriptMgr->OnPlayerCanLearnSpell(player, spellID) == true)
                 if (player->addSpell(spellID, SPEC_MASK_ALL, true) == true)
                 {
                     sScriptMgr->OnPlayerLearnSpell(player, spellID);
@@ -916,9 +931,12 @@ public:
                 }
             }
         }
+        bool isWorldReturnGone = player->HasSpell(ROWOW_SPELL_WORLD_RETURN);
+        if (isWorldReturnGone == true)
+            player->removeSpell(ROWOW_SPELL_WORLD_RETURN, SPEC_MASK_ALL, false, false);
         if (isTravelSpellOnButtons == true && ROWOW->IsInROForm(player) == false)
             player->SendActionButtons(1); // (In the form the client has the identity's buttons)
-        ROWOW->SendWorldTravelSpellsToClient(player, isTravelSpellNew);
+        ROWOW->SendWorldTravelSpellsToClient(player, isTravelSpellNew, isWorldReturnGone);
 
         // The Midgard achievements of a character whose identities (any of them, MW-DEV R2) are already past their levels
         ROWOW->CheckMidgardAchievements(player);
@@ -942,7 +960,7 @@ public:
         // The pet loads after the character is placed on the map, so it's put away again here
         if (ROWOW->IsInROForm(player) == true)
         {
-            player->UnsummonPetTemporaryIfAny();
+            player->ApplyClassPetPlaceRule(); // Chunk 24-P6: every class's pet (class pets off: the one pet, as before)
             ROWOW->GetIdentity(player)->IsNoSaveLoginPending = ROWOW->HasMapFlag(player, "nosave");
         }
     }
@@ -1237,9 +1255,9 @@ public:
     // before, as OnPlayerLogin's would); the positions are set in memory only, written by the identity's next save or put away:
     // - Into Midgard: the identity in use (out of Midgard the empty one, ID 0) gets S* as its return position, as a departure into the RO world does;
     //   the Midgard identity that comes into use then takes it over (SwapIdentityInUse's tripReturnPosition, from UseMidgardPrimaryIdentityAtArrival or
-    //   the session update's UseClassIdentity after the core's seat; AppendPendingTripReturnPosition when the swap waits), so World Return goes back to
+    //   the session update's UseClassIdentity after the core's seat; AppendPendingTripReturnPosition when the swap waits), so the way back out goes to
     //   S*, not the bind point.  S* inside a dungeon or raid is its go-back trigger, as the core folds its own return to S* (PlayerLoginIdentity.cpp,
-    //   18.19 review S3) and mod-cityofheroes its hero's (FoldInstancedSpot): World Return never opens an instance.  With no valid go-back trigger the
+    //   18.19 review S3) and mod-cityofheroes its hero's (FoldInstancedSpot): the way back out never opens an instance.  With no valid go-back trigger the
     //   return position is kept
     // - Out of Midgard: a made identity in use gets S* as its last position (the travel spell's way back in), as a departure off the RO world or a
     //   login put out of it without the content (ROWOW_ContentPlayerScript::OnPlayerLogin) does.  The form saved on comes off at the arrival
@@ -1375,8 +1393,8 @@ public:
 
     void OnPlayerClassSetChanged(Player* player) override
     {
-        // A class switch sent the client the whole spell book again (the core's live profile reload): World Return and Order are shown only
-        // in the RO world, so they're quietly taken off it again as after the login's (MWDevNotes TODO T28); the travel spell stays (R4)
+        // A class switch sent the client the whole spell book again (the core's live profile reload): Order is shown only
+        // in the RO world, so it's quietly taken off it again as after the login's (MWDevNotes TODO T28); the travel spell stays (R4)
         if (ROWOW->IsEnabled == false || player->IsInWorld() == false)
             return;
         ROWOW->SendWorldTravelSpellsToClient(player);
@@ -1872,8 +1890,8 @@ public:
     }
 };
 
-// The world travel spell: 8 seconds to the RO world (where the identity last left it, or the training ground for a new one), or back
-// to where the character came from.  The form follows the arrival (ROWOW_IdentityPlayerScript::OnPlayerMapChanged)
+// The world travel spell, "Midgard Travel": 10 seconds to the RO world (where the identity last left it, or the training ground for a new one).  It is no
+// way out (T1317): the other worlds' travel spells are.  The form follows the arrival (ROWOW_IdentityPlayerScript::OnPlayerMapChanged)
 class ROWOW_WorldTravelSpellScript : public SpellScript
 {
     PrepareSpellScript(ROWOW_WorldTravelSpellScript);
@@ -1881,7 +1899,7 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
     SpellCastResult CheckTravel()
     {
         Player* player = GetCaster() != nullptr ? GetCaster()->ToPlayer() : nullptr;
-        // MW-DEV chunk RO-GCD-refusal (T515, T519): World Travel and World Return start the client's global cooldown, and the client skips
+        // MW-DEV chunk RO-GCD-refusal (T515, T519): World Travel starts the client's global cooldown, and the client skips
         // RemoveStartCooldown for SPELL_FAILED_DONT_REPORT (Spell_C.cpp:6890 before :6932), leaving ~1.5 s of client-only GCD.  CUSTOM_ERROR with
         // SPELL_CUSTOM_ERROR_NONE (0) resets it and shows no text: this relies on SPELL_FAILED_CUSTOM_ERROR_0 never being added to GlobalStrings.lua
         if (player == nullptr || ROWOW->IsEnabled == false)
@@ -1889,8 +1907,16 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
         Map* map = player->GetMap();
         if (map->IsDungeon() == true || map->IsBattlegroundOrArena() == true)
             return SPELL_FAILED_NOT_HERE;
+        // T1317: nothing to do in Midgard itself, as the core's own world teleports (MWWorldTeleport::CheckTravel)
+        if (ROWOW->IsROMap(player->GetMapId()) == true)
+        {
+            // A dry check (the Ability Link's) asks for the answer alone
+            if (GetSpell()->IsMWDryCheck() == false)
+                ChatHandler(player->GetSession()).SendSysMessage("You are already in Midgard.");
+            return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal)
+        }
         // A client without Ragnarok Online's content has no way in (ROWOW_Content.cpp)
-        if (ROWOW->IsROMap(player->GetMapId()) == false && ROWOW->HasRagnarokContent(player) == false)
+        if (ROWOW->HasRagnarokContent(player) == false)
         {
             ROWOW->SendRagnarokContentMissingMessage(player);
             return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal: the chat line is the only message; no client GCD left)
@@ -1898,10 +1924,17 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
         // (R4, research 15e W.4, D643: cast from the book, a button or a macro in every world, as from the Ragnarok page's Enter; combat is the spell's
         // attribute, refused by the core before this)
         // Not on a boat or zeppelin: the way back is where the cast left from (OnPlayerBeforeTeleport), and a transport's spot is open sea or air
-        if (ROWOW->IsROMap(player->GetMapId()) == false && player->GetTransport() != nullptr)
+        if (player->GetTransport() != nullptr)
         {
             ChatHandler(player->GetSession()).SendSysMessage("You can't travel to Ragnarok Online from a boat or zeppelin. Wait until you are ashore.");
             return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal: the chat line is the only message; no client GCD left)
+        }
+        // MW-DEV 18.26: nor into a world the session leaves out or the character isn't set up in, as the core's own world teleports
+        if (MWWorldTravelState const travelState = MWWorldTeleport::GetTravelState(player, MW_WORLD_MIDGARD); travelState != MW_WORLD_TRAVEL_USABLE)
+        {
+            if (GetSpell()->IsMWDryCheck() == false)
+                ChatHandler(player->GetSession()).SendSysMessage(MWWorldTeleport::GetTravelStateLine(travelState, MW_WORLD_MIDGARD));
+            return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal)
         }
         ROWOWPosition destination;
         bool isExact = false;
@@ -1916,11 +1949,13 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
         if (player == nullptr)
             return;
         ROWOW->GetIdentity(player)->WorldTravelRequestTick = 0;
+        if (ROWOW->IsROMap(player->GetMapId()) == true)
+            return;
         ROWOWPosition destination;
         bool isExact = false;
         if (ROWOW->GetWorldTravelDestination(player, destination, isExact) == false)
             return;
-        // A stored true id (the last or return position) is its own plane; home, the save point and the start point keep the traveller's (A1b)
+        // A stored true id (the last position) is its own plane; the save point and the start point keep the traveller's (A1b)
         player->TeleportTo(destination.MapID, destination.X, destination.Y, destination.Z, destination.O, isExact == true ? TELE_TO_EXACT_MAP : 0);
     }
 
@@ -2530,6 +2565,8 @@ public:
         Player* player = handler->GetSession()->GetPlayer();
         if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
+        if (MWMetaPetKeys::RefuseWindowCommand(player) == true) // MW-DEV T1314 (Meta 65 Focused Commander): no orders below full health
+            return true;
         if (order == "follow")
             ROWOW->FollowerOrderFollow(player, followerType);
         else if (order == "hold")
@@ -2559,6 +2596,8 @@ public:
         Player* player = handler->GetSession()->GetPlayer();
         if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
+        if (MWMetaPetKeys::RefuseWindowCommand(player) == true) // MW-DEV T1314 (Meta 65)
+            return true;
         ROWOW->FollowerOrderSkill(player, ROWOW_BL_HOM, uint16(skillID), uint16(skillLevel), player->GetSelectedUnit());
         return true;
     }
@@ -2568,6 +2607,8 @@ public:
         Player* player = handler->GetSession()->GetPlayer();
         if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
+        if (MWMetaPetKeys::RefuseWindowCommand(player) == true) // MW-DEV T1314 (Meta 65)
+            return true;
         ROWOW->FollowerOrderSkill(player, ROWOW_BL_MER, uint16(skillID), uint16(skillLevel), player->GetSelectedUnit());
         return true;
     }
@@ -4991,6 +5032,7 @@ public:
         identity->Zeny = zeny;
         identity->IsZenyShared = isZenyShared;
         player->MarkCurrenciesChanged(); // MW-DEV 77: the identity remade (Midgard's currency row)
+        player->MarkSpellOwnersChanged(); // MW-DEV 75e: its old skills are not listed any more
         identity->HairStyle = hairStyle;
         identity->HairColor = hairColor;
         identity->IsHairShared = isHairShared;

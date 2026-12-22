@@ -18,6 +18,7 @@
 //  Copyright (c) rAthena Dev Teams - Licensed under GNU GPL.  For more information, see LICENCE in rAthena's main folder
 
 #include "Creature.h"
+#include "MWMetaPetKeys.h"
 #include "Player.h"
 #include "Unit.h"
 
@@ -563,8 +564,9 @@ namespace
             sc = &NoStatusChange;
         }
 
-        // A Sage casting with Free Cast walks at its own rate, in place of every haste and slowness
-        if (freeCast > 0)
+        // A Sage casting with Free Cast walks at its own rate, in place of every haste and slowness.  MW-DEV T1314 (69 Mindful Steps): that penalty is
+        // gone, so it walks as it does without a cast
+        if (freeCast > 0 && ROWOW->MetaMechHeld(bl, MW_META_STAT_MINDFUL_STEPS) == false)
             speedRate = 175 - 5 * freeCast;
         else
         {
@@ -581,6 +583,8 @@ namespace
                 val = 120 - 6 * ROWOW->PCCheckSkill(bl, ROWOW_SKILL_RG_TUNNELDRIVE);
             else if (isPlayer == true && sc->HasSCE(ROWOW_SC_CHASEWALK) == true && SCVal(sc, ROWOW_SC_CHASEWALK, 3) < 0)
                 val = SCVal(sc, ROWOW_SC_CHASEWALK, 3);
+            else if (MWMetaPetKeys::IsBerserk(bl) == true)
+                val = 0; // T1314 (Meta 72 Puppetmaster): berserk after a charm, nothing slows it
             else
             {
                 val = 0;

@@ -22,6 +22,7 @@
 #include "DatabaseEnv.h"
 #include "Log.h"
 #include "Map.h"
+#include "MWMetaPetKeys.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -673,6 +674,9 @@ bool ROWOWMod::StatusChangeStart(Unit* src, Unit* bl, int32 type, int32 rate, in
         return false;
     if (bl->IsAlive() == false)
         return false;
+    // T1314 (Meta 72 Puppetmaster): berserk after a charm, nothing holds it in place (its slows: the speed sum of StatusCalc)
+    if ((type == ROWOW_SC_ANKLE || type == ROWOW_SC_SPIDERWEB) && MWMetaPetKeys::IsBerserk(bl) == true)
+        return false;
     ROWOWStatusChange* sc = bl->CustomData.GetDefault<ROWOWStatusChange>("ROWOWStatusChange");
 
     // Check for Boss resistances
@@ -1229,6 +1233,8 @@ bool ROWOWMod::StatusChangeStartPostDelay(Unit* src, Unit* bl, int32 type, int32
     UpdateStatusChangeOptions(bl, *sc);
     if (sd != nullptr)
         StatusChangeSaveNeeded(sd);
+    if ((flag & ROWOW_SCSTART_LOADED) == 0)
+        MetaNoteHarm(src, bl, type); // MW-DEV T1314: 71 Spreading Misery
 
     // SendLook: an outfit's body in place of the job's, with no weapon or shield (status_set_viewdata's OPTION_COSTUME)
     if (sd != nullptr && (scdb->Look & ROWOW_OPTION_COSTUME) != 0)
@@ -2749,7 +2755,7 @@ void ROWOWMod::StatusChangeTimer(Unit* bl, int32 type, uint64 tick)
                 if (StatusCharge(bl, 0, sp) == false)
                     break;
                 // If no more SP left, the effect ends immediately
-                if (bl->GetPower(SPPower(bl)) == 0)
+                if (bl->GetPower(SPPower(bl)) == 0 && IsMetaBloodPact(bl) == false)
                     break;
             }
             scTimerNext(1000 + tick);
@@ -2846,7 +2852,7 @@ void ROWOWMod::StatusChangeTimer(Unit* bl, int32 type, uint64 tick)
         case ROWOW_SC_STOMACHACHE:
             if (--(sce->Val4) >= 0)
             {
-                StatusCharge(bl, 0, sce->Val2); // Reduce 8 every 10 seconds.
+                StatusCharge(bl, 0, sce->Val2, false); // Reduce 8 every 10 seconds.
                 if (sd != nullptr && sd->IsSitState() == false) // Force to sit every 10 seconds.
                     sd->SetStandState(UNIT_STAND_STATE_SIT);
                 scTimerNext(10000 + tick);
@@ -3350,9 +3356,14 @@ void ROWOWMod::StatusZap(Unit* bl, uint32 hp, uint32 sp)
     sc->IsPassiveDamage = false;
 }
 
-bool ROWOWMod::StatusCharge(Unit* bl, int64 hp, int64 sp)
+bool ROWOWMod::StatusCharge(Unit* bl, int64 hp, int64 sp, bool isCost)
 {
     // status_charge: pays HP and SP, false when there isn't enough (HP can't be paid down to 0)
+    if (sp > 0 && isCost == true && IsMetaBloodPact(bl) == true) // T1314, Meta 64 Blood Pact: an upkeep in SP is paid in HP
+    {
+        hp += GetMetaBloodPactHP(bl, sp);
+        sp = 0;
+    }
     if (hp > 0 && int64(bl->GetHealth()) <= hp)
         return false;
     if (sp > 0 && int64(bl->GetPower(SPPower(bl))) < sp)
