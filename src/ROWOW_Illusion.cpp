@@ -285,7 +285,9 @@ uint32 ROWOWMod::GetIllusionDisplayIDForPlayer(Player* player, ROWOWIllusion con
 {
     // The weapon drawn while ready and attacking: in the RO form the RO weapon worn in the right hand, otherwise the main hand's, or with
     // none there the ranged slot's.  A weapon this job has no sprite for shows no weapon
+    // MW-DEV4 T1316 B3: on an RO map before the form comes on (GetComingFormLookSpellID) the character still wears another world's weapon: none drawn
     bool isInROForm = IsInROForm(player);
+    bool const isFormComing = isInROForm == false && IsROMap(player->GetMapId()) == true;
     uint32 weaponTypeID = 0;
     if (isInROForm == true)
     {
@@ -302,7 +304,7 @@ uint32 ROWOWMod::GetIllusionDisplayIDForPlayer(Player* player, ROWOWIllusion con
                 weaponTypeID = GetIllusionWeaponSpriteTypeID(illusion, roWeapon->WeaponType);
         }
     }
-    else
+    else if (isFormComing == false)
     {
         Item* weaponItem = player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_MAINHAND);
         if (weaponItem == nullptr || weaponItem->GetTemplate()->Class != ITEM_CLASS_WEAPON)
@@ -333,7 +335,7 @@ uint32 ROWOWMod::GetIllusionDisplayIDForPlayer(Player* player, ROWOWIllusion con
         else if (isShield == true)
             appliedShieldItemID = shieldLook.item;
     }
-    else
+    else if (isFormComing == false)
     {
         offHandItem = player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_OFFHAND);
         isShield = offHandItem != nullptr && offHandItem->GetTemplate()->Class == ITEM_CLASS_ARMOR && offHandItem->GetTemplate()->SubClass == ITEM_SUBCLASS_ARMOR_SHIELD;

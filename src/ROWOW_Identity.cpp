@@ -3774,6 +3774,7 @@ void ROWOWMod::AppendCreateRows(Player* newChar, CharacterDatabaseTransaction tr
         hairColor);
     uint32 const linkedAt = uint32(GameTime::GetGameTime().count());
     ObjectGuid::LowType const identityID = AppendCreationClassLink(guid, cls->classId, linkedAt, trans);
+    AppendCreationLookSnapshot(guid, midgard->gender, uint8(hairStyle), uint8(hairColor), trans); // MW-DEV4 T1316 B2: its sprite in the character list from now on
     // Logged before the commit: "written with" the creation, which may still not commit (then nothing exists)
     LOG_INFO("module.ROWOW", "{} ({}): Ragnarok rows written with the creation: class {} {}, identity {} (head {}/{}, Midgard {}, zeny {}); made at its first arrival",
         newChar->GetName(), guid, cls->classId, sMWClassMgr->GetClassName(MWClassId(MW_WORLD_MIDGARD, cls->classId)), identityID, hairStyle, hairColor,
