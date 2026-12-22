@@ -18,6 +18,7 @@
 #include "CreatureAI.h"
 #include "GameTime.h"
 #include "Map.h"
+#include "MWMetaPetKeys.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "ThreatManager.h"
@@ -680,6 +681,14 @@ bool ROWOWMod::MobAISubHard(Creature* md, uint64 tick)
     Unit* tbl = nullptr;
     Unit* abl = nullptr;
     ROWOWFloorItem const* fitem = nullptr;
+    // T1314 (Meta 72 Puppetmaster): a monster gone berserk after a charm attacks only the one who charmed it: no other attacker and no Provoke moves it
+    if (Player* berserkTarget = MWMetaPetKeys::GetBerserkTarget(md))
+    {
+        mob->TargetID = berserkTarget->GetGUID();
+        mob->AttackedID.Clear();
+        mob->ProvokeFlag.Clear();
+        mode &= ~uint32(ROWOW_MODE_CHANGECHASE);
+    }
     if (mob->TargetID.IsEmpty() == false)
         mob->LootTargetID.Clear();
     else if (mob->LootTargetID.IsEmpty() == false && (fitem = MapFindFloorItem(md->GetMap(), mob->LootTargetID)) == nullptr)

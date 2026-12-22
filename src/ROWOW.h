@@ -3887,6 +3887,7 @@ public:
     int32 MetaMechParam(MWMetaStat stat, char const* name, int32 fallback) const;
     bool IsMetaHarmfulSkill(uint16 skillID) const; // a damage skill: not NoDamage, not support; at an enemy, the ground or around (Q2, Grid v2)
     bool IsMetaModulePet(Player const* player, Creature const* creature) const; // 22 (D1735): the player's homunculus or mercenary; never a taming pet (CQ20)
+    void CollectMetaModulePets(Player* player, std::vector<Creature*>& pets) const; // T1314: the same ones, from the player
     void MetaMechOnCastEnd(Player* sd, uint16 skillID, uint16 skillLevel); // 20 spend and build, 26 force: the cast's latch
     void MetaMechDamage(Unit const* src, int32 attackType, uint16 skillID, ROWOWDamage& d) const; // 20: the latch's percent, end of BattleCalcAttack
     bool IsMetaLuckyStrikeSkill(uint16 skillID) const; // 26 (D41): an ability that can crit: every weapon skill

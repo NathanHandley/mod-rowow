@@ -26,6 +26,7 @@
 #include "MWClasses.h"
 #include "MWExperience.h"
 #include "MWMetaMgr.h"
+#include "MWMetaPetKeys.h"
 #include "MWModuleGuardians.h"
 #include "MWWorldStart.h"
 #include "MWWorldTeleport.h"
@@ -2553,6 +2554,8 @@ public:
         Player* player = handler->GetSession()->GetPlayer();
         if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
+        if (MWMetaPetKeys::RefuseWindowCommand(player) == true) // MW-DEV T1314 (Meta 65 Focused Commander): no orders below full health
+            return true;
         if (order == "follow")
             ROWOW->FollowerOrderFollow(player, followerType);
         else if (order == "hold")
@@ -2582,6 +2585,8 @@ public:
         Player* player = handler->GetSession()->GetPlayer();
         if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
+        if (MWMetaPetKeys::RefuseWindowCommand(player) == true) // MW-DEV T1314 (Meta 65)
+            return true;
         ROWOW->FollowerOrderSkill(player, ROWOW_BL_HOM, uint16(skillID), uint16(skillLevel), player->GetSelectedUnit());
         return true;
     }
@@ -2591,6 +2596,8 @@ public:
         Player* player = handler->GetSession()->GetPlayer();
         if (IsFormPlayerOrRefuse(handler, player) == false) // MW-DEV chunk RO-H1b (R3-PROOF F-1): the refusal is the reply
             return false;
+        if (MWMetaPetKeys::RefuseWindowCommand(player) == true) // MW-DEV T1314 (Meta 65)
+            return true;
         ROWOW->FollowerOrderSkill(player, ROWOW_BL_MER, uint16(skillID), uint16(skillLevel), player->GetSelectedUnit());
         return true;
     }

@@ -48,6 +48,7 @@
 #include "ROWOW.h"
 #include "ROWOW_Script.h"
 #include "ROWOW_Skill.h"
+#include "MWMetaPetKeys.h"
 
 #include <cmath>
 
@@ -2192,6 +2193,8 @@ class ROWOW_FollowerOrderSpellScript : public SpellScript
         Player* player = GetCaster() != nullptr ? GetCaster()->ToPlayer() : nullptr;
         WorldLocation const* dest = GetExplTargetDest();
         if (player == nullptr || dest == nullptr || ROWOW->IsEnabled == false || ROWOW->IsInROForm(player) == false)
+            return;
+        if (MWMetaPetKeys::RefuseWindowCommand(player) == true) // MW-DEV T1314 (Meta 65)
             return;
         ROWOW->FollowerOrderMove(player, ROWOW->GetIdentity(player)->FollowerOrderType, dest->GetPositionX(), dest->GetPositionY(), dest->GetPositionZ());
     }
