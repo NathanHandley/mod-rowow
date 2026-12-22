@@ -28,6 +28,7 @@
 #include "MWMetaMgr.h"
 #include "MWModuleGuardians.h"
 #include "MWWorldStart.h"
+#include "MWWorldTeleport.h"
 #include "MWWorlds.h"
 #include "Mail.h"
 #include "MailScript.h"
@@ -1908,6 +1909,17 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
         {
             ChatHandler(player->GetSession()).SendSysMessage("You can't travel to Ragnarok Online from a boat or zeppelin. Wait until you are ashore.");
             return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal: the chat line is the only message; no client GCD left)
+        }
+        // MW-DEV 18.26: nor into a world the session leaves out or the character isn't set up in, as the core's own world teleports.  The way out always works
+        if (ROWOW->IsROMap(player->GetMapId()) == false)
+        {
+            if (MWWorldTravelState const travelState = MWWorldTeleport::GetTravelState(player, MW_WORLD_MIDGARD); travelState != MW_WORLD_TRAVEL_USABLE)
+            {
+                // A dry check (the Ability Link's) asks for the answer alone
+                if (GetSpell()->IsMWDryCheck() == false)
+                    ChatHandler(player->GetSession()).SendSysMessage(MWWorldTeleport::GetTravelStateLine(travelState, MW_WORLD_MIDGARD));
+                return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal)
+            }
         }
         ROWOWPosition destination;
         bool isExact = false;
