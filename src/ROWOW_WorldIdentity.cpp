@@ -701,13 +701,32 @@ uint32 ROWOWMod::GetComingFormLookSpellID(Player* player)
     ROWOWIdentity* identity = GetIdentity(player);
     if (identity->IsInForm == true || identity->IsLeavingForReset == true)
         return 0;
-    uint32 const mapID = player->GetMapId();
-    MWBorderResolution resolution;
-    player->ResolveBorderSet(MapWorlds::GetWorldOfMap(mapID), MapWorlds::GetPlaneOfMap(mapID), mapID, resolution);
-    if (resolution.primary.IsSet() == false || resolution.primary.world != MW_WORLD_MIDGARD)
-        return 0;
+    uint16 classID = 0;
+    if (player->HasPendingServicePicks() == true)
+    {
+        // A character service's picks land first, whatever the set, and the form waits for them (Player::_UpdateServicePickLanding): the Midgard one.  The
+        // core keeps them to itself: one read by the primary key, at the arrival, only in the login that lands them
+        ROWOWWorldIdentityState* state = GetWorldIdentityState(player);
+        if (state->IsServicePickRead == false)
+        {
+            state->IsServicePickRead = true;
+            if (QueryResult result = CharacterDatabase.Query("SELECT `class_id` FROM `mw_character_service_pick` WHERE `guid` = {} AND `world` = {}",
+                player->GetGUID().GetCounter(), uint32(MW_WORLD_MIDGARD)))
+                state->ServicePickClassID = result->Fetch()[0].Get<uint16>();
+        }
+        classID = state->ServicePickClassID;
+    }
+    if (classID == 0)
+    {
+        uint32 const mapID = player->GetMapId();
+        MWBorderResolution resolution;
+        player->ResolveBorderSet(MapWorlds::GetWorldOfMap(mapID), MapWorlds::GetPlaneOfMap(mapID), mapID, resolution);
+        if (resolution.primary.IsSet() == false || resolution.primary.world != MW_WORLD_MIDGARD)
+            return 0;
+        classID = resolution.primary.id;
+    }
 
-    // The job picked to be shown (as GetIdentityLookJob), else the class's identity's; one not made yet is made a Novice (InitNewIdentity)
+    // The job picked to be shown (as GetIdentityLookJob), else the class's identity's
     ROWOWJob const* job = nullptr;
     if (identity->SpriteJobID >= 0 && identity->JobHistoryJobIDs.find(uint16(identity->SpriteJobID)) != identity->JobHistoryJobIDs.end())
     {
@@ -716,19 +735,45 @@ uint32 ROWOWMod::GetComingFormLookSpellID(Player* player)
             job = spriteJob;
     }
     if (job == nullptr)
-    {
-        uint16 jobID = ROWOW_JOB_NOVICE;
-        ROWOWClassLinks const* links = GetClassLinks(player);
-        auto linkIter = links->LinksByClassID.find(resolution.primary.id);
-        ObjectGuid::LowType const linkID = linkIter != links->LinksByClassID.end() ? linkIter->second.IdentityID : 0;
-        ROWOWIdentitySummaries const* summaries = GetIdentitySummaries(player);
-        if (linkID != 0 && linkID == identity->IdentityID && identity->Exists == true)
-            jobID = identity->JobID;
-        else if (auto summaryIter = summaries->ByID.find(linkID); linkID != 0 && summaryIter != summaries->ByID.end())
-            jobID = summaryIter->second.Facts.JobID;
-        job = GetJob(jobID);
-    }
+        job = GetJob(GetComingIdentityJobID(player, *identity, classID));
     return GetIdentityLookIllusionSpellID(player, job, false);
+}
+
+uint16 ROWOWMod::GetComingIdentityJobID(Player* player, ROWOWIdentity const& identity, uint16 classID)
+{
+    // MW-DEV4 T1316 B3: the class's linked identity (one not made yet is made a Novice, InitNewIdentity); with no link, the made identity the class will
+    // adopt (PickAdoptedClassIdentity's rule, without the roles and alignment, which a service's landing is still to change), else a new one
+    ROWOWClassLinks const* links = GetClassLinks(player);
+    ROWOWIdentitySummaries const* summaries = GetIdentitySummaries(player);
+    auto linkIter = links->LinksByClassID.find(classID);
+    if (linkIter != links->LinksByClassID.end())
+    {
+        ObjectGuid::LowType const linkID = linkIter->second.IdentityID;
+        if (linkID == identity.IdentityID)
+            return identity.Exists == true ? identity.JobID : uint16(ROWOW_JOB_NOVICE);
+        auto summaryIter = summaries->ByID.find(linkID);
+        return summaryIter != summaries->ByID.end() ? summaryIter->second.Facts.JobID : uint16(ROWOW_JOB_NOVICE);
+    }
+    ObjectGuid::LowType adoptedID = 0;
+    ROWOWIdentityFacts adoptedFacts;
+    int32 adoptedStep = -1;
+    for (auto const& summaryPair : summaries->ByID)
+    {
+        ROWOWIdentityFacts const& facts = summaryPair.second.Facts;
+        if (IsIdentityEligibleForClass(nullptr, *links, summaryPair.first, facts, classID) == false)
+            continue;
+        int32 step = -1;
+        uint16 memoClassID = 0;
+        bool isMemoContradicted = false;
+        GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
+        if (adoptedID == 0 || IsIdentityDeeper(summaryPair.first, facts, step, adoptedID, adoptedFacts, adoptedStep) == true)
+        {
+            adoptedID = summaryPair.first;
+            adoptedFacts = facts;
+            adoptedStep = step;
+        }
+    }
+    return adoptedID != 0 ? adoptedFacts.JobID : uint16(ROWOW_JOB_NOVICE);
 }
 
 uint32 ROWOWMod::GetOutfitOption(Player* player)

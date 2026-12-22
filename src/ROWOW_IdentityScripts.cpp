@@ -675,6 +675,7 @@ public:
         CharacterDatabaseTransaction trans) override
     {
         ROWOW->AppendCharacterServiceJobRemap(guid, info.GetMWCreate(), holder, trans);
+        ROWOW->AppendCharacterServiceLook(guid, info.GetMWCreate(), holder, trans); // MW-DEV4 T1316: the character list's Midgard look
     }
 
     void OnMWCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid) override
