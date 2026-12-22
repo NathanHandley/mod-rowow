@@ -356,6 +356,7 @@ namespace
 
         void ApplyAdditionalEffects(Unit* src, Unit* target, uint16 skillLevel, uint64 /*tick*/, int32 /*attackType*/, uint8 /*dmgLv*/) const override
         {
+            ROWOWMod::MetaAreaHarmScope const areaHarm; // MW-DEV T1314: a splash
             ROWOW->SCStart2(src, target, ROWOW_SC_POISON, 100, skillLevel, int32(src->GetGUID().GetCounter()), ROWOW->SkillGetTime2(SkillID, skillLevel));
         }
     };
@@ -421,6 +422,7 @@ namespace
         {
             // Any enemies hit by this skill will receive Stun, Darkness, or external bleeding status ailment with a 5%+5*skill_lv% chance.
             // (Each takes the duration of the skill's level 1, 2 or 3)
+            ROWOWMod::MetaAreaHarmScope const areaHarm; // MW-DEV T1314: an area's
             switch (urand(0, 2))
             {
                 case 0:

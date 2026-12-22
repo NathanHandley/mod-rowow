@@ -1211,6 +1211,7 @@ ROWOWSkillUnitGroupTickset* ROWOWMod::SkillUnitGroupTicksetSearch(Unit* bl, ROWO
 
 int32 ROWOWMod::SkillUnitOnPlace(Map* map, ROWOWSkillUnitGroup& group, int32 index, Unit* bl, uint64 tick)
 {
+    MetaAreaHarmScope const areaHarm; // MW-DEV T1314: what lies on the ground is no single-target harm
     // skill_unit_onplace: what stepping into the unit's cell (or the cell being placed under it) does; a magic unit does nothing on Land
     // Protector, nor a song on Basilica.  A song's or an ensemble's status is given to those in it (not to its performer, but with the Bard
     // and Dancer spirit), lasting a moment past the group (its icon endless).  (Maelstrom's cells, Hovering, and the other jobs' units come
@@ -1431,6 +1432,7 @@ int32 ROWOWMod::SkillUnitOnPlace(Map* map, ROWOWSkillUnitGroup& group, int32 ind
 
 int32 ROWOWMod::SkillUnitOnPlaceTimer(Map* map, ROWOWSkillUnitGroup& group, int32 index, Unit* bl, uint64 tick)
 {
+    MetaAreaHarmScope const areaHarm; // MW-DEV T1314: what lies on the ground is no single-target harm
     // skill_unit_onplace_timer: each interval (the group's), what standing in the unit's reach does: a trap goes off (and is spent for 1.5
     // seconds), a song or dance does its part.  (The other jobs' units, Siren's Voice and Hovering come with them)
     ROWOWSkillUnit& unit = group.Units[index];
@@ -2861,6 +2863,7 @@ void ROWOWMod::SkillClaymoreSpringTraps(Map* map, ROWOWSkillUnitGroup& group, in
 
 int32 ROWOWMod::SkillTrapSplash(Map* map, Unit* bl, ROWOWSkillUnitGroup& group, int32 index, uint64 tick)
 {
+    MetaAreaHarmScope const areaHarm; // MW-DEV T1314: what lies on the ground is no single-target harm
     // skill_trap_splash: what a trap that went off does to each char in its splash: Sandman's sleep, the others' attack (split among those
     // around for a split skill), from the trap's cell
     ROWOWSkillUnit const& unit = group.Units[index];

@@ -911,6 +911,7 @@ ROWOWDamage ROWOWMod::BattleCalcAttack(int32 attackType, Unit* src, Unit* target
     }
     MetaPetDamage(src, d); // MW-DEV4 30-M5 (Meta 17 PetDamagePct): a player's homunculus's or mercenary's damage x its master's factor, before the miss test
     MetaMechDamage(src, attackType, skillID, d); // MW-DEV4 36-X10 (20 Elemental Balance): the cast's paid stacks, after 17
+    MetaKeysFocusDamage(src, d); // MW-DEV T1314 (67 Channeler's Focus): the player's Damage Done
     if (d.Damage + d.Damage2 < 1)
     {
         // Miss/Absorbed
@@ -3252,7 +3253,7 @@ void ROWOWMod::BattleDrain(Player* sd, Unit* /*tbl*/, int64 rdamage, int64 ldama
     if (thp == 0 && tsp == 0)
         return;
     // status_heal with flag 1 (shown only with show_hp_sp_drain): a negative part is taken (status_damage), as Zipper Bear's SP per hit
-    if (thp > 0 && sd->IsAlive() == true)
+    if (thp > 0 && sd->IsAlive() == true && IsMetaKeysOwnHealBlocked(sd, sd) == false) // (MW-DEV T1314, 74)
         sd->ModifyHealth(int32(std::min<int64>(MWAstralVeils::Healing(sd, uint32(thp)), int64(sd->GetMaxHealth() - sd->GetHealth()))));
     if (tsp > 0)
         StatusHeal(sd, 0, tsp, 1, sd, 0);

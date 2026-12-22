@@ -1233,6 +1233,8 @@ bool ROWOWMod::StatusChangeStartPostDelay(Unit* src, Unit* bl, int32 type, int32
     UpdateStatusChangeOptions(bl, *sc);
     if (sd != nullptr)
         StatusChangeSaveNeeded(sd);
+    if ((flag & ROWOW_SCSTART_LOADED) == 0)
+        MetaNoteHarm(src, bl, type); // MW-DEV T1314: 71 Spreading Misery
 
     // SendLook: an outfit's body in place of the job's, with no weapon or shield (status_set_viewdata's OPTION_COSTUME)
     if (sd != nullptr && (scdb->Look & ROWOW_OPTION_COSTUME) != 0)
