@@ -2469,7 +2469,7 @@ void ROWOWMod::UpdateClassIdentity(Player* player)
         if (identity->ClassID != oldClassID)
             player->MarkSpellOwnersChanged(); // MW-DEV 75e: 0x560 lists its skills by its class
         // (Swapped in elsewhere since the refusal; or R3-REVIEW S4, the retry: the core refused the form after the swap.  Not every tick: EnterROForm
-        // interrupts the casts and the core logs each refusal, so every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS, and never during a cast, World Return's included.
+        // interrupts the casts and the core logs each refusal, so every ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS, and never during a cast, the travel spell's included.
         // The core's own arrival repair and hold's end call EnterGameFormNow too: this is the module's own way, not the only one)
         if (isMidgardEntry == true && links->IsFormEntryPending == true && (isFormEntryRetry == false || (GetTick() - links->FormEntryRetryTick >=
             ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS && player->IsNonMeleeSpellCast(false) == false)))

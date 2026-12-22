@@ -405,7 +405,11 @@ struct ROWOWDataTable
 #define ROWOW_SPELL_TAME                            200012  // What a taming item casts: the use item spell with a target (RO's capture cursor)
 #define ROWOW_SPELL_FOLLOWER_ORDER                  200013  // A spot on the ground for a homunculus or mercenary (RO's Alt and click)
 #define ROWOW_SPELL_ARROW_ATTACK                    200014  // The arrow flying to the target of a bow attack (a visual-only missile)
-#define ROWOW_SPELL_WORLD_RETURN                    200015  // The world travel spell as the RO world's spell book shows it, World Return
+#define ROWOW_SPELL_WORLD_RETURN                    200015  // World Return, the old way back: no character has it any more (T1317), its Spell.dbc row stays
+#define ROWOW_SPELL_TRAVEL_AZEROTH                  86800   // The core's travel spells (MWWorldTeleport.h), the ways out of Midgard: Azeroth Travel
+#define ROWOW_SPELL_TRAVEL_NORRATH                  86801   // Norrath Travel
+#define ROWOW_SPELL_TRAVEL_ROGUE_ISLES              86802   // Primal Earth Travel, the villain side's
+#define ROWOW_SPELL_TRAVEL_PARAGON_CITY             299900  // Primal Earth Travel, the hero side's (mod-cityofheroes')
 #define ROWOW_WORLD_TRAVEL_REQUEST_TIME_IN_MS       15000   // How long the Ragnarok page's Enter button lets the world travel spell start and finish
 #define ROWOW_FORM_ENTRY_RETRY_TIME_IN_MS           10000   // MW-DEV chunk R3 (R3-REVIEW S4): how often the session update tries a pending form entry again
 // MW-DEV chunk 31-B23 (B23-PLAN 9; design check S3): GainLentExp's answer.
@@ -3441,7 +3445,7 @@ public:
     bool CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor);
     void StartWorldTravel(Player* player); // .ro enter: the world travel spell's 10 second cast into the RO world
     bool IsWorldTravelRequested(Player* player) const; // .ro enter's request, or a travel cast under way: a class or identity change waits (R4)
-    void SendWorldTravelSpellsToClient(Player* player, bool isTravelSpellNew = false) const; // The book shows the travel spell in every world (R4), World Return only in the RO world
+    void SendWorldTravelSpellsToClient(Player* player, bool isTravelSpellNew = false, bool isWorldReturnGone = false) const; // Order, in the RO world's book only; and a login's changes
 
     // Turning into the form and back, on arriving in and leaving the RO world (and at login).  These change the character's values,
     // spells and action bars, which works before the character is added to the map, so the client is first sent the character already
