@@ -396,7 +396,7 @@ struct ROWOWDataTable
 #define ROWOW_NOTIFYEFFECT_PHARMACY_FAILURE         6   // EF_PHARMACY_FAIL
 
 // The fixed RO spells (200000-200099, the converter's RO_SPELL_ID_* values)
-#define ROWOW_SPELL_WORLD_TRAVEL                    200000  // Every character's 8 second cast into the RO world and back
+#define ROWOW_SPELL_WORLD_TRAVEL                    200000  // Every character's 10 second cast into the RO world and back
 #define ROWOW_SPELL_BASE_LEVEL_UP                   200001  // RO's base level up effect (the angel and levelup.wav)
 #define ROWOW_SPELL_JOB_LEVEL_UP                    200002  // RO's job level up effect
 #define ROWOW_SPELL_WEAPON_HIT_SOUND_START          200003  // RO's weapon hit sounds, 200003-200010 (see GetWeaponHitSoundSpellID)
@@ -3430,7 +3430,7 @@ public:
     // Ragnarok page.  The character creation (.ro create): a new Novice, with its start items.  The hair is picked for the character's first identity only: with
     // one in another save slot the new one has their head, whatever is passed
     bool CreateIdentity(Player* player, uint32 hairStyle, uint32 hairColor);
-    void StartWorldTravel(Player* player); // .ro enter: the world travel spell's 8 second cast into the RO world
+    void StartWorldTravel(Player* player); // .ro enter: the world travel spell's 10 second cast into the RO world
     bool IsWorldTravelRequested(Player* player) const; // .ro enter's request, or a travel cast under way: a class or identity change waits (R4)
     void SendWorldTravelSpellsToClient(Player* player, bool isTravelSpellNew = false) const; // The book shows the travel spell in every world (R4), World Return only in the RO world
 
