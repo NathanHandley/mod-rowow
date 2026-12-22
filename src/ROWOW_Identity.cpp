@@ -3549,6 +3549,8 @@ namespace
     constexpr uint8 ROWOW_STATE_SECTION_VERSION = 1;
     constexpr uint8 ROWOW_STATE_FLAG_ROW = 0x01;          // The character has a mod_rowow_identity_character row
     CharacterDatabaseStatements StateHeadStatement = MW_MODULE_STATEMENT_NONE; // CORE-MODSTMT: section 17's read (RegisterCharacterStatements)
+    constexpr uint8 ROWOW_STATE_OLD_JOB_TAG = 1;          // MW-DEV 18.27 old profiles: its key among the module's queries of the state read (no section id)
+    CharacterDatabaseStatements StateOldJobStatement = MW_MODULE_STATEMENT_NONE;
     // The character's identities (GetCharacterIdentityIDs(guid, false)'s set), as a subquery for one UPDATE in the service's transaction
     std::string GetCharacterIdentitySetSQL(ObjectGuid::LowType guid)
     {
@@ -3569,8 +3571,15 @@ void ROWOWMod::RegisterCharacterStatements()
 {
     // CORE-MODSTMT (PLAN-MODSTMT Rev 1): the module's own prepared statements, before the configuration is read, so whether the module is on or not
     // (its tables exist either way: its SQL updates run anyway)
-    StateHeadStatement = RegisterMWModuleStatement("mod-rowow", "state head", "SELECT `hair_style`, `hair_color` FROM `mod_rowow_identity_character` "
-        "WHERE `guid` = ?", CONNECTION_ASYNC);
+    StateHeadStatement = RegisterMWModuleStatement("mod-rowow", "state head", "SELECT `hair_style`, `hair_color`, (SELECT n.`gender` FROM "
+        "`mw_character_identity` n WHERE n.`guid` = `mod_rowow_identity_character`.`guid` AND n.`world` = 1) FROM `mod_rowow_identity_character` WHERE `guid` = ?",
+        CONNECTION_ASYNC);
+    // MW-DEV 18.27 old profiles: the identity a character without a class link plays, as the login finds it (LoadIdentitySlotRecord: the old pick's save slot,
+    // else the character's GUID), with the Valkyrie's memo
+    StateOldJobStatement = RegisterMWModuleStatement("mod-rowow", "state old job", "SELECT i.`job`, i.`base_level`, v.`value` FROM `mod_rowow_identity` i LEFT JOIN "
+        "`mod_rowow_identity_variable` v ON v.`guid` = i.`guid` AND LOWER(v.`name`) = 'advjob' AND v.`index` = 0 WHERE i.`guid` = COALESCE((SELECT s.`identity` FROM "
+        "`mod_rowow_identity_slot` s WHERE s.`guid` = ? AND s.`slot` = COALESCE((SELECT c.`slot` FROM `mod_rowow_identity_character` c WHERE c.`guid` = ?), 1)), ?) "
+        "AND NOT EXISTS (SELECT 1 FROM `mod_rowow_class_identity` l WHERE l.`guid` = ?)", CONNECTION_ASYNC);
 }
 
 void ROWOWMod::AddCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid) const
@@ -3581,6 +3590,47 @@ void ROWOWMod::AddCharacterServiceStateQuery(MWCharacterServiceStateHolder& hold
     CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(StateHeadStatement);
     stmt->SetData(0, guid.GetCounter());
     holder.AddModuleQuery(MW_WORLD_MIDGARD, ROWOW_STATE_SECTION_ID, stmt);
+    if (IsMWModuleStatementReady(StateOldJobStatement) == false)
+        return;
+    stmt = CharacterDatabase.GetPreparedStatement(StateOldJobStatement);
+    for (uint8 index = 0; index < 4; ++index)
+        stmt->SetData(index, guid.GetCounter());
+    holder.AddModuleQuery(MW_WORLD_MIDGARD, ROWOW_STATE_OLD_JOB_TAG, stmt);
+}
+
+void ROWOWMod::AppendCharacterServiceOldClasses(MWCharacterServiceStateHolder const& holder, std::vector<MWOldWorldClasses>& oldClasses) const
+{
+    // MW-DEV 18.27 old profiles (PLAN-1827-OLD part B): Midgard's class of a character whose identity has no class yet: the class lines its job is on
+    // (GetIdentityClassLines, as the first login places it).  One line: the pick; several (a Swordman): held only, so the page asks; a Novice with no memo
+    // is on every line, which says nothing, so nothing is sent.  The world thread: the read's rows and startup data only
+    if (IsEnabled == false)
+        return;
+    PreparedQueryResult result = holder.GetModuleResult(MW_WORLD_MIDGARD, ROWOW_STATE_OLD_JOB_TAG);
+    if (!result)
+        return;
+    Field* fields = result->Fetch();
+    ROWOWIdentityFacts facts;
+    facts.IsMade = true;
+    facts.JobID = fields[0].Get<uint16>();
+    facts.BaseLevel = fields[1].Get<uint8>();
+    facts.AdvJobID = fields[2].IsNull() == true ? 0 : uint32(std::clamp<int64>(fields[2].Get<int64>(), 0, int64(0xFFFFFFFF)));
+    int32 step = -1;
+    uint16 memoClassID = 0;
+    bool isMemoContradicted = false;
+    std::vector<uint16> lines = GetIdentityClassLines(facts, step, memoClassID, isMemoContradicted);
+    std::erase_if(lines, [](uint16 classID) { return sMWClassMgr->IsClassOffered(MWClassId(MW_WORLD_MIDGARD, classID)) == false; });
+    if (lines.empty() == true || (step == 0 && memoClassID == 0))
+        return;
+    MWOldWorldClasses midgard;
+    midgard.world = MW_WORLD_MIDGARD;
+    for (uint16 classID : lines)
+        midgard.held.push_back({ classID, uint8(std::clamp<uint32>(facts.BaseLevel, 1, 255)) });
+    if (lines.size() == 1)
+    {
+        midgard.pickSlot = MW_CREATE_SLOT_HELD;
+        midgard.pickClassId = lines.front();
+    }
+    oldClasses.push_back(std::move(midgard));
 }
 
 void ROWOWMod::AppendCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections) const
@@ -3605,22 +3655,38 @@ void ROWOWMod::AppendCharacterServiceState(MWCharacterServiceStateHolder const& 
     {
         rows = 1;
         Field* fields = result->Fetch();
-        section.bytes[1] = ROWOW_STATE_FLAG_ROW;
-        section.bytes[2] = fields[0].Get<uint8>();
-        section.bytes[3] = fields[1].Get<uint8>();
+        uint8 const hairStyle = fields[0].Get<uint8>();
+        uint8 const hairColor = fields[1].Get<uint8>();
+        // MW-DEV 18.27 old profiles (PLAN-1827-OLD C1): a head op 1 would refuse (CheckCreateSections V6; style 0 is no head yet) is answered as none stored,
+        // so the page opens at its default head and the player can finish.  What is stored stays until they do.  Midgard's gender as op 0 answers it
+        uint8 gender = GENDER_MALE;
+        if (PreparedQueryResult info = holder.GetPreparedResult(MWCharacterServiceStateHolder::QUERY_INFO))
+            gender = info->Fetch()[2].Get<uint8>();
+        if (fields[2].IsNull() == false)
+            gender = fields[2].Get<uint8>(); // (In the module's own row: a holder's result is one cursor, and the core walks QUERY_IDENTITY itself)
+        if (HeadSpellIDsByKey.find(GetHeadKey(hairStyle, hairColor, gender == GENDER_MALE)) != HeadSpellIDsByKey.end())
+        {
+            section.bytes[1] = ROWOW_STATE_FLAG_ROW;
+            section.bytes[2] = hairStyle;
+            section.bytes[3] = hairColor;
+        }
+        else if (hairStyle != 0)
+            LOG_INFO("module.ROWOW", "ROWOWMod character {} state answer: the stored head {}/{} is not in the table for a {} Midgard character; answered as none stored",
+                guid.GetCounter(), uint32(hairStyle), uint32(hairColor), gender == GENDER_MALE ? "male" : "female");
     }
     sections.push_back(std::move(section));
     LOG_DEBUG("module.ROWOW", "ROWOWMod character {} state answer: section {} from {} character rows", guid.GetCounter(), uint32(ROWOW_STATE_SECTION_ID), rows);
 }
 
-bool ROWOWMod::CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, std::string& reason) const
+bool ROWOWMod::CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, char const* serviceName, std::string& reason) const
 {
     // MW-DEV 18.27b (PLAN-1827b 3.2): the reset's Midgard part as a creation's (V0-V8: off or not set up ignored, the head needed and in the table
-    // in the Midgard gender, the class's line, slot 3).  Startup data only
-    return CheckCreateSections(block, fmt::format("character {} (a Full reset)", guid.GetCounter()), reason);
+    // in the Midgard gender, the class's line, slot 3).  Startup data only.  The Race change (type 2, 18.27 piece 2) the same way: its Midgard gender and
+    // class are the stored ones (the core's check), so only the head is new, and the job remap finds no change
+    return CheckCreateSections(block, fmt::format("character {} (a {})", guid.GetCounter(), serviceName), reason);
 }
 
-void ROWOWMod::AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, CharacterDatabaseTransaction trans) const
+void ROWOWMod::AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, char const* serviceName, CharacterDatabaseTransaction trans) const
 {
     // MW-DEV 18.27b (PLAN-1827b 3.2; Lane Core M1, N2): the head, with Midgard set up and offered (the keys CheckCreateSections ignores on).  A new
     // character row carries AppendCreateRows' columns (guid, zeny, hair_style, hair_color); an existing one gets the head only.  Every identity's
@@ -3637,7 +3703,7 @@ void ROWOWMod::AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& 
     trans->Append("INSERT INTO `mod_rowow_identity_character` (`guid`, `zeny`, `hair_style`, `hair_color`) VALUES ({}, {}, {}, {}) "
         "ON DUPLICATE KEY UPDATE `hair_style` = VALUES(`hair_style`), `hair_color` = VALUES(`hair_color`)", lowGuid, StartZeny, hairStyle, hairColor);
     trans->Append("UPDATE `mod_rowow_identity` SET `hair_style` = {}, `hair_color` = {} WHERE {}", hairStyle, hairColor, GetCharacterIdentitySetSQL(lowGuid));
-    LOG_INFO("module.ROWOW", "ROWOWMod character {} Full reset: the head {}/{} written to the character row and its identities", lowGuid, hairStyle, hairColor);
+    LOG_INFO("module.ROWOW", "ROWOWMod character {} {}: the head {}/{} written to the character row and its identities", lowGuid, serviceName, hairStyle, hairColor);
 }
 
 void ROWOWMod::AppendCharacterServiceJobRemap(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder,

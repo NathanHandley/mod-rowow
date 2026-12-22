@@ -661,14 +661,14 @@ public:
     // MW-DEV 18.27b (PLAN-1827b 3; Lane Core APPROVED): Ragnarok's part of the character service (ROWOW_Identity.cpp).  The world thread; the
     // character is offline.  A Full reset's Midgard part is checked as a creation's, its head written in the reset's transaction, and on a Midgard
     // gender change the gendered jobs remapped (32-K5); section 17 of the state answer
-    bool CanMWCharacterService(uint32 /*accountId*/, ObjectGuid guid, uint8 /*type*/, CharacterCreateInfo const& info, std::string& reason) override
+    bool CanMWCharacterService(uint32 /*accountId*/, ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, std::string& reason) override
     {
-        return ROWOW->CheckCharacterServiceSections(guid, info.GetMWCreate(), reason);
+        return ROWOW->CheckCharacterServiceSections(guid, info.GetMWCreate(), type == MW_CHARACTER_SERVICE_RACE_CHANGE ? "Race change" : "Full reset", reason);
     }
 
-    void OnMWCharacterService(ObjectGuid guid, uint8 /*type*/, CharacterCreateInfo const& info, CharacterDatabaseTransaction trans) override
+    void OnMWCharacterService(ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, CharacterDatabaseTransaction trans) override
     {
-        ROWOW->AppendCharacterServiceRows(guid, info.GetMWCreate(), trans);
+        ROWOW->AppendCharacterServiceRows(guid, info.GetMWCreate(), type == MW_CHARACTER_SERVICE_RACE_CHANGE ? "Race change" : "Full reset", trans);
     }
 
     void OnMWCharacterServiceWithState(ObjectGuid guid, uint8 /*type*/, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder,
@@ -685,6 +685,11 @@ public:
     void OnMWCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections) override
     {
         ROWOW->AppendCharacterServiceState(holder, guid, sections);
+    }
+
+    void OnMWCharacterServiceOldClasses(MWCharacterServiceStateHolder const& holder, ObjectGuid /*guid*/, std::vector<MWOldWorldClasses>& oldClasses) override
+    {
+        ROWOW->AppendCharacterServiceOldClasses(holder, oldClasses);
     }
 
     void OnPlayerSendInitialPacketsBeforeAddToMap(Player* player, WorldPacket& /*data*/) override

@@ -73,6 +73,7 @@ struct MWClassStage; // MWClasses.h (MW-DEV chunk R1: ROWOWMod::GetBabyLineEndSt
 struct MWClassRecordRow; // MWClasses.h (MW-DEV4 Meta step 1: ROWOWMod::GetROClassMetaProgress)
 struct MWClassBook; // MWClasses.h (MW-DEV 68b: ROWOWMod::FillClassBook)
 struct MWStateSection; // MWCharacterService.h (MW-DEV 18.27b: ROWOWMod::AppendCharacterServiceState)
+struct MWOldWorldClasses; // The same file (MW-DEV 18.27 old profiles: ROWOWMod::AppendCharacterServiceOldClasses)
 class MWCharacterServiceStateHolder; // MWCharacterService.h (MW-DEV 18.27b)
 struct MWCurrencyEntry; // MWCurrencies.h (MW-DEV 77: ROWOWMod::AppendMidgardCurrency)
 struct MWProgressionSummary; // MWProgression.h (MW-DEV chunk 35-R1b: ROWOWMod::FillROProgressionSummary)
@@ -3932,9 +3933,10 @@ public:
     void RegisterCharacterServiceState() const; // Lane Core M-B1: (1, 17) for op 1's guard, once at startup, only while the module is on
     static void RegisterCharacterStatements(); // CORE-MODSTMT: the module's prepared statements, from Addmod_rowowScripts (before the databases open)
     void AddCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid) const;
+    void AppendCharacterServiceOldClasses(MWCharacterServiceStateHolder const& holder, std::vector<MWOldWorldClasses>& oldClasses) const;
     void AppendCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections) const;
-    bool CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, std::string& reason) const;
-    void AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, CharacterDatabaseTransaction trans) const;
+    bool CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, char const* serviceName, std::string& reason) const;
+    void AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, char const* serviceName, CharacterDatabaseTransaction trans) const;
     void AppendCharacterServiceJobRemap(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder,
         CharacterDatabaseTransaction trans) const;
     ObjectGuid::LowType AppendCreationClassLink(ObjectGuid::LowType guid, uint16 classID, uint32 linkedAt, CharacterDatabaseTransaction trans);
