@@ -18,6 +18,7 @@
 #include "Log.h"
 #include "MWMeta.h"
 #include "MWMetaMgr.h"
+#include "MWMetaPetKeys.h"
 #include "SpellAuras.h"
 #include "Player.h"
 #include "Unit.h"
@@ -287,7 +288,15 @@ void ROWOWMod::MetaPetDamage(Unit const* src, ROWOWDamage& d)
     // 17 PetDamagePct (Q3, Q9: the homunculus and the mercenary; Blitz Beat and the alchemist's summons are the player's own skills): at the very end
     // of battle_calc_attack, before the miss test, so 0 stays 0 and the miss branch is as it was.  RO's swings return before every core damage path
     // (CalculateMeleeDamage), so the core's 17 never sees them: applied once, here
-    if (src == nullptr || src->IsCreature() == false || IsROFollower(src) == false)
+    if (src == nullptr || src->IsCreature() == false)
+        return;
+    // MW-DEV T1314: the pet keystones' factor (65 on the homunculus and the mercenary, 72 on a charmed monster and on one gone berserk), in the same place
+    if (float const keys = MWMetaPetKeys::GetDamageFactor(src); keys != 1.f)
+    {
+        d.Damage = int64(double(d.Damage) * keys);
+        d.Damage2 = int64(double(d.Damage2) * keys);
+    }
+    if (IsROFollower(src) == false)
         return;
     Player* master = GetFollowerMaster(src);
     ROWOWIdentity* identity = master != nullptr ? master->CustomData.Get<ROWOWIdentity>("ROWOWIdentity") : nullptr;
@@ -452,6 +461,17 @@ bool ROWOWMod::IsMetaModulePet(Player const* player, Creature const* creature) c
         return false;
     int32 const type = GetFollowerType(creature);
     return (type == ROWOW_BL_HOM || type == ROWOW_BL_MER) && GetFollowerMaster(creature) == player;
+}
+
+void ROWOWMod::CollectMetaModulePets(Player* player, std::vector<Creature*>& pets) const
+{
+    // MW-DEV T1314 (76 Exchange Suffering): the same two, from their master
+    if (IsEnabled == false || player == nullptr)
+        return;
+    for (int32 followerType : { ROWOW_BL_HOM, ROWOW_BL_MER })
+        if (ROWOWFollower const* fd = GetFollower(player, followerType))
+            if (Creature* md = GetFollowerCreature(player, *fd); md != nullptr && md->IsAlive() == true)
+                pets.push_back(md);
 }
 
 void ROWOWMod::MetaMechOnCastEnd(Player* sd, uint16 skillID, uint16 skillLevel)
