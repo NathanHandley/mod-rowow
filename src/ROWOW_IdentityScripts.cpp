@@ -5009,6 +5009,7 @@ public:
         identity->Zeny = zeny;
         identity->IsZenyShared = isZenyShared;
         player->MarkCurrenciesChanged(); // MW-DEV 77: the identity remade (Midgard's currency row)
+        player->MarkSpellOwnersChanged(); // MW-DEV 75e: its old skills are not listed any more
         identity->HairStyle = hairStyle;
         identity->HairColor = hairColor;
         identity->IsHairShared = isHairShared;
