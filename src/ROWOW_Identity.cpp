@@ -3585,7 +3585,7 @@ void ROWOWMod::RegisterCharacterStatements()
     // MW-DEV4 T1316: the jobs a service's look may show (AppendCharacterServiceLook): each linked class's made identity's, and as class 0 the job picked
     // to be shown, while the character has been it (GetIdentityLookJob's rule)
     StateLookJobStatement = RegisterMWModuleStatement("mod-rowow", "state look job", "SELECT CAST(l.`class_id` AS UNSIGNED), CAST(i.`job` AS UNSIGNED) FROM "
-        "`mod_rowow_class_identity` l JOIN `mod_rowow_identity` i ON i.`guid` = l.`identity` WHERE l.`guid` = ? UNION ALL SELECT 0, CAST(c.`sprite_job` AS UNSIGNED) "
+        "`mod_rowow_class_identity` l JOIN `mod_rowow_identity` i ON i.`guid` = l.`identity` WHERE l.`guid` = ? UNION ALL SELECT CAST(0 AS UNSIGNED), CAST(c.`sprite_job` AS UNSIGNED) "
         "FROM `mod_rowow_identity_character` c JOIN `mod_rowow_identity_job_history` h ON h.`guid` = c.`guid` AND h.`job` = c.`sprite_job` WHERE c.`guid` = ? AND "
         "c.`sprite_job` >= 0", CONNECTION_ASYNC);
 }
