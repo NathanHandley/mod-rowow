@@ -641,6 +641,18 @@ bool ROWOWMod::MobAISubHard(Creature* md, uint64 tick)
 
     // This prevents the lazy AI from being executed at the same time
     mob->NextThinkTime = tick;
+
+    // T1314 (Meta 72 Puppetmaster): what already slows or holds it goes when it turns berserk after a charm, and its speed is worked out again then and at the end
+    if (bool isCharmBerserk = MWMetaPetKeys::IsBerserk(md); isCharmBerserk != mob->IsCharmBerserk)
+    {
+        mob->IsCharmBerserk = isCharmBerserk;
+        if (isCharmBerserk == true)
+        {
+            StatusChangeEnd(md, ROWOW_SC_ANKLE);
+            StatusChangeEnd(md, ROWOW_SC_SPIDERWEB);
+        }
+        StatusCalcBL(md, std::bitset<ROWOW_SCB_MAX>().set(ROWOW_SCB_SPEED));
+    }
     if (md->HasUnitState(UNIT_STATE_CASTING) == true)
         return false;
 
