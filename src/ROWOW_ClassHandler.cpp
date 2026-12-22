@@ -576,6 +576,31 @@ namespace
         {
             ROWOW->GetROClassMetaProgress(player, row, num, den);
         }
+        // T1290 (Lane Two; the Meta Points of class level milestones): the highest base level any of the character's made identities ever reached, for what
+        // no class record shows: an identity waiting for a class (the placement found no line, no open line or no roles yet) has no record, and one
+        // reborn before the records existed has a record that starts at its new level.  A rebirth is only for a character at the first run's top, so a
+        // transcendent job counts as that top.  Asked once per login, at the player's first update, after the login's placement; the player's map thread
+        uint8 GetHighestHeldClassLevel(Player* player) const override
+        {
+            if (ROWOW->IsEnabled == false || player == nullptr)
+                return 0;
+            uint32 highest = 0;
+            auto addIdentity = [&highest](uint16 jobID, uint32 baseLevel)
+            {
+                highest = std::max(highest, baseLevel);
+                ROWOWJob const* job = ROWOW->GetJob(jobID);
+                ROWOWJob const* noviceJob = ROWOW->GetJob(ROWOW_JOB_NOVICE);
+                if (job != nullptr && job->IsUpper == true && noviceJob != nullptr)
+                    highest = std::max<uint32>(highest, noviceJob->MaxBaseLevel);
+            };
+            ROWOWIdentity const* identity = ROWOW->GetIdentity(player);
+            if (identity->Exists == true)
+                addIdentity(identity->JobID, identity->BaseLevel);
+            for (auto const& summaryPair : ROWOW->GetIdentitySummaries(player)->ByID)
+                if (summaryPair.second.Facts.IsMade == true)
+                    addIdentity(summaryPair.second.Facts.JobID, summaryPair.second.Facts.BaseLevel);
+            return uint8(std::min<uint32>(highest, 255));
+        }
         // MW-DEV4 chunk 37-E6 (research 37; Lane Core PLAN 3.9 A4): a Ragnarok Secondary's share (ROWOW_Experience.cpp), the flat SecondaryShare
         // percent (50) of a Ragnarok Primary's base and job award since Lane RO feed50 (BuildExperienceBaseline, Midgard's baseline row, is removed
         // from the core).  Any thread; memory only
