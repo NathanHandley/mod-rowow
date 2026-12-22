@@ -3882,6 +3882,10 @@ public:
     bool MetaMechForceCrit(Unit const* src, uint16 skillID); // 26: asked only for a hit that would not crit (BattleCalcWeaponAttack); spends the ready buff
     bool IsMetaBattlemageSkill(uint16 skillID, int32 skillLevel) const; // 28: a harmful skill with a base cast time (skillLevel 0: at any level)
     int32 MetaMechCastTime(Unit const* src, uint16 skillID, uint16 skillLevel, int32 casttime) const; // 28: instant
+    // MW-DEV T1314 (ROWOW_MetaKeysCast.cpp): the keystones 67 Channeler's Focus, 69 Mindful Steps, 70 Astral Oscillation, 74 All for Others
+    int32 MetaKeysCastTime(Unit const* src, uint16 skillID, int32 casttime) const; // 74 on a healing skill, then 70, after 9
+    void MetaKeysFocusDamage(Unit const* src, ROWOWDamage& d) const; // 67: the player's own damage
+    bool IsMetaKeysOwnHealBlocked(Unit const* healer, Unit const* target) const; // 74: a player's own healing above its share does nothing
     int32 MetaMechRange(Unit const* unit, uint16 skillID, uint16 skillLevel, int32 range) const; // 28: melee
     int32 MetaMechCooldown(Unit const* src, uint16 skillID, uint16 skillLevel, int32 cooldown) const; // 28: + 150% of the base cast time
     void MetaMechOnAutoAttack(Unit* src, Unit* target, ROWOWDamage const& wd); // 28 SP, 29 extend

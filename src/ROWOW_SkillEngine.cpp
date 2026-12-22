@@ -1130,6 +1130,7 @@ int32 ROWOWMod::UnitSkillCastTime(Unit* src, Unit* target, uint16 skillID, uint1
     // MW-DEV4 36-X10 (28 Close-Quarters Casting): a harmful magic skill with a cast time is instant, before 9 (so it stays 0)
     casttime = MetaMechCastTime(src, skillID, skillLevel, casttime);
     casttime = MetaCastTime(src, casttime);
+    casttime = MetaKeysCastTime(src, skillID, casttime); // MW-DEV T1314 (74, 70): after 9
 
     // SC_MAGICPOWER needs to switch states at start of cast
     SkillToggleMagicPower(src, skillID);
@@ -3697,6 +3698,8 @@ int64 ROWOWMod::StatusHeal(Unit* bl, int64 hp, int64 sp, int32 flag, Unit* src, 
         if (ROWOWStatusChangeEntry const* sce = GetSCE(bl, ROWOW_SC_BERSERK); sce != nullptr)
             hp = 0;
     }
+    if (hp > 0 && IsMetaKeysOwnHealBlocked(src != nullptr ? src : bl, bl) == true) // MW-DEV T1314 (74): neither healed nor shown
+        hp = 0;
     // MergedWorlds ro-recovery-numbers: what pc_heal's flag&2 shows (below) goes to the player alone, so the heal itself is logged as the use
     // item spell's, which the client shows nowhere
     Player* recoverySD = (flag & 2) != 0 ? bl->ToPlayer() : nullptr;
