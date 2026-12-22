@@ -620,7 +620,7 @@ namespace
                 ROWOWSkill const* oldSkill = ROWOW->GetSkill(ud->SkillIDOld);
                 int32 sp = oldSkill != nullptr ? oldSkill->SPCost[ROWOWSkill::GetLevelIndex(ud->SkillLevelOld)] : 0;
                 sp = std::max(0, sp * (90 - (skillLevel - 1) * 20) / 100);
-                ROWOW->StatusZap(src, 0, uint32(sp));
+                ROWOW->PaySkillSP(src, sp);
             }
         }
     };

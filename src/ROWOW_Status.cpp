@@ -2024,7 +2024,7 @@ void ROWOWMod::UpdateSkillSPCosts(Player* player, uint32 diff)
                 if (spellID == 0)
                     continue;
                 int32 sp = SkillGetRequirement(player, skillID, level).SP;
-                if (sp > 0)
+                if (sp > 0 && IsMetaBloodPact(player) == false) // T1314, Meta 64 Blood Pact: no SP is needed
                     pairs.push_back(fmt::format("{}:{}", spellID, sp));
             }
         }
