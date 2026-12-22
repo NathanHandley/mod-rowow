@@ -72,6 +72,9 @@ bool ROWOWHoldsUnitFlag(Unit const* unit, uint32 flag);
 struct MWClassStage; // MWClasses.h (MW-DEV chunk R1: ROWOWMod::GetBabyLineEndStep)
 struct MWClassRecordRow; // MWClasses.h (MW-DEV4 Meta step 1: ROWOWMod::GetROClassMetaProgress)
 struct MWClassBook; // MWClasses.h (MW-DEV 68b: ROWOWMod::FillClassBook)
+struct MWStateSection; // MWCharacterService.h (MW-DEV 18.27b: ROWOWMod::AppendCharacterServiceState)
+class MWCharacterServiceStateHolder; // MWCharacterService.h (MW-DEV 18.27b)
+struct MWCurrencyEntry; // MWCurrencies.h (MW-DEV 77: ROWOWMod::AppendMidgardCurrency)
 struct MWProgressionSummary; // MWProgression.h (MW-DEV chunk 35-R1b: ROWOWMod::FillROProgressionSummary)
 struct MWCreateBlock; // MWCreateBlock.h (MW-DEV chunk 18.6: the core create block, 18.4a; ROWOWMod::CheckCreateSections)
 struct SummonPropertiesEntry; // DBCStructure.h (MW-DEV4 RO-QUEUE 21a: ROWOWMod::HomunculusProperties)
@@ -2413,6 +2416,10 @@ struct ROWOWIdentity : public DataMap::Base
     uint16 CloneSkillID = 0; // cloneskill_idx: the skill Plagiarism copied (SKILL_FLAG_PLAGIARIZED, from CLONE_SKILL while it knows Plagiarism)
     uint16 CloneSkillLevel = 0; // ... and its level (CLONE_SKILL_LV, at most Plagiarism's)
     std::vector<uint32> SkillSpellIDs; // The learned skills' spells, which the character knows while in the form
+    // MW-DEV 75d (PLAN-75d 2, Lane Core M1): the two shares of SkillSpellIDs, sorted, empty out of the form: the body's own (its tree, its temporary,
+    // item and Plagiarism skills) and the attached lent part's (31-B23).  A spell in both is in both.  0x560 owners (GetSeatedAbilities) read them
+    std::vector<uint32> OwnSkillSpellIDs;
+    std::vector<uint32> LentSkillSpellIDs;
     std::string SentSkillsMessage; // What the client's RO interface was last told of the skills
     ROWOWScriptVariables Variables; // Its character variables (rAthena's char_reg_num and char_reg_str, mod_rowow_identity_variable), like
                                     // jobchange_level and the NPC scripts' quest variables; saved when ChangedElements has any
@@ -3300,6 +3307,11 @@ public:
     // the items it paid for: SaveIdentity), false and nothing changed below 0, at or above MAX_MONEY_AMOUNT, or not shared yet with an identity made
     // (GetZenyAfterChange); one log line naming why.  Each player by its own form (vending and the buying store move zeny between two players)
     uint32 GetZeny(Player* player);
+    // MW-DEV 77 (PLAN-77; research 21 item 21.2): Midgard's row of the currency list 0x558, the character's zeny pool (one per character, every identity's:
+    // classId 0, no CLASS flag).  In the form the money field (IN_MONEY_FIELD, GetMoney), else the purse the next change works from (GetOutOfFormZeny); only
+    // for a character with the pool (in the form, an identity made or sharing the zeny, or a made one in the summaries: D905).  Memory only (the player's
+    // map thread): nothing is added while the identity or its summaries aren't loaded, and their load marks the list
+    void AppendMidgardCurrency(Player* player, std::vector<MWCurrencyEntry>& entries);
     bool ModifyZeny(Player* player, int64 delta, char const* why, char const** refusal = nullptr); // (fix batch N4: *refusal the reason when false)
     // Everything queued for the character before this is written (a save, the commit of an identity put away), so its identities' rows read after it
     // are current: ONE waited commit behind what was queued before it (MW-DEV chunk R3, R3-DESIGN-CHECK M2: a ROWOWMod member, was ROWOW_ClassHandler.cpp's
@@ -3899,6 +3911,17 @@ public:
     //   placement row (outcome LINKED_BEFORE, a Novice's facts, "linked at creation") appended to trans; the new identity ID
     bool CheckCreateSections(MWCreateBlock const& block, std::string const& name, std::string& reason) const;
     void AppendCreateRows(Player* newChar, CharacterDatabaseTransaction trans);
+    // MW-DEV 18.27b (PLAN-1827b 3; Lane Core APPROVED): Ragnarok's part of the character service (MSG_MW_CHARACTER_SERVICE).  Section 17 of the state
+    // answer (op 0, and op 1's guard): v1, flags (ROWOW_STATE_FLAG_ROW), the character row's head; always sent while the module is on (Q-A3), one
+    // blocking primary-key read (the phase-2 fallback, as 18.27a2's section 16).  A Full reset (op 1): its head checked as a creation's
+    // (CheckCreateSections), written in its transaction (the character row and every identity's copy, by one UPDATE: Lane Core M1), and on a Midgard
+    // gender change the gendered jobs remapped (32-K5, the Integrator 2026-12-21).  The world thread; the character is offline
+    void RegisterCharacterServiceState() const; // Lane Core M-B1: (1, 17) for op 1's guard, once at startup, only while the module is on
+    void AppendCharacterServiceState(ObjectGuid guid, std::vector<MWStateSection>& sections) const;
+    bool CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, std::string& reason) const;
+    void AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, CharacterDatabaseTransaction trans) const;
+    void AppendCharacterServiceJobRemap(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder,
+        CharacterDatabaseTransaction trans) const;
     ObjectGuid::LowType AppendCreationClassLink(ObjectGuid::LowType guid, uint16 classID, uint32 linkedAt, CharacterDatabaseTransaction trans);
     // MW-DEV chunk 10.12, re-made by R1 (research 15e 3.5's last paragraph, D536): LinkClassIdentity's choice of a waiting identity of the character (not
     // the one in use) for a class with no link: the deepest eligible one (IsIdentityEligibleForClass, Babies included), 0 for none.  R1's fix batch
@@ -4299,6 +4322,10 @@ public:
     void RefreshIdentitySkills(Player* player, ROWOWIdentity& identity); // The tree, then the skill spells the form knows
     void GrantIdentitySkillSpells(Player* player, ROWOWIdentity& identity); // The learned skills' spells while in the form, none otherwise
     bool IsIdentitySkillSpell(Player* player, uint32 spellID) const; // A spell of a skill the form knows
+    // MW-DEV 75d (PLAN-75d 2): the skill spells the identity would know in the form, whether it is in it or not: own (its tree's learned levels, its
+    // temporary, item and Plagiarism skills) and lent (the attached lent part's tree, IsLentAttached); each sorted and unique.  Memory only, const:
+    // GrantIdentitySkillSpells grants own + lent in the form, and the Midgard handler's GetSeatedAbilities answers from the same rule
+    void CollectIdentitySkillSpells(ROWOWIdentity const& identity, std::vector<uint32>& own, std::vector<uint32>& lent) const;
     // The skill window's tree (ROWOWSKILLS).  MW-DEV chunk 35-R1b (35R1b-PLAN 2.3; B23-PLAN 8.1 plans the same argument): prefix ROWOW_SKILL_VIEW_PREFIX
     // sends a read-only tree (a scratch identity's) under its own prefix, which FrameXML's spell book and the addon's live tree never read; only the live
     // prefix marks the Progression summary (design check N1)

@@ -48,6 +48,8 @@
 #include "Tokenize.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+#include "MWCharacterService.h"
+#include "MWCurrencies.h"
 
 #include "ROWOW.h"
 
@@ -67,6 +69,27 @@ namespace
     void SendNotInROFormMessage(Player* player)
     {
         ChatHandler(player->GetSession()).SendSysMessage("You can't do that as your Ragnarok Online self.");
+    }
+
+    // MW-DEV RO-W7REL (PLAN-W7REL): the form's item use refusal, W7's release exactly (Player::CheckItemWorldUse): the item's first on-use spell
+    // fails with SPELL_FAILED_CUSTOM_ERROR (never DONT_REPORT: it leaves the client's global cooldown, T515/T519), EQUIP_ERR_NONE frees the item's
+    // grey lock, then the line.  Always false (the core does not cast)
+    bool RefuseROFormItemUse(Player* player, Item* item, uint8 castCount)
+    {
+        if (ItemTemplate const* proto = item->GetTemplate())
+        {
+            for (uint8 i = 0; i < MAX_ITEM_PROTO_SPELLS; ++i)
+            {
+                if (proto->Spells[i].SpellId <= 0 || proto->Spells[i].SpellTrigger != ITEM_SPELLTRIGGER_ON_USE)
+                    continue;
+                if (SpellInfo const* useSpell = sSpellMgr->GetSpellInfo(proto->Spells[i].SpellId))
+                    Spell::SendCastResult(player, useSpell, castCount, SPELL_FAILED_CUSTOM_ERROR);
+                break;
+            }
+        }
+        player->SendEquipError(EQUIP_ERR_NONE, item, nullptr);
+        SendNotInROFormMessage(player);
+        return false;
     }
 
     // MW-DEV chunk G4 (Nathan's descope, 2026-12-15, D3): the line for the refusal, or nullptr.  An RO item is put up for auction only in Midgard
@@ -632,6 +655,30 @@ public:
     void OnPlayerCreateSave(Player* newChar, CharacterDatabaseTransaction trans) override
     {
         ROWOW->AppendCreateRows(newChar, trans);
+    }
+
+    // MW-DEV 18.27b (PLAN-1827b 3; Lane Core APPROVED): Ragnarok's part of the character service (ROWOW_Identity.cpp).  The world thread; the
+    // character is offline.  A Full reset's Midgard part is checked as a creation's, its head written in the reset's transaction, and on a Midgard
+    // gender change the gendered jobs remapped (32-K5); section 17 of the state answer
+    bool CanMWCharacterService(uint32 /*accountId*/, ObjectGuid guid, uint8 /*type*/, CharacterCreateInfo const& info, std::string& reason) override
+    {
+        return ROWOW->CheckCharacterServiceSections(guid, info.GetMWCreate(), reason);
+    }
+
+    void OnMWCharacterService(ObjectGuid guid, uint8 /*type*/, CharacterCreateInfo const& info, CharacterDatabaseTransaction trans) override
+    {
+        ROWOW->AppendCharacterServiceRows(guid, info.GetMWCreate(), trans);
+    }
+
+    void OnMWCharacterServiceWithState(ObjectGuid guid, uint8 /*type*/, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder,
+        CharacterDatabaseTransaction trans) override
+    {
+        ROWOW->AppendCharacterServiceJobRemap(guid, info.GetMWCreate(), holder, trans);
+    }
+
+    void OnMWCharacterServiceState(MWCharacterServiceStateHolder const& /*holder*/, ObjectGuid guid, std::vector<MWStateSection>& sections) override
+    {
+        ROWOW->AppendCharacterServiceState(guid, sections);
     }
 
     void OnPlayerSendInitialPacketsBeforeAddToMap(Player* player, WorldPacket& /*data*/) override
@@ -1436,13 +1483,21 @@ public:
 
 
 
-    bool OnPlayerCanCastItemUseSpell(Player* player, Item* item, SpellCastTargets const& /*targets*/, uint8 /*cast_count*/, uint32 /*glyphIndex*/) override
+    // MW-DEV 77 (PLAN-77): Midgard's row of the currency list 0x558, the character's zeny (ROWOWMod::AppendMidgardCurrency).  The player's map thread
+    void OnPlayerCollectWorldCurrencies(Player* player, std::vector<MWCurrencyEntry>& entries) override
+    {
+        ROWOW->AppendMidgardCurrency(player, entries);
+    }
+
+    bool OnPlayerCanCastItemUseSpell(Player* player, Item* item, SpellCastTargets const& /*targets*/, uint8 cast_count, uint32 /*glyphIndex*/) override
     {
         // Only RO items work in the form, and the carriers of RO companion pets (18.24c, D622: no achievement opens the character's own)
         if (item == nullptr || ROWOW->IsInROForm(player) == false || ROWOW->IsROItemTemplate(item->GetEntry()) == true || ROWOW->IsROCompanionPetCarrier(item->GetTemplate()) == true)
             return true;
-        SendNotInROFormMessage(player);
-        return false;
+        // MW-DEV RO-W7REL: the refusal releases the item and the cast, as the core's W7 refusal.  W7 refuses every non-Midgard item first, so today
+        // only a Midgard item that is neither an RO template nor a carrier gets here (none on round 40); a future item usable anywhere
+        // (MWWorlds::IsItemUsableAnywhere) is this refusal's other path
+        return RefuseROFormItemUse(player, item, cast_count);
     }
 
     bool OnPlayerBeforeCriteriaProgress(Player* player, AchievementCriteriaEntry const* criteria) override
@@ -4935,6 +4990,7 @@ public:
         identity->ClassID = ROWOW->GetIdentityClassID(player, identityID); // MW-DEV 10.3: a linked identity stays linked (its record keeps its level until the new one reports)
         identity->Zeny = zeny;
         identity->IsZenyShared = isZenyShared;
+        player->MarkCurrenciesChanged(); // MW-DEV 77: the identity remade (Midgard's currency row)
         identity->HairStyle = hairStyle;
         identity->HairColor = hairColor;
         identity->IsHairShared = isHairShared;
@@ -5688,7 +5744,10 @@ public:
         if (identity->IsInForm == true)
             player->SetMoney(zeny);
         else
+        {
             identity->Zeny = zeny;
+            player->MarkCurrenciesChanged(); // MW-DEV 77: Midgard's currency row (in the form SetMoney marks it)
+        }
         handler->PSendSysMessage("{} now has {} zeny.", player->GetName(), zeny);
         return true;
     }

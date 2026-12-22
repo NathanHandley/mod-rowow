@@ -393,6 +393,38 @@ namespace
             ROWOW->MarkROProgression(player); // MW-DEV chunk 35-R1b (M10): CanSpendROSkillsNow reads it
         }
 
+        // MW-DEV 75d (PLAN-75d 2; 75a's contract, MWClasses.h): a seated Ragnarok class's skill spells for 0x560, from memory only (never GetIdentity or
+        // GetClassLinks: either may read the database).  The identity in use's class owns its own share in the form; a Ragnarok class lent to it (31-B23)
+        // owns the lent share.  Out of the form the same lists are notUsable, reason 1 (Lane Core Q1: the form is off, its world not in play).  Any other
+        // seated Ragnarok class: its rows are not in memory, so nothing (Q2).  Before the identity's rows are read (the login's first build): nothing;
+        // the arrival's grant marks the list again.  The player's own thread, or the world thread while the maps are idle (.mwclass spellowners)
+        void GetSeatedAbilities(Player const* player, uint8 /*slot*/, MWClassId cls, MWSeatedAbilities& out) const override
+        {
+            if (ROWOW->IsEnabled == false || player == nullptr || cls.world != MW_WORLD_MIDGARD)
+                return;
+            ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+            if (identity == nullptr || identity->AreRowsLoaded == false)
+                return;
+            bool const isOwn = identity->ClassID != 0 && identity->ClassID == cls.id;
+            bool const isLent = ROWOWMod::IsLentAttached(*identity) == true && identity->Lent->ClassID == cls.id;
+            if (isOwn == false && isLent == false)
+                return;
+            if (identity->IsInForm == true)
+            {
+                out.inUse = isOwn == true ? identity->OwnSkillSpellIDs : identity->LentSkillSpellIDs;
+                if (isOwn == true && isLent == true)
+                    out.inUse.insert(out.inUse.end(), identity->LentSkillSpellIDs.begin(), identity->LentSkillSpellIDs.end());
+                return;
+            }
+            std::vector<uint32> own;
+            std::vector<uint32> lent;
+            ROWOW->CollectIdentitySkillSpells(*identity, own, lent);
+            out.notUsable = isOwn == true ? own : lent;
+            if (isOwn == true && isLent == true)
+                out.notUsable.insert(out.notUsable.end(), lent.begin(), lent.end());
+            out.reason.assign(out.notUsable.size(), uint8(1));
+        }
+
         // Nothing is taken away: the identity stays linked and stored (research 15 section 3.4)
         void OnClassDeactivated(Player* /*player*/, uint8 /*slot*/, MWClassId /*cls*/) override { }
 

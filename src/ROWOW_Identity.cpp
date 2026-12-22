@@ -18,6 +18,10 @@
 #include "MWClasses.h"
 #include "MWMetaMgr.h"
 #include "MWCreateBlock.h"
+#include "MWCharacterService.h"
+#include "MWSelfTest.h"
+#include "Config.h"
+#include "MWCurrencies.h"
 #include "Bag.h"
 #include "Chat.h"
 #include "DBCStores.h"
@@ -1356,6 +1360,7 @@ ROWOWIdentity* ROWOWMod::GetIdentity(Player* player)
     LoadIdentityLook(player, *identity);
     SelectActiveClassIdentityAtLoad(player, *identity); // MW-DEV stage 10 chunk 10.3: with a Ragnarok class active, its identity (ROWOW_ClassHandler.cpp)
     LoadIdentityRows(player, *identity);
+    player->MarkCurrenciesChanged(); // MW-DEV 77: the zeny pool and the made identities are known now (Midgard's currency row)
     return identity;
 }
 
@@ -1777,11 +1782,11 @@ char const* ROWOWMod::GetZenyAfterChange(Player* player, ROWOWIdentity const& id
 
 void ROWOWMod::CreditMailZeny(Player* player, ROWOWIdentity& identity, uint32 zeny, CharacterDatabaseTransaction trans)
 {
-    // TODO (research 21 3.3, item 21.1): once MarkCurrenciesChanged is on this branch, call it here (and in ModifyZeny out of the form)
     // MW-DEV chunk W4 (W4-PLAN S5): out of the form only (HandleMailTake checks it).  Memory first, then the absolute value into the caller's transaction,
     // which also writes the mail's money 0; every later save writes this zeny again (SaveIdentity, S6), so a failed commit is healed with the mail's 0
     identity.Zeny = zeny;
     identity.IsZenyShared = true;
+    player->MarkCurrenciesChanged(); // MW-DEV 77: Midgard's currency row
     AppendCharacterZeny(player, identity, trans);
 }
 
@@ -1808,6 +1813,37 @@ uint32 ROWOWMod::GetZeny(Player* player)
     return GetOutOfFormZeny(player, *identity);
 }
 
+void ROWOWMod::AppendMidgardCurrency(Player* player, std::vector<MWCurrencyEntry>& entries)
+{
+    // MW-DEV 77 (PLAN-77): CustomData only, never GetIdentity or GetIdentitySummaries (they read the database)
+    if (IsEnabled == false || player == nullptr)
+        return;
+    ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
+    ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries");
+    if (identity == nullptr || identity->IsLoaded == false || identity->AreRowsLoaded == false || summaries == nullptr || summaries->IsLoaded == false)
+        return;
+    MWCurrencyEntry entry;
+    entry.world = MW_WORLD_MIDGARD;
+    entry.currency = MW_CURRENCY_MIDGARD_ZENY;
+    if (identity->IsInForm == true)
+    {
+        entry.flags = MW_CURRENCY_FLAG_IN_MONEY_FIELD;
+        entry.amount = player->GetMoney(); // The money field is the zeny in the form (GetZeny)
+    }
+    else
+    {
+        // The pool: an identity made or sharing the zeny, or another made one (the summaries hold the made identities; HasOtherIdentity's rule)
+        bool hasPool = identity->Exists == true || identity->IsZenyShared == true;
+        for (auto const& summaryPair : summaries->ByID)
+            if (summaryPair.first != identity->IdentityID)
+                hasPool = true;
+        if (hasPool == false)
+            return;
+        entry.amount = GetOutOfFormZeny(player, *identity); // The summaries are loaded, so its HasOtherIdentity reads memory
+    }
+    entries.push_back(entry);
+}
+
 bool ROWOWMod::ModifyZeny(Player* player, int64 delta, char const* why, char const** refusalOut)
 {
     // MW-DEV chunk W4 (T227 b; W4-DESIGN-CHECK S4): in the form byte for byte what the callers did (the callers' amounts are int32)
@@ -1817,7 +1853,6 @@ bool ROWOWMod::ModifyZeny(Player* player, int64 delta, char const* why, char con
         return true;
     // Out of the form (I-3: the zeny purse).  M2: memory only, never a commit of its own: a script pays with items in the same step, which are saved at
     // the next save; the zeny is written by that save too (SaveIdentity: the full upsert for a made identity, S6 for the empty or an unmade one)
-    // TODO (research 21 3.3, item 21.1): once MarkCurrenciesChanged is on this branch, call it after an out-of-form change here
     if (IsLoginRefused(player) == true)
     {
         // (Fix batch N3: logged as the other refusals)
@@ -1840,6 +1875,7 @@ bool ROWOWMod::ModifyZeny(Player* player, int64 delta, char const* why, char con
     uint32 const before = GetOutOfFormZeny(player, *identity); // (fix batch S1)
     identity->Zeny = zeny;
     identity->IsZenyShared = true;
+    player->MarkCurrenciesChanged(); // MW-DEV 77: Midgard's currency row (in the form SetMoney marks it)
     LOG_INFO("module.ROWOW", "ModifyZeny: player {} ({}) out of the form, {}: {} zeny, {} -> {} (written at the next save)", player->GetName(),
         player->GetGUID().GetCounter(), why, delta, before, zeny);
     return true;
@@ -2911,6 +2947,7 @@ void ROWOWMod::InitNewIdentity(ROWOWIdentity& identity) const
 
 void ROWOWMod::MakeNewIdentity(Player* player, ROWOWIdentity& identity)
 {
+    player->MarkCurrenciesChanged(); // MW-DEV 77: a made identity gives the character its zeny pool (Midgard's currency row)
     // MW-DEV chunk W3b phase B (O-162, PHASEB-PLAN 15.1, 15.2, 15.6 N-1/N-2; Nathan O-223..O-227): the one place an identity is made (EnterROForm's first
     // arrival, .ro create), so a reset's kept things are handled the same at both
     InitNewIdentity(identity);
@@ -3502,6 +3539,117 @@ bool ROWOWMod::CheckCreateSections(MWCreateBlock const& block, std::string const
     return true;
 }
 
+namespace
+{
+    constexpr uint8 ROWOW_STATE_SECTION_ID = 17;          // SHARED: the character service's module state sections (the Integrator's Q-D5)
+    constexpr uint8 ROWOW_STATE_SECTION_VERSION = 1;
+    constexpr uint8 ROWOW_STATE_FLAG_ROW = 0x01;          // The character has a mod_rowow_identity_character row
+    // The character's identities (GetCharacterIdentityIDs(guid, false)'s set), as a subquery for one UPDATE in the service's transaction
+    std::string GetCharacterIdentitySetSQL(ObjectGuid::LowType guid)
+    {
+        return fmt::format("(`guid` = {0} OR `guid` IN (SELECT `identity` FROM `mod_rowow_identity_slot` WHERE `guid` = {0} UNION SELECT `identity` "
+            "FROM `mod_rowow_class_identity` WHERE `guid` = {0} UNION SELECT `identity` FROM `mod_rowow_identity_placement` WHERE `guid` = {0}))", guid);
+    }
+}
+
+void ROWOWMod::RegisterCharacterServiceState() const
+{
+    // MW-DEV 18.27b (Lane Core M-B1, C4): Midgard's section is registered for op 1's guard in the commit that ships it, and only while the module is
+    // on (off: no section, so no guard: Q-B2).  A .reload that turns the module off leaves it registered until the restart (C2: the safe direction)
+    if (IsEnabled == true)
+        RegisterMWStateSection(MW_WORLD_MIDGARD, ROWOW_STATE_SECTION_ID, "mod-rowow");
+}
+
+void ROWOWMod::AppendCharacterServiceState(ObjectGuid guid, std::vector<MWStateSection>& sections) const
+{
+    // MW-DEV 18.27b (PLAN-1827b 3.1): section 17, 4 bytes: u8 version, u8 flags, u8 hairStyle, u8 hairColor (the ids create section 2 writes)
+    if (IsEnabled == false)
+        return;
+    // The rig's guard case (B4): the section left out, only with MW.TestTools.Enable
+    if (sMWSelfTest->IsTestToolsEnabled() == true && sConfigMgr->GetOption<bool>("ROWOW.Test.DropStateSection", false, false) == true)
+    {
+        LOG_INFO("module.ROWOW", "ROWOWMod character {} state answer: section {} left out (ROWOW.Test.DropStateSection)", guid.GetCounter(),
+            uint32(ROWOW_STATE_SECTION_ID));
+        return;
+    }
+    uint32 const startMSTime = getMSTime();
+    MWStateSection section;
+    section.id = ROWOW_STATE_SECTION_ID;
+    section.bytes.assign(4, 0);
+    section.bytes[0] = ROWOW_STATE_SECTION_VERSION;
+    uint32 rows = 0;
+    if (QueryResult result = CharacterDatabase.Query("SELECT `hair_style`, `hair_color` FROM `mod_rowow_identity_character` WHERE `guid` = {}", guid.GetCounter()))
+    {
+        rows = 1;
+        Field* fields = result->Fetch();
+        section.bytes[1] = ROWOW_STATE_FLAG_ROW;
+        section.bytes[2] = fields[0].Get<uint8>();
+        section.bytes[3] = fields[1].Get<uint8>();
+    }
+    sections.push_back(std::move(section));
+    LOG_DEBUG("module.ROWOW", "ROWOWMod character {} state answer: section {} from {} character rows in {} ms", guid.GetCounter(), uint32(ROWOW_STATE_SECTION_ID),
+        rows, getMSTimeDiff(startMSTime, getMSTime()));
+}
+
+bool ROWOWMod::CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, std::string& reason) const
+{
+    // MW-DEV 18.27b (PLAN-1827b 3.2): the reset's Midgard part as a creation's (V0-V8: off or not set up ignored, the head needed and in the table
+    // in the Midgard gender, the class's line, slot 3).  Startup data only
+    return CheckCreateSections(block, fmt::format("character {} (a Full reset)", guid.GetCounter()), reason);
+}
+
+void ROWOWMod::AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, CharacterDatabaseTransaction trans) const
+{
+    // MW-DEV 18.27b (PLAN-1827b 3.2; Lane Core M1, N2): the head, with Midgard set up and offered (the keys CheckCreateSections ignores on).  A new
+    // character row carries AppendCreateRows' columns (guid, zeny, hair_style, hair_color); an existing one gets the head only.  Every identity's
+    // copy by one UPDATE on the character's identity set.  No memory: the character is offline; its next login reads the rows
+    if (IsEnabled == false)
+        return;
+    MWCreateClass const* cls = block.GetClass(MW_WORLD_MIDGARD);
+    std::vector<uint8> const* head = block.GetSection(MW_CREATE_SECTION_RAGNAROK);
+    if (cls == nullptr || head == nullptr || head->size() < 2 || sMWClassMgr->IsClassOffered(MWClassId(MW_WORLD_MIDGARD, cls->classId)) == false)
+        return;
+    ObjectGuid::LowType const lowGuid = guid.GetCounter();
+    uint32 const hairStyle = (*head)[0];
+    uint32 const hairColor = (*head)[1];
+    trans->Append("INSERT INTO `mod_rowow_identity_character` (`guid`, `zeny`, `hair_style`, `hair_color`) VALUES ({}, {}, {}, {}) "
+        "ON DUPLICATE KEY UPDATE `hair_style` = VALUES(`hair_style`), `hair_color` = VALUES(`hair_color`)", lowGuid, StartZeny, hairStyle, hairColor);
+    trans->Append("UPDATE `mod_rowow_identity` SET `hair_style` = {}, `hair_color` = {} WHERE {}", hairStyle, hairColor, GetCharacterIdentitySetSQL(lowGuid));
+    LOG_INFO("module.ROWOW", "ROWOWMod character {} Full reset: the head {}/{} written to the character row and its identities", lowGuid, hairStyle, hairColor);
+}
+
+void ROWOWMod::AppendCharacterServiceJobRemap(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder,
+    CharacterDatabaseTransaction trans) const
+{
+    // MW-DEV 18.27b 32-K5 (research 32 D1511; the Integrator 2026-12-21: kept, inside 18.27b): a Full reset that changes Midgard's gender moves the
+    // character's identities in a gendered job to the job of the new gender (Bard 19 / Dancer 20, Clown 4020 / Gypsy 4021, Baby Bard 4042 / Baby
+    // Dancer 4043), as rAthena's sex change does.  The stored gender is the state read's world-1 identity row; no row, no change
+    if (IsEnabled == false)
+        return;
+    MWCreateIdentity const* midgard = block.GetIdentity(MW_WORLD_MIDGARD);
+    if (midgard == nullptr || (midgard->gender != GENDER_MALE && midgard->gender != GENDER_FEMALE))
+        return;
+    int32 storedGender = -1;
+    if (PreparedQueryResult identities = holder.GetPreparedResult(MWCharacterServiceStateHolder::QUERY_IDENTITY))
+    {
+        do
+        {
+            Field* row = identities->Fetch();
+            if (row[0].Get<uint8>() == MW_WORLD_MIDGARD)
+                storedGender = row[1].Get<uint8>();
+        } while (identities->NextRow());
+    }
+    if (storedGender < 0 || storedGender == midgard->gender)
+        return;
+    bool const toFemale = midgard->gender == GENDER_FEMALE;
+    std::string const remap = toFemale == true ? "CASE `job` WHEN 19 THEN 20 WHEN 4020 THEN 4021 WHEN 4042 THEN 4043 ELSE `job` END" :
+        "CASE `job` WHEN 20 THEN 19 WHEN 4021 THEN 4020 WHEN 4043 THEN 4042 ELSE `job` END";
+    std::string const from = toFemale == true ? "19, 4020, 4042" : "20, 4021, 4043";
+    trans->Append("UPDATE `mod_rowow_identity` SET `job` = {} WHERE `job` IN ({}) AND {}", remap, from, GetCharacterIdentitySetSQL(guid.GetCounter()));
+    LOG_INFO("module.ROWOW", "ROWOWMod character {} Full reset: Midgard gender {} to {}: the gendered jobs ({}) remapped", guid.GetCounter(),
+        storedGender == GENDER_MALE ? "m" : "f", toFemale == true ? "f" : "m", from);
+}
+
 void ROWOWMod::AppendCreateRows(Player* newChar, CharacterDatabaseTransaction trans)
 {
     // MW-DEV chunk 18.6 (18.6-PLAN 2.2): a creation that passed CheckCreateSections with world 1 set up, right after the new character's SaveToDB and
@@ -3684,6 +3832,7 @@ ROWOWIdentity* ROWOWMod::SwapIdentityInUse(Player* player, ObjectGuid::LowType i
     identity->IdentityID = identityID;
     identity->Zeny = zeny;
     identity->IsZenyShared = isZenyShared;
+    player->MarkCurrenciesChanged(); // MW-DEV 77: the zeny carried into the identity in use
     identity->MapKey = mapKey;
     if (isHairShared == true)
     {
@@ -4578,45 +4727,51 @@ void ROWOWMod::SendROFormClientSpellsAndActions(Player* player, ROWOWIdentity co
             SendQuietSpellChange(player, spellID, false);
 }
 
+void ROWOWMod::CollectIdentitySkillSpells(ROWOWIdentity const& identity, std::vector<uint32>& own, std::vector<uint32>& lent) const
+{
+    own.clear();
+    lent.clear();
+    // Each level 1..n of a skill whose spell is in the store (a lower level can be picked, as in RO)
+    auto addLevels = [this](std::vector<uint32>& out, uint16 skillID, uint16 skillLevel)
+    {
+        if (ROWOWSkill const* skill = GetSkill(skillID))
+            for (uint16 level = 1; level <= skillLevel && level <= skill->SpellIDsByLevel.size(); level++)
+                if (skill->SpellIDsByLevel[level - 1] != 0 && sSpellMgr->GetSpellInfo(skill->SpellIDsByLevel[level - 1]) != nullptr)
+                    out.push_back(skill->SpellIDsByLevel[level - 1]);
+    };
+    // Own: every learned skill on the tree it may use; the skills it has for now (a spirit link's, its equipment's); the skill Plagiarism copied
+    for (auto const& levelBySkillID : identity.SkillLevelsByID)
+        if (identity.TreeSkillIDs.find(levelBySkillID.first) != identity.TreeSkillIDs.end())
+            addLevels(own, levelBySkillID.first, levelBySkillID.second);
+    for (std::map<uint16, uint16> const* tempSkills : { &identity.TempSkillLevelsByID, &identity.ItemSkillLevelsByID })
+        for (auto const& levelBySkillID : *tempSkills)
+            addLevels(own, levelBySkillID.first, levelBySkillID.second);
+    if (identity.CloneSkillID != 0)
+        addLevels(own, identity.CloneSkillID, identity.CloneSkillLevel);
+    // MW-DEV chunk 31-B23 (B23-PLAN 6.3): the attached lent part's learned skills, each level up to its own
+    if (IsLentAttached(identity) == true)
+        for (auto const& levelBySkillID : identity.LentSkillLevelsByID)
+            addLevels(lent, levelBySkillID.first, levelBySkillID.second);
+    for (std::vector<uint32>* list : { &own, &lent })
+    {
+        std::sort(list->begin(), list->end());
+        list->erase(std::unique(list->begin(), list->end()), list->end());
+    }
+}
+
 void ROWOWMod::GrantIdentitySkillSpells(Player* player, ROWOWIdentity& identity)
 {
-    // In the form, the spells of every learned level of each skill on the tree it may use (a lower level can be picked, as in RO), learned
-    // as temporary spells so they're never saved with the character's own.  Each is only learned and forgotten as that changes: forgetting
-    // a spell takes off its auras.  The client is told quietly
+    // In the form, the spells of every learned level of each skill (CollectIdentitySkillSpells: own and lent in one list, sorted and unique: a skill
+    // in both trees gives one set of spells up to the higher level; a second call would take away the other's shared spells), learned as temporary
+    // spells so they're never saved with the character's own.  Each is only learned and forgotten as that changes: forgetting a spell takes off its
+    // auras.  The client is told quietly
     std::vector<uint32> spellIDs;
+    std::vector<uint32> ownIDs;
+    std::vector<uint32> lentIDs;
     if (identity.IsInForm == true)
     {
-        for (auto const& levelBySkillID : identity.SkillLevelsByID)
-        {
-            ROWOWSkill const* skill = GetSkill(levelBySkillID.first);
-            if (skill == nullptr || identity.TreeSkillIDs.find(levelBySkillID.first) == identity.TreeSkillIDs.end())
-                continue;
-            for (uint16 level = 1; level <= levelBySkillID.second && level <= skill->SpellIDsByLevel.size(); level++)
-                if (skill->SpellIDsByLevel[level - 1] != 0 && sSpellMgr->GetSpellInfo(skill->SpellIDsByLevel[level - 1]) != nullptr)
-                    spellIDs.push_back(skill->SpellIDsByLevel[level - 1]);
-        }
-        // The skills it has for now (a spirit link's, its equipment's), each level up to that one
-        for (std::map<uint16, uint16> const* tempSkills : { &identity.TempSkillLevelsByID, &identity.ItemSkillLevelsByID })
-            for (auto const& levelBySkillID : *tempSkills)
-                if (ROWOWSkill const* tempSkill = GetSkill(levelBySkillID.first))
-                    for (uint16 level = 1; level <= levelBySkillID.second && level <= tempSkill->SpellIDsByLevel.size(); level++)
-                        if (tempSkill->SpellIDsByLevel[level - 1] != 0 && sSpellMgr->GetSpellInfo(tempSkill->SpellIDsByLevel[level - 1]) != nullptr)
-                            spellIDs.push_back(tempSkill->SpellIDsByLevel[level - 1]);
-        // MW-DEV chunk 31-B23 (B23-PLAN 6.3): the attached lent part's learned skills, each level up to its own, in the same one list (sorted and unique
-        // below: a skill in both trees gives one set of spells up to the higher level; a second call would take away the other's shared spells)
-        if (IsLentAttached(identity) == true)
-            for (auto const& levelBySkillID : identity.LentSkillLevelsByID)
-                if (ROWOWSkill const* lentSkill = GetSkill(levelBySkillID.first))
-                    for (uint16 level = 1; level <= levelBySkillID.second && level <= lentSkill->SpellIDsByLevel.size(); level++)
-                        if (lentSkill->SpellIDsByLevel[level - 1] != 0 && sSpellMgr->GetSpellInfo(lentSkill->SpellIDsByLevel[level - 1]) != nullptr)
-                            spellIDs.push_back(lentSkill->SpellIDsByLevel[level - 1]);
-        // The skill Plagiarism copied, each level up to the copied one
-        if (ROWOWSkill const* cloneSkill = GetSkill(identity.CloneSkillID))
-            for (uint16 level = 1; level <= identity.CloneSkillLevel && level <= cloneSkill->SpellIDsByLevel.size(); level++)
-                if (cloneSkill->SpellIDsByLevel[level - 1] != 0 && sSpellMgr->GetSpellInfo(cloneSkill->SpellIDsByLevel[level - 1]) != nullptr)
-                    spellIDs.push_back(cloneSkill->SpellIDsByLevel[level - 1]);
-        std::sort(spellIDs.begin(), spellIDs.end());
-        spellIDs.erase(std::unique(spellIDs.begin(), spellIDs.end()), spellIDs.end());
+        CollectIdentitySkillSpells(identity, ownIDs, lentIDs);
+        std::set_union(ownIDs.begin(), ownIDs.end(), lentIDs.begin(), lentIDs.end(), std::back_inserter(spellIDs));
     }
     for (uint32 spellID : identity.SkillSpellIDs)
     {
@@ -4633,7 +4788,17 @@ void ROWOWMod::GrantIdentitySkillSpells(Player* player, ROWOWIdentity& identity)
         SendQuietSpellChange(player, spellID, true);
     }
     identity.SkillSpellIDs = spellIDs;
+    // MW-DEV 75d (PLAN-75d 3, Lane Core M1): 0x560's owners follow the two shares.  The set's own changes mark through the core's _addSpell and
+    // removeSpell; a share that changes with the same set (a lent part attaching or detaching over skills the body already has: mask 1 to 1+2, or a
+    // tree change moving a skill between own and lent) is marked here
+    if (ownIDs != identity.OwnSkillSpellIDs || lentIDs != identity.LentSkillSpellIDs)
+    {
+        identity.OwnSkillSpellIDs = std::move(ownIDs);
+        identity.LentSkillSpellIDs = std::move(lentIDs);
+        player->MarkSpellOwnersChanged();
+    }
 }
+
 
 bool ROWOWMod::IsIdentitySkillSpell(Player* player, uint32 spellID) const
 {

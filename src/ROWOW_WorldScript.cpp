@@ -87,6 +87,7 @@ public:
         ROWOW->LoadStatusChangeData(); // After the skills, whose durations the statuses take, and the script commands their scripts use
         ROWOW->LoadQuestData(); // After the monsters, whose AegisNames its hunting targets name
         ROWOW->LoadNpcScriptData(); // Last: the NPC scripts' commands come after every other script is compiled; the parse reads no global variable
+        ROWOW->RegisterCharacterServiceState(); // MW-DEV 18.27b (M-B1): section 17 for the character service's guard (memory only; frozen after OnStartup)
     }
 
     // MW-DEV4 ROWOW (b), FARM-LIST 14, PLAN-ROWOW-TAKEOVER Rev 1: what needs the characters database or MapWorlds, once this process is the realm
