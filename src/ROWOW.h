@@ -1560,6 +1560,7 @@ struct ROWOWMobData : public DataMap::Base
     ObjectGuid AttackedID; // attacked_id
     ObjectGuid NormAttackedID; // norm_attacked_id
     ObjectGuid ProvokeFlag; // state.provoke_flag
+    bool IsCharmBerserk = false; // T1314 (Meta 72 Puppetmaster): berserk after a charm, as its last AI pass saw it
     ObjectGuid MasterID; // master_id: the monster a slave follows (R10.2), not a summon's player (ROWOWMobSummon)
     uint8 SkillState = ROWOW_MSS_IDLE; // state.skillstate
     bool IsAggressive = false; // state.aggressive: the Angry state, which the first hit ends
