@@ -2085,6 +2085,8 @@ bool ROWOWMod::SetRegenOptions(Player* player, Optional<bool> isWarcraftHPRegen,
     // Its row is there once a slot has had an identity (every save writes it too)
     if (isChanged == true)
         SaveIdentityCharacterColumns(*identity, "`hp_regen_type` = VALUES(`hp_regen_type`), `sp_regen_rule` = VALUES(`sp_regen_rule`)"); // MW-DEV R2 fix batch (S1)
+    if (isChanged == true)
+        SendROStatusToClient(player); // MW-DEV4 T1322: field 13 follows the options
     SendSpriteJobsToClient(player);
     return true;
 }

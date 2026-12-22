@@ -3715,6 +3715,7 @@ public:
     // ROWOW.StatusPointsAnywhere), else "0": a capability, not "now" (the swap's own send goes out while its select is still pending).  MW-DEV chunk
     // F-2 (R7a2-PROOF F-2): out of the form also "0" while a form's leave is under way (IsROFormLeaveUnderWay), as CanRaiseROStatusNow
     void SendROStatusToClient(Player* player, bool isRequest = false);
+    std::string GetRegenStatusText(Player* player, ROWOWIdentity const& identity) const; // MW-DEV4 T1322: ROWOWSTATUS field 13
     bool CanSendROStatusOutOfForm(Player* player, ROWOWIdentity const& identity) const;
     // MW-DEV chunk R7a2 (O-281; B23's CanSpendROSkillsNow as the model): .ro statup's test.  In the form: true (as before).  Out of it: the switch
     // (ROWOW.StatusPointsAnywhere), the status sendable out of the form (CanSendROStatusOutOfForm: made, not 0, the active seat's linked identity, login
