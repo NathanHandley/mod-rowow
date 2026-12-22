@@ -18,6 +18,7 @@
 //  Copyright (c) rAthena Dev Teams - Licensed under GNU GPL.  For more information, see LICENCE in rAthena's main folder
 
 #include "Creature.h"
+#include "MWMetaPetKeys.h"
 #include "Player.h"
 #include "Unit.h"
 
@@ -581,6 +582,8 @@ namespace
                 val = 120 - 6 * ROWOW->PCCheckSkill(bl, ROWOW_SKILL_RG_TUNNELDRIVE);
             else if (isPlayer == true && sc->HasSCE(ROWOW_SC_CHASEWALK) == true && SCVal(sc, ROWOW_SC_CHASEWALK, 3) < 0)
                 val = SCVal(sc, ROWOW_SC_CHASEWALK, 3);
+            else if (MWMetaPetKeys::IsBerserk(bl) == true)
+                val = 0; // T1314 (Meta 72 Puppetmaster): berserk after a charm, nothing slows it
             else
             {
                 val = 0;

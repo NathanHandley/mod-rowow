@@ -22,6 +22,7 @@
 #include "DatabaseEnv.h"
 #include "Log.h"
 #include "Map.h"
+#include "MWMetaPetKeys.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -672,6 +673,9 @@ bool ROWOWMod::StatusChangeStart(Unit* src, Unit* bl, int32 type, int32 rate, in
     if (scdb->Script != nullptr && bl->IsPlayer() == false)
         return false;
     if (bl->IsAlive() == false)
+        return false;
+    // T1314 (Meta 72 Puppetmaster): berserk after a charm, nothing holds it in place (its slows: the speed sum of StatusCalc)
+    if ((type == ROWOW_SC_ANKLE || type == ROWOW_SC_SPIDERWEB) && MWMetaPetKeys::IsBerserk(bl) == true)
         return false;
     ROWOWStatusChange* sc = bl->CustomData.GetDefault<ROWOWStatusChange>("ROWOWStatusChange");
 
