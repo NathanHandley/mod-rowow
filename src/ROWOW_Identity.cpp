@@ -3609,14 +3609,15 @@ void ROWOWMod::AppendCharacterServiceState(MWCharacterServiceStateHolder const& 
     LOG_DEBUG("module.ROWOW", "ROWOWMod character {} state answer: section {} from {} character rows", guid.GetCounter(), uint32(ROWOW_STATE_SECTION_ID), rows);
 }
 
-bool ROWOWMod::CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, std::string& reason) const
+bool ROWOWMod::CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, char const* serviceName, std::string& reason) const
 {
     // MW-DEV 18.27b (PLAN-1827b 3.2): the reset's Midgard part as a creation's (V0-V8: off or not set up ignored, the head needed and in the table
-    // in the Midgard gender, the class's line, slot 3).  Startup data only
-    return CheckCreateSections(block, fmt::format("character {} (a Full reset)", guid.GetCounter()), reason);
+    // in the Midgard gender, the class's line, slot 3).  Startup data only.  The Race change (type 2, 18.27 piece 2) the same way: its Midgard gender and
+    // class are the stored ones (the core's check), so only the head is new, and the job remap finds no change
+    return CheckCreateSections(block, fmt::format("character {} (a {})", guid.GetCounter(), serviceName), reason);
 }
 
-void ROWOWMod::AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, CharacterDatabaseTransaction trans) const
+void ROWOWMod::AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, char const* serviceName, CharacterDatabaseTransaction trans) const
 {
     // MW-DEV 18.27b (PLAN-1827b 3.2; Lane Core M1, N2): the head, with Midgard set up and offered (the keys CheckCreateSections ignores on).  A new
     // character row carries AppendCreateRows' columns (guid, zeny, hair_style, hair_color); an existing one gets the head only.  Every identity's
@@ -3633,7 +3634,7 @@ void ROWOWMod::AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& 
     trans->Append("INSERT INTO `mod_rowow_identity_character` (`guid`, `zeny`, `hair_style`, `hair_color`) VALUES ({}, {}, {}, {}) "
         "ON DUPLICATE KEY UPDATE `hair_style` = VALUES(`hair_style`), `hair_color` = VALUES(`hair_color`)", lowGuid, StartZeny, hairStyle, hairColor);
     trans->Append("UPDATE `mod_rowow_identity` SET `hair_style` = {}, `hair_color` = {} WHERE {}", hairStyle, hairColor, GetCharacterIdentitySetSQL(lowGuid));
-    LOG_INFO("module.ROWOW", "ROWOWMod character {} Full reset: the head {}/{} written to the character row and its identities", lowGuid, hairStyle, hairColor);
+    LOG_INFO("module.ROWOW", "ROWOWMod character {} {}: the head {}/{} written to the character row and its identities", lowGuid, serviceName, hairStyle, hairColor);
 }
 
 void ROWOWMod::AppendCharacterServiceJobRemap(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder,

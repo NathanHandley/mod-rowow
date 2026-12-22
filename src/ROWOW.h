@@ -3922,8 +3922,8 @@ public:
     static void RegisterCharacterStatements(); // CORE-MODSTMT: the module's prepared statements, from Addmod_rowowScripts (before the databases open)
     void AddCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid) const;
     void AppendCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections) const;
-    bool CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, std::string& reason) const;
-    void AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, CharacterDatabaseTransaction trans) const;
+    bool CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, char const* serviceName, std::string& reason) const;
+    void AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, char const* serviceName, CharacterDatabaseTransaction trans) const;
     void AppendCharacterServiceJobRemap(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder,
         CharacterDatabaseTransaction trans) const;
     ObjectGuid::LowType AppendCreationClassLink(ObjectGuid::LowType guid, uint16 classID, uint32 linkedAt, CharacterDatabaseTransaction trans);
