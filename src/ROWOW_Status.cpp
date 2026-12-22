@@ -2234,6 +2234,7 @@ void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
             } computingGuard(identity->IsOutOfFormStatusComputing);
             CalculateIdentityStatus(player, *identity);
             identity->OutOfFormStatusComputedAt = std::max<uint64>(1, now);
+            player->MarkSpellOwnersChanged(); // MW-DEV 75e: the skills its worn items give were worked out again (0x560's not usable here)
         }
     }
     // MW-DEV chunk R7a (design check S1): field 11, the active seat's class key (0 in the form when it isn't this identity's class)
