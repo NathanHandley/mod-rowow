@@ -22,6 +22,7 @@
 #include "Item.h"
 #include "Log.h"
 #include "MWExperience.h"
+#include "MWMeta.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "MWAstralVeils.h"
@@ -2191,6 +2192,37 @@ bool ROWOWMod::CanRaiseROStatusNow(Player* player, ROWOWIdentity const& identity
     return CanSendROStatusOutOfForm(player, identity) == true && CanSpendROSkillsNow(player, identity) == true;
 }
 
+// MW-DEV4 T1322: what UpdateNaturalRegen and UpdateMetaRegen give a character standing still out of combat, in thousandths of a point a second:
+// "<HP base>,<HP bonus>,<SP base>,<SP bonus>".  Base: the natural regen of the character's options at the normal rate; bonus: the statuses' regen
+// rates, the regen skills and the Meta grid.  What a status stops altogether is 0.  Not in it: the doubled rate of sitting and what only sitting gives
+std::string ROWOWMod::GetRegenStatusText(Player* player, ROWOWIdentity const& identity) const
+{
+    ROWOWStatus const& status = identity.Status;
+    auto perSecond = [](double amount, double intervalMS) { return intervalMS > 0. ? amount * 1000. / intervalMS : 0.; };
+    double const maxHP = double(player->GetMaxHealth());
+    double const maxSP = double(player->GetMaxPower(POWER_RO_SP));
+    double hpBase = 0., hpAll = 0., spBase = 0., spAll = 0.;
+    if ((status.RegenFlag & ROWOW_RGN_HP) != 0)
+    {
+        double const amount = identity.IsWarcraftHPRegen == true ? double(std::max<uint32>(1, player->GetMaxHealth() / 100)) : double(status.RegenHP);
+        double const interval = identity.IsWarcraftHPRegen == true ? 2000. : double(BattleConfig.NaturalHealHPInterval);
+        hpBase = perSecond(amount, interval);
+        hpAll = hpBase * status.RegenRateHP / 100. + maxHP * std::max(0.f, MetaTotal(player, MW_META_STAT_HEALTH_REGEN_PCT)) / 100.;
+    }
+    if ((status.RegenFlag & ROWOW_RGN_SHP) != 0)
+        hpAll += perSecond(status.SkillRegenHP, BattleConfig.NaturalHealSkillInterval);
+    if ((status.RegenFlag & ROWOW_RGN_SP) != 0)
+    {
+        double const natural = perSecond(status.RegenSP, BattleConfig.NaturalHealSPInterval);
+        double const fiveSecondRule = identity.IsFiveSecondRuleSPRegen == true ? maxSP * 0.005 : 0.;
+        spBase = natural + fiveSecondRule;
+        spAll = natural * status.RegenRateSP / 100. + fiveSecondRule + maxSP * std::max(0.f, MetaTotal(player, MW_META_STAT_POWER_REGEN_PCT)) / 500.;
+    }
+    if ((status.RegenFlag & ROWOW_RGN_SSP) != 0)
+        spAll += perSecond(status.SkillRegenSP, BattleConfig.NaturalHealSkillInterval);
+    return fmt::format("{},{},{},{}", std::lround(hpBase * 1000.), std::lround((hpAll - hpBase) * 1000.), std::lround(spBase * 1000.), std::lround((spAll - spBase) * 1000.));
+}
+
 void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
 {
     // Descope (DIRECTION 2026-12-15): the R7a out-of-form status is dormant outside Midgard (no RO identity is in use there since R3 and C1); kept, not reverted
@@ -2267,13 +2299,15 @@ void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
     // they add to the skills RO marks AlterRangeVulture and AlterRangeSnakeEye (skill_get_range2), which the addon gives the client (roVultureRange,
     // roSnakeEyeRange) for those skills' range (Nathan 2026-11-14: Vulture's Eye reached further with attacks but not Double Strafe)
     // MW-DEV chunk R7a: then "\t<classKey>" (field 11; a later field is appended after it).  MW-DEV chunk R7a2: then "\t<0/1>" (field 12, canRaise)
-    std::string addonMessage = fmt::format("ROWOWSTATUS\t{}\t{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{},{},{},{},{},{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{}\t{}\t{}",
+    // MW-DEV4 T1322: then "\t<HP base>,<HP bonus>,<SP base>,<SP bonus>" (field 13, GetRegenStatusText), empty out of the form, where RO's regen doesn't run
+    std::string addonMessage = fmt::format("ROWOWSTATUS\t{}\t{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{},{},{},{},{},{},{},{},{},{},{},{},{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         job != nullptr ? GetJobDisplayName(identity->JobID) : "?", identity->BaseLevel, identity->BaseExp, PCNextBaseExp(*identity), identity->JobLevel, identity->JobExp, PCNextJobExp(*identity),
         identity->StatusPoints, identity->SkillPoints, stats, bonusStats, raiseCosts,
         status.BaseAttack + status.WeaponAttack + status.LeftWeaponAttack, status.WeaponRefineAttack + status.LeftWeaponRefineAttack, status.MagicAttackMin,
         status.MagicAttackMax, status.Def, status.Def2, status.MDef, status.MDef2 - (status.Stats[ROWOW_STAT_VIT] / 2), status.Hit, status.Flee, status.Flee2 / 10,
         status.Critical / 10, (2000 - status.AttackMotion) / 10, isDevilBlind == true ? 1 : 0, std::max<int32>(1, status.Range),
-        PCCheckSkill(*identity, ROWOW_SKILL_AC_VULTURE), PCCheckSkill(*identity, ROWOW_SKILL_GS_SNAKEEYE), classKey, canRaise);
+        PCCheckSkill(*identity, ROWOW_SKILL_AC_VULTURE), PCCheckSkill(*identity, ROWOW_SKILL_GS_SNAKEEYE), classKey, canRaise,
+        identity->IsInForm == true ? GetRegenStatusText(player, *identity) : std::string());
     WorldPacket data;
     ChatHandler::BuildChatPacket(data, CHAT_MSG_SYSTEM, LANG_ADDON, nullptr, nullptr, addonMessage);
     player->SendDirectMessage(&data);
