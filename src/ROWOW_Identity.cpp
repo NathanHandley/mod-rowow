@@ -2539,6 +2539,25 @@ bool ROWOWMod::IsRagnarokWorldItem(ItemTemplate const* itemTemplate) const
     return IsROCompanionPetCarrier(itemTemplate);
 }
 
+// T1317: the way out of Midgard on the form's action bars: the travel spell of the world the character came from (Azeroth when that isn't known), else the
+// first it can use.  As mod-cityofheroes' GetWayOutSpellID
+static uint32 GetWayOutSpellID(Player const* player, ROWOWIdentity const& identity)
+{
+    static constexpr uint32 WAY_OUT_SPELL_IDS[] = { ROWOW_SPELL_TRAVEL_AZEROTH, ROWOW_SPELL_TRAVEL_NORRATH, ROWOW_SPELL_TRAVEL_PARAGON_CITY, ROWOW_SPELL_TRAVEL_ROGUE_ISLES };
+    uint8 const cameFrom = identity.ReturnPosition.IsSet == true ? MapWorlds::GetWorldOfMap(identity.ReturnPosition.MapID) : uint8(MW_WORLD_AZEROTH);
+    uint32 firstUsable = 0;
+    for (uint32 spellID : WAY_OUT_SPELL_IDS)
+        if (MWWorldTeleportRow const* row = MWWorldTeleport::Find(spellID); row != nullptr && MWWorldTeleport::GetTravelState(player, row->world) == MW_WORLD_TRAVEL_USABLE &&
+            (row->world != MW_WORLD_PRIMAL_EARTH || player->HasSpell(spellID) == true)) // (Primal Earth's go by the side)
+        {
+            if (row->world == cameFrom)
+                return spellID;
+            if (firstUsable == 0)
+                firstUsable = spellID;
+        }
+    return firstUsable != 0 ? firstUsable : ROWOW_SPELL_TRAVEL_AZEROTH;
+}
+
 void ROWOWMod::EnterROForm(Player* player)
 {
     if (IsEnabled == false || player == nullptr || IsLoginRefused(player) == true) // (W3b fix batch S0: a refused login gets no form)
@@ -2638,13 +2657,12 @@ void ROWOWMod::EnterROForm(Player* player)
         ReportClassProgress(player, *identity, identity->IsRemadeByReset); // MW-DEV stage 10 chunk 10.3: a Ragnarok class's identity made (again, after a reset): its record follows (MW-DEV4 F1: lowered only by a reset)
     }
 
-    // The world travel spell's way back on the form's action bars is World Return (identities from before it had the travel spell itself, and since R4
-    // one the player dragged from the form's book: both make the same trip, so the swap is meant)
+    // T1317: Midgard's own travel spell (a new identity's button, InitNewIdentity) and the old World Return become the way out on the form's action bars
     for (auto& actionByButton : identity->ActionsByButton)
     {
-        if (actionByButton.second == ROWOW_SPELL_WORLD_TRAVEL)
+        if (actionByButton.second == ROWOW_SPELL_WORLD_TRAVEL || actionByButton.second == ROWOW_SPELL_WORLD_RETURN)
         {
-            actionByButton.second = ROWOW_SPELL_WORLD_RETURN;
+            actionByButton.second = GetWayOutSpellID(player, *identity);
             identity->AreActionsChanged = true;
         }
     }
@@ -2917,7 +2935,7 @@ void ROWOWMod::InitNewIdentity(ROWOWIdentity& identity) const
     identity.LastPosition = ROWOWPosition();
     identity.ActionsByButton.clear();
     identity.ActionsByButton[0] = ROWOW_SPELL_AUTO_ATTACK;
-    identity.ActionsByButton[1] = ROWOW_SPELL_WORLD_RETURN;
+    identity.ActionsByButton[1] = ROWOW_SPELL_WORLD_TRAVEL; // The way out: EnterROForm puts the right world's there (T1317)
     identity.AreActionsChanged = true;
     identity.ItemGUIDsByEquipPosition.clear();
     identity.IsEquipmentChanged = true;
@@ -2985,7 +3003,7 @@ bool ROWOWMod::AppendLinkMadeIdentityRows(Player* player, ROWOWIdentity const& b
 {
     // MW-DEV4 round 32 (Lane RO, SECMAKE): a Secondary's new identity made at its link (MakeSecondaryLinkedIdentity) with what a first entry writes to the
     // identity's own rows: EnterROForm -> MakeNewIdentity -> InitNewIdentity (a level 1 Novice, base 1, job 1, no exp, the start status points, stats 1,
-    // HP and SP full, the start point as its save point, the hotbar's Auto Attack and World Return), then SaveIdentity's first save: its row, its
+    // HP and SP full, the start point as its save point, the hotbar's Auto Attack and way out), then SaveIdentity's first save: its row, its
     // carried-set marker (outcome 4, so the row never exists without it) and its two action rows.  The first save's other identity tables get only
     // DELETEs of nothing for a new ID (skills, variables, statuses, cart, memo, tether, quests): none is written.  Not the character's rows
     // (mod_rowow_identity_character, the job history), no item, no start store.  Two columns differ, because this identity is not in the form: in_form 0
@@ -4040,7 +4058,7 @@ void ROWOWMod::AppendPendingTripReturnPosition(Player* player, CharacterDatabase
     // logs out before the session update runs it, the empty identity is never saved and a stale one's row is not the one the next login loads (the
     // active class's link).  So every save in that state (the logout's included: it runs before OnPlayerLogout) writes the trip's return point to the
     // waited-for identity's row too.  Only its return_* columns; nothing when that identity is not made yet (no row: the UPDATE changes nothing, and
-    // the form makes it with no return point, World Return then goes to the bind point); never keyed by 0 (linkID is not 0).  Memory only (the map
+    // the form makes it with no return point, the travel spell cast in Midgard then goes to the bind point); never keyed by 0 (linkID is not 0).  Memory only (the map
     // thread saves too).  The swap later flushes and reads that row back with the same value, and still carries it in memory as well
     ROWOWIdentity const* identity = player->CustomData.Get<ROWOWIdentity>("ROWOWIdentity");
     if (IsEnabled == false || identity == nullptr || identity->IsInForm == true || identity->ReturnPosition.IsSet == false || IsROMap(player->GetMapId()) == false ||
@@ -4497,19 +4515,19 @@ bool ROWOWMod::IsWorldTravelRequested(Player* player) const
     return player->FindCurrentSpellBySpellId(ROWOW_SPELL_WORLD_TRAVEL) != nullptr;
 }
 
-void ROWOWMod::SendWorldTravelSpellsToClient(Player* player, bool isTravelSpellNew) const
+void ROWOWMod::SendWorldTravelSpellsToClient(Player* player, bool isTravelSpellNew, bool isWorldReturnGone) const
 {
     // MW-DEV4 (Lane UI's first real-flow create, Rigrolap): a new character is given the travel spell at its first login after the initial spell
-    // list went out, so its book lacked it until a relog.  Then the client is told it quietly, as World Return and Order are
+    // list went out, so its book lacked it until a relog.  Then the client is told it quietly, as Order is
     if (isTravelSpellNew == true && player->HasSpell(ROWOW_SPELL_WORLD_TRAVEL) == true)
         SendQuietSpellChange(player, ROWOW_SPELL_WORLD_TRAVEL, true);
-    // The RO world's spell book has World Return and Order, and the book out of it neither.  The travel spell is shown in every world (R4, research
-    // 15e W.4, D643): nothing is sent for it (the client knows it from the spells it was sent).  After the spells the client was sent on arriving (it
-    // was sent all it knows), so quietly
-    bool isInForm = IsInROForm(player);
-    for (uint32 spellID : { uint32(ROWOW_SPELL_WORLD_RETURN), uint32(ROWOW_SPELL_FOLLOWER_ORDER) })
-        if (player->HasSpell(spellID) == true)
-            SendQuietSpellChange(player, spellID, isInForm);
+    // T1317: World Return was taken from the character at this login, after the initial spell list named it
+    if (isWorldReturnGone == true)
+        SendQuietSpellChange(player, ROWOW_SPELL_WORLD_RETURN, false);
+    // Order is in the RO world's spell book only.  Nothing is sent for the travel spell (the client knows it from the spells it was sent, and leaves it
+    // out of the book of its own world: T1317).  After the spells the client was sent on arriving (it was sent all it knows), so quietly
+    if (player->HasSpell(ROWOW_SPELL_FOLLOWER_ORDER) == true)
+        SendQuietSpellChange(player, ROWOW_SPELL_FOLLOWER_ORDER, IsInROForm(player));
 }
 
 void ROWOWMod::RestoreWoWShapeshift(Player* player, ROWOWIdentity& identity)

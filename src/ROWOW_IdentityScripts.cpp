@@ -901,15 +901,16 @@ public:
             return;
         }
 
-        // Every character has the world travel spells (new ones start with the first).  The travel spell is in the spell book in every world (R4,
-        // research 15e W.4, D643); World Return and Order only in the RO world.  Added without learnSpell's learn packet: the client puts a spell it's
-        // told was learned on an empty action bar button (up to level 10), and World Return and Order are never the character's own buttons (the form's
-        // bars are its identity's).  The client is told quietly after, by SendWorldTravelSpellsToClient
+        // Every character has the world travel spell (new ones start with it) and Order, which is in the spell book in the RO world only.  Added without
+        // learnSpell's learn packet: the client puts a spell it's told was learned on an empty action bar button (up to level 10), and Order is never the
+        // character's own button (the form's bars are its identity's).  The client is told quietly after, by SendWorldTravelSpellsToClient.  World Return is
+        // no one's any more (T1317): a character that knew it loses it here, from its buttons too
         bool isTravelSpellOnButtons = false;
         bool isTravelSpellNew = false; // Added on this login (a new character): the client's initial spell list lacked it
         for (uint32 spellID : { uint32(ROWOW_SPELL_WORLD_TRAVEL), uint32(ROWOW_SPELL_WORLD_RETURN), uint32(ROWOW_SPELL_FOLLOWER_ORDER) })
         {
-            if (player->HasSpell(spellID) == false && sSpellMgr->GetSpellInfo(spellID) != nullptr && sScriptMgr->OnPlayerCanLearnSpell(player, spellID) == true)
+            if (spellID != ROWOW_SPELL_WORLD_RETURN && player->HasSpell(spellID) == false && sSpellMgr->GetSpellInfo(spellID) != nullptr &&
+                sScriptMgr->OnPlayerCanLearnSpell(player, spellID) == true)
                 if (player->addSpell(spellID, SPEC_MASK_ALL, true) == true)
                 {
                     sScriptMgr->OnPlayerLearnSpell(player, spellID);
@@ -930,9 +931,12 @@ public:
                 }
             }
         }
+        bool isWorldReturnGone = player->HasSpell(ROWOW_SPELL_WORLD_RETURN);
+        if (isWorldReturnGone == true)
+            player->removeSpell(ROWOW_SPELL_WORLD_RETURN, SPEC_MASK_ALL, false, false);
         if (isTravelSpellOnButtons == true && ROWOW->IsInROForm(player) == false)
             player->SendActionButtons(1); // (In the form the client has the identity's buttons)
-        ROWOW->SendWorldTravelSpellsToClient(player, isTravelSpellNew);
+        ROWOW->SendWorldTravelSpellsToClient(player, isTravelSpellNew, isWorldReturnGone);
 
         // The Midgard achievements of a character whose identities (any of them, MW-DEV R2) are already past their levels
         ROWOW->CheckMidgardAchievements(player);
@@ -1251,9 +1255,9 @@ public:
     // before, as OnPlayerLogin's would); the positions are set in memory only, written by the identity's next save or put away:
     // - Into Midgard: the identity in use (out of Midgard the empty one, ID 0) gets S* as its return position, as a departure into the RO world does;
     //   the Midgard identity that comes into use then takes it over (SwapIdentityInUse's tripReturnPosition, from UseMidgardPrimaryIdentityAtArrival or
-    //   the session update's UseClassIdentity after the core's seat; AppendPendingTripReturnPosition when the swap waits), so World Return goes back to
+    //   the session update's UseClassIdentity after the core's seat; AppendPendingTripReturnPosition when the swap waits), so the way back out goes to
     //   S*, not the bind point.  S* inside a dungeon or raid is its go-back trigger, as the core folds its own return to S* (PlayerLoginIdentity.cpp,
-    //   18.19 review S3) and mod-cityofheroes its hero's (FoldInstancedSpot): World Return never opens an instance.  With no valid go-back trigger the
+    //   18.19 review S3) and mod-cityofheroes its hero's (FoldInstancedSpot): the way back out never opens an instance.  With no valid go-back trigger the
     //   return position is kept
     // - Out of Midgard: a made identity in use gets S* as its last position (the travel spell's way back in), as a departure off the RO world or a
     //   login put out of it without the content (ROWOW_ContentPlayerScript::OnPlayerLogin) does.  The form saved on comes off at the arrival
@@ -1389,8 +1393,8 @@ public:
 
     void OnPlayerClassSetChanged(Player* player) override
     {
-        // A class switch sent the client the whole spell book again (the core's live profile reload): World Return and Order are shown only
-        // in the RO world, so they're quietly taken off it again as after the login's (MWDevNotes TODO T28); the travel spell stays (R4)
+        // A class switch sent the client the whole spell book again (the core's live profile reload): Order is shown only
+        // in the RO world, so it's quietly taken off it again as after the login's (MWDevNotes TODO T28); the travel spell stays (R4)
         if (ROWOW->IsEnabled == false || player->IsInWorld() == false)
             return;
         ROWOW->SendWorldTravelSpellsToClient(player);
@@ -1895,7 +1899,7 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
     SpellCastResult CheckTravel()
     {
         Player* player = GetCaster() != nullptr ? GetCaster()->ToPlayer() : nullptr;
-        // MW-DEV chunk RO-GCD-refusal (T515, T519): World Travel and World Return start the client's global cooldown, and the client skips
+        // MW-DEV chunk RO-GCD-refusal (T515, T519): World Travel starts the client's global cooldown, and the client skips
         // RemoveStartCooldown for SPELL_FAILED_DONT_REPORT (Spell_C.cpp:6890 before :6932), leaving ~1.5 s of client-only GCD.  CUSTOM_ERROR with
         // SPELL_CUSTOM_ERROR_NONE (0) resets it and shows no text: this relies on SPELL_FAILED_CUSTOM_ERROR_0 never being added to GlobalStrings.lua
         if (player == nullptr || ROWOW->IsEnabled == false)

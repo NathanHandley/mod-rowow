@@ -2242,7 +2242,7 @@ void ROWOWMod::SendROStatusToClient(Player* player, bool isRequest)
     // MW-DEV chunk R7a2: field 12, the status points spendable where the player is (a capability: the points and the stat's limit are the window's own test)
     // MW-DEV chunk F-2 (R7a2-PROOF F-2): out of the form, CanRaiseROStatusNow but for CanSpendROSkillsNow's pending terms (its other terms are
     // CanSendROStatusOutOfForm's, which this send passed above), so a capability still: the swap's own send says 1 while its select waits.  The leave's
-    // own departure send (World Return: CompleteROFormChange inside the forced leave, before the border switch unseats; or a reset) says 0
+    // own departure send (a travel spell: CompleteROFormChange inside the forced leave, before the border switch unseats; or a reset) says 0
     // MW-DEV4 T845 (1): nor out of the form while a Midgard form entry waits (CanSpendROSkillsNow refuses the spend then: arrows that cannot work).  The
     // entry's own send says 1 once the form is on
     ROWOWClassLinks const* entryLinks = identity->IsInForm == true ? nullptr : GetClassLinksInMemory(player);
