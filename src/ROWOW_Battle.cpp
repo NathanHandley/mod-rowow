@@ -1049,8 +1049,11 @@ ROWOWDamage ROWOWMod::BattleCalcWeaponAttack(Unit* src, Unit* target, uint16 ski
     Player* sd = src->ToPlayer();
     Player* tsd = target->ToPlayer();
 
+    // T1314, Meta 68 Careful Strikes: the holder's melee hits can't miss, be avoided or be blocked, DEF doesn't reduce them, and they never crit
+    bool const isCareful = IsMetaCarefulHit(src, wd.Flag);
+
     // Check for Lucky Dodge
-    if ((skillID == 0 || skillID == ROWOW_SKILL_PA_SACRIFICE) && tstatus->Flee2 != 0 && int32(urand(0, 999)) < tstatus->Flee2)
+    if (isCareful == false && (skillID == 0 || skillID == ROWOW_SKILL_PA_SACRIFICE) && tstatus->Flee2 != 0 && int32(urand(0, 999)) < tstatus->Flee2)
     {
         wd.Type = ROWOW_DMG_LUCY_DODGE;
         wd.DmgLv = ROWOW_ATK_LUCKY;
@@ -1063,7 +1066,7 @@ ROWOWDamage ROWOWMod::BattleCalcWeaponAttack(Unit* src, Unit* target, uint16 ski
     BattleCalcMultiAttack(wd, src, target, skillID, skillLevel);
 
     // crit check is next since crits always hit on official [helvetica]
-    if (IsAttackCritical(wd, src, target, skillID, skillLevel, true) == true || MetaMechForceCrit(src, skillID) == true) // (MW-DEV4 36-X10: 26 Lucky Strike)
+    if (isCareful == false && (IsAttackCritical(wd, src, target, skillID, skillLevel, true) == true || MetaMechForceCrit(src, skillID) == true)) // (MW-DEV4 36-X10: 26 Lucky Strike)
         wd.Type = ROWOW_DMG_CRITICAL;
 
     std::bitset<ROWOW_NK_MAX> nk = BattleSkillGetDamageProperties(skillID, wd.MiscFlag);
@@ -1825,6 +1828,8 @@ bool ROWOWMod::IsAttackHitting(ROWOWDamage& wd, Unit* src, Unit* target, uint16 
         return wd.DmgLv != ROWOW_ATK_FLEE;
     ROWOWStatus const* sstatus = GetROStatus(src);
     std::bitset<ROWOW_NK_MAX> nk = BattleSkillGetDamageProperties(skillID, wd.MiscFlag);
+    if (IsMetaCarefulHit(src, wd.Flag) == true) // T1314, Meta 68 Careful Strikes
+        return true;
     if (IsAttackCritical(wd, src, target, skillID, skillLevel, false) == true)
         return true;
     else if (src->IsPlayer() == true && sstatus->Bonus.PerfectHit > 0 && int32(urand(0, 99)) < sstatus->Bonus.PerfectHit)
@@ -1895,6 +1900,8 @@ bool ROWOWMod::IsAttackHitting(ROWOWDamage& wd, Unit* src, Unit* target, uint16 
 bool ROWOWMod::AttackIgnoresDef(ROWOWDamage& wd, Unit* src, Unit const* target, uint16 skillID, uint16 skillLevel, bool isRightHand)
 {
     // attack_ignores_def
+    if (IsMetaCarefulHit(src, wd.Flag) == true) // T1314, Meta 68 Careful Strikes
+        return true;
     if (IsAttackCritical(wd, src, target, skillID, skillLevel, false) == true)
         return true;
     if (ROWOWStatusChange const* sc = GetStatusChange(static_cast<Unit const*>(src)); sc != nullptr && sc->HasSCE(ROWOW_SC_FUSION) == true)
@@ -3003,6 +3010,9 @@ bool ROWOWMod::BattleStatusBlockDamage(Unit* src, Unit* target, ROWOWStatusChang
         return true;
     int32 flag = d.Flag;
     ROWOWSkill const* skill = GetSkill(skillID);
+    // T1314, Meta 68 Careful Strikes: Auto Guard, Parrying, Tumbling, Kaupe and the ninja's shadows don't stop its hit; Safety Wall, Basilica (immune) and
+    // Kyrie Eleison (absorbs) do
+    bool const isCareful = IsMetaCarefulHit(src, flag);
 
     // SC Types that must be first because they may or may not block damage
     if (ROWOWStatusChangeEntry* sce = sc->GetSCE(ROWOW_SC_KYRIE); sce != nullptr && damage > 0)
@@ -3052,7 +3062,7 @@ bool ROWOWMod::BattleStatusBlockDamage(Unit* src, Unit* target, ROWOWStatusChang
     }
 
     // ATK_MISS Type.  (Auto Guard's walk delay, unit_set_walkdelay, has no WoW counterpart: a player's client moves it)
-    if (ROWOWStatusChangeEntry const* sce = sc->GetSCE(ROWOW_SC_AUTOGUARD); sce != nullptr && (flag & ROWOW_BF_WEAPON) != 0 && int32(urand(0, 99)) < sce->Val2 &&
+    if (ROWOWStatusChangeEntry const* sce = sc->GetSCE(ROWOW_SC_AUTOGUARD); sce != nullptr && isCareful == false && (flag & ROWOW_BF_WEAPON) != 0 && int32(urand(0, 99)) < sce->Val2 &&
         (skill == nullptr || skill->Inf2[ROWOW_INF2_IGNOREAUTOGUARD] == false))
     {
         Player* tsd = target->ToPlayer();
@@ -3079,7 +3089,7 @@ bool ROWOWMod::BattleStatusBlockDamage(Unit* src, Unit* target, ROWOWStatusChang
         (sc->HasSCE(ROWOW_SC_TATAMIGAESHI) == true && (flag & (ROWOW_BF_MAGIC | ROWOW_BF_LONG)) == ROWOW_BF_LONG))
         return false;
 
-    if (ROWOWStatusChangeEntry const* sce = sc->GetSCE(ROWOW_SC_PARRYING); sce != nullptr && (flag & ROWOW_BF_WEAPON) != 0 &&
+    if (ROWOWStatusChangeEntry const* sce = sc->GetSCE(ROWOW_SC_PARRYING); sce != nullptr && isCareful == false && (flag & ROWOW_BF_WEAPON) != 0 &&
         skillID != ROWOW_SKILL_WS_CARTTERMINATION && int32(urand(0, 99)) < sce->Val2)
     {
         ClifSkillNoDamage(target, target, ROWOW_SKILL_LK_PARRYING, uint16(sce->Val1)); // clif_skill_nodamage(LK_PARRYING): the parry's look
@@ -3092,7 +3102,7 @@ bool ROWOWMod::BattleStatusBlockDamage(Unit* src, Unit* target, ROWOWStatusChang
         return false;
     }
 
-    if (sc->HasSCE(ROWOW_SC_DODGE) == true && ((flag & ROWOW_BF_LONG) != 0 || sc->HasSCE(ROWOW_SC_SPURT) == true) &&
+    if (isCareful == false && sc->HasSCE(ROWOW_SC_DODGE) == true && ((flag & ROWOW_BF_LONG) != 0 || sc->HasSCE(ROWOW_SC_SPURT) == true) &&
         (skillID != ROWOW_SKILL_NPC_EARTHQUAKE || (flag & ROWOW_NPC_EARTHQUAKE_FLAG) != 0) && int32(urand(0, 99)) < 20)
     {
         Player* tsd = target->ToPlayer();
@@ -3102,7 +3112,7 @@ bool ROWOWMod::BattleStatusBlockDamage(Unit* src, Unit* target, ROWOWStatusChang
         return false;
     }
 
-    if (ROWOWStatusChangeEntry* sce = sc->GetSCE(ROWOW_SC_KAUPE); sce != nullptr && (skillID != ROWOW_SKILL_NPC_EARTHQUAKE || (flag & ROWOW_NPC_EARTHQUAKE_FLAG) != 0) &&
+    if (ROWOWStatusChangeEntry* sce = sc->GetSCE(ROWOW_SC_KAUPE); sce != nullptr && isCareful == false && (skillID != ROWOW_SKILL_NPC_EARTHQUAKE || (flag & ROWOW_NPC_EARTHQUAKE_FLAG) != 0) &&
         int32(urand(0, 99)) < sce->Val2)
     {
         // Kaupe blocks damage (skill or otherwise) from players, mobs, homuns, mercenaries.  Shouldn't end until Breaker's non-weapon part
@@ -3116,7 +3126,7 @@ bool ROWOWMod::BattleStatusBlockDamage(Unit* src, Unit* target, ROWOWStatusChang
     }
 
     ROWOWStatusChangeEntry const* utsusemi = sc->GetSCE(ROWOW_SC_UTSUSEMI);
-    if ((utsusemi != nullptr || sc->HasSCE(ROWOW_SC_BUNSINJYUTSU) == true) && (flag & ROWOW_BF_WEAPON) != 0 &&
+    if (isCareful == false && (utsusemi != nullptr || sc->HasSCE(ROWOW_SC_BUNSINJYUTSU) == true) && (flag & ROWOW_BF_WEAPON) != 0 &&
         (skill == nullptr || skill->Inf2[ROWOW_INF2_IGNORECICADA] == false))
     {
         int32 blowCount = utsusemi != nullptr ? utsusemi->Val3 : 0;
