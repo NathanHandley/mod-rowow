@@ -621,7 +621,7 @@ namespace
                 flag |= ROWOW_SKILL_NOCONSUME_REQ;
                 return;
             }
-            ROWOW->StatusZap(src, 0, uint32(ROWOW->GetSkill(SkillID)->SPCost[ROWOWSkill::GetLevelIndex(skillLevel)])); // Consume SP only on success.
+            ROWOW->PaySkillSP(src, ROWOW->GetSkill(SkillID)->SPCost[ROWOWSkill::GetLevelIndex(skillLevel)]); // Consume SP only on success.
             ROWOW->MarkSPUse(src);
             int32 card = SkillTarotCard(src, target, skillLevel, tick); // Actual effect is executed here.
             if (sd != nullptr)

@@ -17,6 +17,7 @@
 #include "Creature.h"
 #include "Log.h"
 #include "MWMeta.h"
+#include "MWMetaMelee.h"
 #include "MWMetaMgr.h"
 #include "MWMetaPetKeys.h"
 #include "SpellAuras.h"
@@ -769,4 +770,70 @@ bool ROWOWMod::IsMetaMechSPFree(Player const* sd, uint16 skillID) const
         return false;
     return uint64(sd->GetHealth()) * 100 < uint64(sd->GetMaxHealth()) * uint64(MetaMechParam(MW_META_STAT_DESPERATE_CASTING,
         "MetaMechDesperateCastingHealthPercent", META_MECH_DESPERATE_HEALTH_PCT));
+}
+
+// T1314 (Lane RO, 2026-12-22): the Meta Keystones 64 Blood Pact, 66 Reckless Swings and 68 Careful Strikes.  The shared rules are the core's (MWMetaMelee.h)
+
+bool ROWOWMod::IsMetaBloodPact(Unit const* unit) const
+{
+    return MetaMechHeld(unit, MW_META_STAT_BLOOD_PACT);
+}
+
+int64 ROWOWMod::GetMetaBloodPactHP(Unit const* unit, int64 sp) const
+{
+    return sp <= 0 ? 0 : int64(MWMetaMelee::GetHealthCost(unit, POWER_RO_SP, uint32(std::min<int64>(sp, INT32_MAX))));
+}
+
+bool ROWOWMod::CanPaySkillSP(Unit const* unit, int32 sp, int32 hpCost) const
+{
+    // A skill's SP cost, or for a holder of 64 the HP that pay it (beside the skill's own HP cost), which must leave some
+    if (sp <= 0)
+        return true;
+    if (IsMetaBloodPact(unit) == true)
+        return int64(unit->GetHealth()) > GetMetaBloodPactHP(unit, sp) + std::max(0, hpCost);
+    return int32(unit->GetPower(SPPower(unit))) >= sp;
+}
+
+void ROWOWMod::PaySkillSP(Unit* unit, int32 sp)
+{
+    if (sp <= 0)
+        return;
+    if (IsMetaBloodPact(unit) == true)
+    {
+        // As a skill's own HP cost: a plain loss, down to 1 if the HP were lost while casting
+        uint32 const hp = uint32(GetMetaBloodPactHP(unit, sp));
+        LOG_DEBUG("module.ROWOW", "ROWOWMod::PaySkillSP: {}: Blood Pact, {} SP paid with {} HP of {}", unit->GetName(), sp, hp, unit->GetHealth());
+        unit->SetHealth(unit->GetHealth() > hp ? unit->GetHealth() - hp : 1);
+        return;
+    }
+    uint32 const have = unit->GetPower(SPPower(unit));
+    unit->SetPower(SPPower(unit), have > uint32(sp) ? have - uint32(sp) : 0);
+    if (Player* player = unit->ToPlayer())
+        MarkSPUse(player); // The five second rule SP regen
+}
+
+bool ROWOWMod::IsMetaCarefulHit(Unit const* src, int32 flag) const
+{
+    // 68: a melee weapon hit (short range), an attack's or a skill's
+    return src != nullptr && (flag & ROWOW_BF_WEAPON) != 0 && (flag & ROWOW_BF_SHORT) != 0 && (flag & ROWOW_BF_LONG) == 0 && MetaMechHeld(src, MW_META_STAT_LOCK_IN) == true &&
+        MWMetaMelee::HoldsCarefulStrikes(src) == true;
+}
+
+void ROWOWMod::MetaMechOnSkillHit(Unit* src, Unit* target, uint16 skillID, uint16 skillLevel, int32 flag, int64 damage)
+{
+    // 66: a single-target melee skill's landed hit (the caller left out splashes and ground units); not an area skill's main hit, nor an autospell's
+    if (BattleSimulationDepth > 0 || skillID == 0 || damage <= 0 || (flag & ROWOW_BF_SHORT) == 0 || src == target || src->IsPlayer() == false ||
+        MetaMechHeld(src, MW_META_STAT_RECKLESS_SWINGS) == false || SkillGetSplash(skillID, skillLevel) != 0 || IsMetaHarmfulSkill(skillID) == false)
+        return;
+    Player* sd = src->ToPlayer();
+    if (GetSkillUnitData(sd)->IsAutoCast == true)
+        return;
+    // Just after the hit (as 25's), so no unit dies inside its calculation
+    sd->m_Events.AddEventAtOffset([this, sd, struck = target->GetGUID(), dealt = uint32(std::min<int64>(damage, INT32_MAX))]()
+    {
+        MWMetaMelee::DealRecklessSwing(sd, struck, dealt, SPELL_SCHOOL_MASK_NORMAL, [this, sd](Unit* unit)
+        {
+            return BattleCheckTarget(sd, unit, ROWOW_BCT_ENEMY) > 0;
+        });
+    }, Milliseconds(1));
 }

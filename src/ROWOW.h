@@ -3889,6 +3889,13 @@ public:
     void MetaMechExtendDot(Unit* src, Unit* target); // 29: a landed physical single-target attack (autoattack or weapon skill)
     void MetaMechOnBlock(Unit* blocker, Unit* attacker, int64 blocked); // 25
     bool IsMetaMechSPFree(Player const* sd, uint16 skillID) const; // 31
+    // T1314: 64 Blood Pact, 66 Reckless Swings, 68 Careful Strikes (the shared rules: the core's MWMetaMelee.h)
+    bool IsMetaBloodPact(Unit const* unit) const;
+    int64 GetMetaBloodPactHP(Unit const* unit, int64 sp) const; // the HP that pay this SP
+    bool CanPaySkillSP(Unit const* unit, int32 sp, int32 hpCost = 0) const; // a skill's SP, or the holder's HP for it
+    void PaySkillSP(Unit* unit, int32 sp);
+    bool IsMetaCarefulHit(Unit const* src, int32 flag) const; // 68: the holder's melee weapon hit (ROWOW_BF_*)
+    void MetaMechOnSkillHit(Unit* src, Unit* target, uint16 skillID, uint16 skillLevel, int32 flag, int64 damage); // 66
     // The depth key (research 15e 3.3, research 32 D1513): the step, base level, job level, an adult job before a Baby job, then the lower identity ID.
     // True when a is deeper than b.  The placement's and (MW-DEV chunk R2, D534) the look fallback's (GetWorldIdentityRagnarokLookSpellID)
     static bool IsIdentityDeeper(ObjectGuid::LowType aID, ROWOWIdentityFacts const& a, int32 aStep, ObjectGuid::LowType bID, ROWOWIdentityFacts const& b, int32 bStep);
@@ -5080,7 +5087,7 @@ public:
     bool IsCellNoPass(Unit const* unit, ROWOWMapGrid const& mapGrid, int32 cellX, int32 cellY) const; // map_getcell(CELL_CHKNOPASS), near the unit
     bool MapRandomDir(Unit const* bl, int32& x, int32& y) const; // map_random_dir (Confusion's walk), in RO cells
     void StatusZap(Unit* bl, uint32 hp, uint32 sp); // status_zap
-    bool StatusCharge(Unit* bl, int64 hp, int64 sp); // status_charge
+    bool StatusCharge(Unit* bl, int64 hp, int64 sp, bool isCost = true); // status_charge (isCost: Meta 64 Blood Pact pays the SP in HP)
 
     // The statuses of the identity while out of the form and in the character database (sc_data): kept on leaving the RO world (RO's
     // logout), and started again on entering it (as on login)
