@@ -397,7 +397,7 @@ struct ROWOWDataTable
 #define ROWOW_NOTIFYEFFECT_PHARMACY_FAILURE         6   // EF_PHARMACY_FAIL
 
 // The fixed RO spells (200000-200099, the converter's RO_SPELL_ID_* values)
-#define ROWOW_SPELL_WORLD_TRAVEL                    200000  // Every character's 10 second cast into the RO world and back
+#define ROWOW_SPELL_WORLD_TRAVEL                    200000  // Every character's 10 second cast into the RO world
 #define ROWOW_SPELL_BASE_LEVEL_UP                   200001  // RO's base level up effect (the angel and levelup.wav)
 #define ROWOW_SPELL_JOB_LEVEL_UP                    200002  // RO's job level up effect
 #define ROWOW_SPELL_WEAPON_HIT_SOUND_START          200003  // RO's weapon hit sounds, 200003-200010 (see GetWeaponHitSoundSpellID)
@@ -2377,7 +2377,7 @@ struct ROWOWIdentity : public DataMap::Base
     uint32 Zeny = 0;
     ROWOWPosition SavePoint;
     ROWOWPosition LastPosition; // Where the identity last left the RO world, which the world travel spell goes back to
-    ROWOWPosition ReturnPosition; // Where the character entered the RO world from, which the world travel spell returns to
+    ROWOWPosition ReturnPosition; // Where the character entered the RO world from: its world's travel spell is the way out on the form's bars, and GetContentWayOut goes there
     // The return tether (Nathan 2026-11-10, ROWOW_ReturnTether.cpp; mod_rowow_identity_tether): where the last return-to-save teleport left from, for
     // ReturnTetherRemainingMS more, which counts down only while this identity is played in the RO world (Nathan 2026-11-11).  Clicking its aura off goes back there
     ROWOWPosition ReturnTetherOrigin;
@@ -3743,9 +3743,8 @@ public:
     // else 0.  The record's key, never assumed equal to the class id (35-R1b)
     static uint32 GetROStatusClassKey(Player const* player, ROWOWIdentity const& identity);
 
-    // The world travel spell: into the RO world (to where the identity last left it, or the start point), or back to where the
-    // character came from.  isExactOut: the destination is a stored true id (the last or return position: travel with TELE_TO_EXACT_MAP, A1b), not
-    // data (home, the save point, the start point: no flag, the traveller's plane)
+    // The world travel spell: into the RO world, to where the identity last left it, or the start point.  isExactOut: the destination is a stored
+    // true id (the last position: travel with TELE_TO_EXACT_MAP, A1b), not data (the save point, the start point: no flag, the traveller's plane)
     bool GetWorldTravelDestination(Player* player, ROWOWPosition& destinationOut, bool& isExactOut);
 
     // An RO death's "return to save point": back to life at the save point with full HP and SP

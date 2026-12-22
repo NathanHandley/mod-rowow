@@ -1890,8 +1890,8 @@ public:
     }
 };
 
-// The world travel spell: 10 seconds to the RO world (where the identity last left it, or the training ground for a new one), or back
-// to where the character came from.  The form follows the arrival (ROWOW_IdentityPlayerScript::OnPlayerMapChanged)
+// The world travel spell, "Midgard Travel": 10 seconds to the RO world (where the identity last left it, or the training ground for a new one).  It is no
+// way out (T1317): the other worlds' travel spells are.  The form follows the arrival (ROWOW_IdentityPlayerScript::OnPlayerMapChanged)
 class ROWOW_WorldTravelSpellScript : public SpellScript
 {
     PrepareSpellScript(ROWOW_WorldTravelSpellScript);
@@ -1907,8 +1907,16 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
         Map* map = player->GetMap();
         if (map->IsDungeon() == true || map->IsBattlegroundOrArena() == true)
             return SPELL_FAILED_NOT_HERE;
+        // T1317: nothing to do in Midgard itself, as the core's own world teleports (MWWorldTeleport::CheckTravel)
+        if (ROWOW->IsROMap(player->GetMapId()) == true)
+        {
+            // A dry check (the Ability Link's) asks for the answer alone
+            if (GetSpell()->IsMWDryCheck() == false)
+                ChatHandler(player->GetSession()).SendSysMessage("You are already in Midgard.");
+            return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal)
+        }
         // A client without Ragnarok Online's content has no way in (ROWOW_Content.cpp)
-        if (ROWOW->IsROMap(player->GetMapId()) == false && ROWOW->HasRagnarokContent(player) == false)
+        if (ROWOW->HasRagnarokContent(player) == false)
         {
             ROWOW->SendRagnarokContentMissingMessage(player);
             return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal: the chat line is the only message; no client GCD left)
@@ -1916,21 +1924,17 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
         // (R4, research 15e W.4, D643: cast from the book, a button or a macro in every world, as from the Ragnarok page's Enter; combat is the spell's
         // attribute, refused by the core before this)
         // Not on a boat or zeppelin: the way back is where the cast left from (OnPlayerBeforeTeleport), and a transport's spot is open sea or air
-        if (ROWOW->IsROMap(player->GetMapId()) == false && player->GetTransport() != nullptr)
+        if (player->GetTransport() != nullptr)
         {
             ChatHandler(player->GetSession()).SendSysMessage("You can't travel to Ragnarok Online from a boat or zeppelin. Wait until you are ashore.");
             return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal: the chat line is the only message; no client GCD left)
         }
-        // MW-DEV 18.26: nor into a world the session leaves out or the character isn't set up in, as the core's own world teleports.  The way out always works
-        if (ROWOW->IsROMap(player->GetMapId()) == false)
+        // MW-DEV 18.26: nor into a world the session leaves out or the character isn't set up in, as the core's own world teleports
+        if (MWWorldTravelState const travelState = MWWorldTeleport::GetTravelState(player, MW_WORLD_MIDGARD); travelState != MW_WORLD_TRAVEL_USABLE)
         {
-            if (MWWorldTravelState const travelState = MWWorldTeleport::GetTravelState(player, MW_WORLD_MIDGARD); travelState != MW_WORLD_TRAVEL_USABLE)
-            {
-                // A dry check (the Ability Link's) asks for the answer alone
-                if (GetSpell()->IsMWDryCheck() == false)
-                    ChatHandler(player->GetSession()).SendSysMessage(MWWorldTeleport::GetTravelStateLine(travelState, MW_WORLD_MIDGARD));
-                return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal)
-            }
+            if (GetSpell()->IsMWDryCheck() == false)
+                ChatHandler(player->GetSession()).SendSysMessage(MWWorldTeleport::GetTravelStateLine(travelState, MW_WORLD_MIDGARD));
+            return SPELL_FAILED_CUSTOM_ERROR; // (RO-GCD-refusal)
         }
         ROWOWPosition destination;
         bool isExact = false;
@@ -1945,11 +1949,13 @@ class ROWOW_WorldTravelSpellScript : public SpellScript
         if (player == nullptr)
             return;
         ROWOW->GetIdentity(player)->WorldTravelRequestTick = 0;
+        if (ROWOW->IsROMap(player->GetMapId()) == true)
+            return;
         ROWOWPosition destination;
         bool isExact = false;
         if (ROWOW->GetWorldTravelDestination(player, destination, isExact) == false)
             return;
-        // A stored true id (the last or return position) is its own plane; home, the save point and the start point keep the traveller's (A1b)
+        // A stored true id (the last position) is its own plane; the save point and the start point keep the traveller's (A1b)
         player->TeleportTo(destination.MapID, destination.X, destination.Y, destination.Z, destination.O, isExact == true ? TELE_TO_EXACT_MAP : 0);
     }
 

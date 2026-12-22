@@ -4731,41 +4731,7 @@ bool ROWOWMod::GetWorldTravelDestination(Player* player, ROWOWPosition& destinat
     ROWOWIdentity* identity = GetIdentity(player);
     isExactOut = false;
 
-    // Out of the RO world: back where the character came from (its bind point when that's unknown)
-    if (IsROMap(player->GetMapId()) == true)
-    {
-        if (identity->ReturnPosition.IsSet == true)
-        {
-            destinationOut = identity->ReturnPosition;
-            isExactOut = true; // A stored place (a true id)
-            return true;
-        }
-        // MW-DEV chunk R3's fix batch (R3-REVIEW S2): with the empty identity in use and no return point of its own (a character from before the
-        // switch-over standing in Midgard with no seatable class), the old pick's, from its summary, as GetContentWayOut does (ROWOW_Content.cpp).  This
-        // is the spell's CheckCast on the map thread: memory only (CustomData.Get)
-        if (identity->IdentityID == 0)
-        {
-            if (ROWOWIdentitySummaries const* summaries = player->CustomData.Get<ROWOWIdentitySummaries>("ROWOWIdentitySummaries"))
-            {
-                if (auto summaryIter = summaries->ByID.find(summaries->GetRecordedPickIdentityID()); summaryIter != summaries->ByID.end() &&
-                    summaryIter->second.ReturnPosition.IsSet == true)
-                {
-                    destinationOut = summaryIter->second.ReturnPosition;
-                    isExactOut = true;
-                    return true;
-                }
-            }
-        }
-        destinationOut.IsSet = true;
-        destinationOut.MapID = player->m_homebindMapId;
-        destinationOut.X = player->m_homebindX;
-        destinationOut.Y = player->m_homebindY;
-        destinationOut.Z = player->m_homebindZ;
-        destinationOut.O = player->GetOrientation();
-        return true;
-    }
-
-    // Into it: where the identity last left it (its save point from a nosave map, as pc_makesavestatus), or the start point for a new one.  MW-DEV chunk
+    // Where the identity last left it (its save point from a nosave map, as pc_makesavestatus), or the start point for a new one.  MW-DEV chunk
     // R3 (R3-PLAN C6, N6; research 15e D541): the identity is the one the border will seat, not the one in use (outside Midgard the empty identity): the
     // core's resolver (Player::ResolveBorderSet, memory only) for Midgard at the training ground's place, as the departure judges its destination map
     // (its world and plane: MapWorlds), then the Primary's link; that identity's positions from memory when it is in use, else from its summary (kept at
