@@ -1932,7 +1932,7 @@ void ROWOWMod::StatusHeal(Player* player, int64 hp, int64 sp)
     // status_heal: the HP heal shows as RO's green heal number (the client's RO combat text, from the heal log)
     if (player->IsAlive() == false)
         return;
-    if (hp > 0)
+    if (hp > 0 && IsMetaKeysOwnHealBlocked(player, player) == false) // MW-DEV T1314 (74)
     {
         uint32 heal = uint32(std::min<int64>(hp, int64(player->GetMaxHealth() - player->GetHealth())));
         if (heal > 0)

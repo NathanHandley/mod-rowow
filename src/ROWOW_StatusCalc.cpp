@@ -563,8 +563,9 @@ namespace
             sc = &NoStatusChange;
         }
 
-        // A Sage casting with Free Cast walks at its own rate, in place of every haste and slowness
-        if (freeCast > 0)
+        // A Sage casting with Free Cast walks at its own rate, in place of every haste and slowness.  MW-DEV T1314 (69 Mindful Steps): that penalty is
+        // gone, so it walks as it does without a cast
+        if (freeCast > 0 && ROWOW->MetaMechHeld(bl, MW_META_STAT_MINDFUL_STEPS) == false)
             speedRate = 175 - 5 * freeCast;
         else
         {
