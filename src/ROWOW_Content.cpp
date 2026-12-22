@@ -419,6 +419,7 @@ void ROWOWMod::ApplyContentChange(Player* player)
     if (state->HasRagnarok == hasRagnarok)
         return;
     state->HasRagnarok = hasRagnarok;
+    player->MarkSpellOwnersChanged(); // 75b-TRAVEL: Midgard's teleport opens or closes with it (0x560's travel byte), at the next update
 
     // What its client shows made right now: everything it sees is sent its looks again (patched for it, OnPatchValuesUpdate, the corpse hook), and the
     // RO look auras on them are taken off its client, or sent again

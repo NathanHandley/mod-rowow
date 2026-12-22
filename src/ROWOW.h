@@ -73,6 +73,7 @@ struct MWClassStage; // MWClasses.h (MW-DEV chunk R1: ROWOWMod::GetBabyLineEndSt
 struct MWClassRecordRow; // MWClasses.h (MW-DEV4 Meta step 1: ROWOWMod::GetROClassMetaProgress)
 struct MWClassBook; // MWClasses.h (MW-DEV 68b: ROWOWMod::FillClassBook)
 struct MWStateSection; // MWCharacterService.h (MW-DEV 18.27b: ROWOWMod::AppendCharacterServiceState)
+struct MWOldWorldClasses; // The same file (MW-DEV 18.27 old profiles: ROWOWMod::AppendCharacterServiceOldClasses)
 class MWCharacterServiceStateHolder; // MWCharacterService.h (MW-DEV 18.27b)
 struct MWCurrencyEntry; // MWCurrencies.h (MW-DEV 77: ROWOWMod::AppendMidgardCurrency)
 struct MWProgressionSummary; // MWProgression.h (MW-DEV chunk 35-R1b: ROWOWMod::FillROProgressionSummary)
@@ -2280,6 +2281,10 @@ struct ROWOWWorldIdentityState : public DataMap::Base
     // 1832-DESIGN-CHECK S0: what RefreshWorldIdentityLook last showed, for readers on any thread of the map (GetShownWorldIdentity: no create, no query)
     uint8 ShownWorld = ROWOW_WORLD_NONE;
     uint8 ShownIdentity = ROWOW_WORLD_IDENTITY_WARCRAFT;
+    // MW-DEV4 29-L O1 (D1222, PLAN-C8 Rev 1): the identity shown in the pick's place for an Ability Link's trigger (ROWOW_WORLD_IDENTITY_COUNT: none), and
+    // when it ends by itself should the core never end it (GameTime ms).  Memory only: the pick is neither changed nor saved, nor is the client told
+    uint8 AssumedIdentity = ROWOW_WORLD_IDENTITY_COUNT;
+    uint64 AssumedUntilMS = 0;
     // MW-DEV4 chunk 18.32b (D749, D37): the viewer setting "Hide other worlds' identities" (mod_rowow_world_identity_hide; no row is off), read with
     // the picks.  Read by OnPatchValuesUpdate on the map thread for the viewer, which is on the wearer's map; written only by .identity hideothers
     // (the world thread, the maps idle)
@@ -3483,6 +3488,12 @@ public:
     void CheckWorldIdentityAtStartup() const; // OnStartup: the mode table's state read (its error line, if missing), and one line for the CoH form body call (1832-REVIEW N5)
     char const* GetWorldIdentityLockText(char lock) const;
     bool IsWorldIdentityHeldBack(Player const* player) const; // In a battleground or arena: the Warcraft identity is shown whatever was picked
+    // MW-DEV4 29-L O1: the core's look provider (MWIdentityLook.h), an identity assumed for an Ability Link's trigger.  The player's own thread
+    void RegisterIdentityLookProvider(); // OnAfterConfigLoad(reload = false), the module on
+    bool IsAssumedIdentityHeldBack(Player const* player) const; // In a physical battleground or arena; an astral one holds only the pick
+    bool IsIdentityLookHeld(Player* player, uint8 mwWorld, uint8& shownWorld, std::string& why);
+    void AssumeIdentityLook(Player* player, uint8 mwWorld, uint32 backstopInMS);
+    void RestoreIdentityLook(Player* player);
     bool HasByHandLook(Player const* player) const; // A transform no identity put on (a guise spell, a polymorph): it shows over the identity's look
     void OnEverQuestIdentityLookHidden(Player* player); // The identity's EverQuest look was put on: mod-everquest's faction reactions made right again
     void RefreshEverQuestIdentityLookDisplay(Player* player); // The EverQuest look's display taken back from whatever set another under it (the core, at every arrival)
@@ -3741,6 +3752,7 @@ public:
 
     // The character's pet is put away while in the form, as it can't go to the RO world: a far teleport only unsummons it for the trip (and the
     // core summons it again on arrival, as logging in does), so in the form its pet number is kept by the identity until the form comes off
+    bool HasCharacterPetOut(Player* player) const; // A pet of the character's is out: the one pet, or any class's (chunk 24-P6)
     void StowCharacterPet(Player* player, ROWOWIdentity& identity) const;
     void RestoreCharacterPet(Player* player, ROWOWIdentity& identity) const;
 
@@ -3922,9 +3934,10 @@ public:
     void RegisterCharacterServiceState() const; // Lane Core M-B1: (1, 17) for op 1's guard, once at startup, only while the module is on
     static void RegisterCharacterStatements(); // CORE-MODSTMT: the module's prepared statements, from Addmod_rowowScripts (before the databases open)
     void AddCharacterServiceStateQuery(MWCharacterServiceStateHolder& holder, ObjectGuid guid) const;
+    void AppendCharacterServiceOldClasses(MWCharacterServiceStateHolder const& holder, std::vector<MWOldWorldClasses>& oldClasses) const;
     void AppendCharacterServiceState(MWCharacterServiceStateHolder const& holder, ObjectGuid guid, std::vector<MWStateSection>& sections) const;
-    bool CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, std::string& reason) const;
-    void AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, CharacterDatabaseTransaction trans) const;
+    bool CheckCharacterServiceSections(ObjectGuid guid, MWCreateBlock const& block, char const* serviceName, std::string& reason) const;
+    void AppendCharacterServiceRows(ObjectGuid guid, MWCreateBlock const& block, char const* serviceName, CharacterDatabaseTransaction trans) const;
     void AppendCharacterServiceJobRemap(ObjectGuid guid, MWCreateBlock const& block, MWCharacterServiceStateHolder const& holder,
         CharacterDatabaseTransaction trans) const;
     ObjectGuid::LowType AppendCreationClassLink(ObjectGuid::LowType guid, uint16 classID, uint32 linkedAt, CharacterDatabaseTransaction trans);
@@ -4463,7 +4476,7 @@ public:
     int32 GetFollowerDamageLogFlag(Unit const* attacker) const; // mob_log_damage's flag
     // MW-DEV4 RO-QUEUE 21a (Nathan O-119; 21a-PLAN): the homunculus is a module guardian of summon properties 6991 (E:\MW\SHARED.md section 11 "Module
     // guardians"), so the stock pet frame and bar show and command it.  FollowerAI stays its only brain; its core react state stays passive
-    void RegisterHomunculusGuardian(); // OnAfterConfigLoad(reload = false), the module on: MWModuleGuardians::Register(6991, world 1, keep on owner death, no owner combat)
+    void RegisterHomunculusGuardian(); // OnAfterConfigLoad(reload = false), the module on: MWModuleGuardians::Register(6991, world 1, keep on owner death, no owner combat, listed)
     bool HomPetCommand(Player* sd, Unit* pet, uint8 flag, uint32 actionOrSpell, ObjectGuid target); // OnPlayerBeforePetCommand for a world 1 guardian (always true)
     void HomOnCoreDespawn(Creature* md); // Its creature's OnDespawn with the tag still on: the core removed it (Lane Core C-1: never the Player)
     uint8 HomGetStance(ROWOWHomunData const& hd) const; // The bar's stance, the class's temperament until one is picked
