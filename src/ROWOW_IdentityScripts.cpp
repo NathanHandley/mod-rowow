@@ -780,8 +780,9 @@ public:
         ROWOW->UpdateMidgardAchievementCheck(player); // In every world: a Midgard achievement held back (GM mode, the login's loading)
         if (ROWOW->IsEnabled == false || ROWOW->IsInROForm(player) == false)
             return;
-        // The character's pet stays put away in the form, whatever summoned it again (the core on arrival or at login)
-        if (player->GetPet() != nullptr || player->GetTemporaryUnsummonedPetNumber() != 0)
+        // The character's pet stays put away in the form, whatever summoned it again (the core on arrival or at login).  With class pets on, the core
+        // keeps the put-away numbers for the whole form (chunk 24-P6), so only a pet that is out asks for it
+        if (ROWOW->HasCharacterPetOut(player) == true || (Player::IsClassPetsEnabled() == false && player->GetTemporaryUnsummonedPetNumber() != 0))
             ROWOW->StowCharacterPet(player, *ROWOW->GetIdentity(player));
         ROWOW->UpdateFreeCastAttack(player);
         ROWOW->CheckNoSaveArrival(player);
@@ -948,7 +949,7 @@ public:
         // The pet loads after the character is placed on the map, so it's put away again here
         if (ROWOW->IsInROForm(player) == true)
         {
-            player->UnsummonPetTemporaryIfAny();
+            player->ApplyClassPetPlaceRule(); // Chunk 24-P6: every class's pet (class pets off: the one pet, as before)
             ROWOW->GetIdentity(player)->IsNoSaveLoginPending = ROWOW->HasMapFlag(player, "nosave");
         }
     }
@@ -5008,6 +5009,7 @@ public:
         identity->Zeny = zeny;
         identity->IsZenyShared = isZenyShared;
         player->MarkCurrenciesChanged(); // MW-DEV 77: the identity remade (Midgard's currency row)
+        player->MarkSpellOwnersChanged(); // MW-DEV 75e: its old skills are not listed any more
         identity->HairStyle = hairStyle;
         identity->HairColor = hairColor;
         identity->IsHairShared = isHairShared;

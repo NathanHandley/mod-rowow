@@ -2260,6 +2260,7 @@ void ROWOWMod::LoadIdentityRows(Player* player, ROWOWIdentity& slotIdentity)
     ActivateIdentityEquipment(player, *identity);
     PCCalcSkillTree(*identity);
     identity->AreRowsLoaded = true; // MW-DEV chunk R1 batch 2 (N4): its values are in memory now
+    player->MarkSpellOwnersChanged(); // MW-DEV 75e: out of the form no grant follows, and 0x560 lists its skills as not usable here
 }
 
 void ROWOWMod::DeleteCharacterIdentityRows(ObjectGuid::LowType guid, CharacterDatabaseTransaction trans)
@@ -4276,6 +4277,7 @@ void ROWOWMod::UpdateLentIdentity(Player* player, ROWOWIdentity& body, char cons
             currentID == 0 ? std::string("none") : std::to_string(currentID), why != nullptr ? why : "?");
     // Step 6: the arrival and the swap only derive (the caller's flow sends); the session update refreshes and sends
     RefreshLentSkills(body);
+    player->MarkSpellOwnersChanged(); // MW-DEV 75e: the lent skills not usable here, out of the form
     // Fix batch S4: the replace's deferred check, on the merged set with the new part (or none, when its read failed).  In the form at the session
     // update the check below runs it; anywhere else here (the arrival, the swap, out of the form) it edits the saved state now
     if (isCompanionCheckDue == true && (loadPoint != ROWOW_LENT_LOAD_SESSION || body.IsInForm == false))
@@ -4406,6 +4408,7 @@ void ROWOWMod::RefreshROForm(Player* player)
     // MW-DEV chunk 35-R1b (M3): before the out-of-form return.  Every changer of skills, skill points, the job and the levels refreshes here (PCSkillUp,
     // PCJobChange, the resets, the level-ups, .ro skillpoints, .ro level, .mwclass level)
     MarkROProgression(player);
+    player->MarkSpellOwnersChanged(); // MW-DEV 75e: the same changers change what 0x560 lists as not usable here, out of the form too
     if (identity->IsInForm == false)
     {
         // MW-DEV chunk R7a fix batch (R7a-REVIEW N1): the tree first (a job change or a level drop changes it; the passives' stats and field 9 read it).
@@ -4811,13 +4814,11 @@ void ROWOWMod::GrantIdentitySkillSpells(Player* player, ROWOWIdentity& identity)
     identity.SkillSpellIDs = spellIDs;
     // MW-DEV 75d (PLAN-75d 3, Lane Core M1): 0x560's owners follow the two shares.  The set's own changes mark through the core's _addSpell and
     // removeSpell; a share that changes with the same set (a lent part attaching or detaching over skills the body already has: mask 1 to 1+2, or a
-    // tree change moving a skill between own and lent) is marked here
-    if (ownIDs != identity.OwnSkillSpellIDs || lentIDs != identity.LentSkillSpellIDs)
-    {
-        identity.OwnSkillSpellIDs = std::move(ownIDs);
-        identity.LentSkillSpellIDs = std::move(lentIDs);
-        player->MarkSpellOwnersChanged();
-    }
+    // tree change moving a skill between own and lent) is marked here.  MW-DEV 75e: every call marks, as out of the form both shares are empty while the
+    // skills not usable here (GetSeatedAbilities' notUsable, on the wire since 75e) change with a learned skill; the core sends only a list that differs
+    identity.OwnSkillSpellIDs = std::move(ownIDs);
+    identity.LentSkillSpellIDs = std::move(lentIDs);
+    player->MarkSpellOwnersChanged();
 }
 
 
@@ -4860,18 +4861,27 @@ void ROWOWMod::SendFormActionButtons(Player* player, ROWOWIdentity const& identi
         player->SendActionButtons(1);
 }
 
+bool ROWOWMod::HasCharacterPetOut(Player* player) const
+{
+    // Class pets off, the core lists no pet by class: GetPet is the character's one pet.  On, a pet beside the focused one is only in the list
+    return player->GetPet() != nullptr || player->HasAnyLiveClassPet() == true;
+}
+
 void ROWOWMod::StowCharacterPet(Player* player, ROWOWIdentity& identity) const
 {
-    // A pet the core or a module summoned again in the form (arriving, logging in) goes away again, its number kept by the identity rather than
-    // the character, so nothing summons it until the form comes off.  Its row stays the current pet's, so a logout in the form keeps it
-    if (player->GetPet() != nullptr)
+    // A pet the core or a module summoned again in the form (arriving, logging in) goes away again, by the core's place rule (chunk 24-P6, Q-N).  With
+    // class pets on (MW.ClassPets.Enable 1), every pet whose class is not usable in the form goes into its own class's entry, and the core brings none
+    // of them back while the form is on (a Ragnarok class has no pet of the core's: the homunculus is a module guardian).  With them off it is the
+    // one pet, as before.  Its row stays the current pet's, so a logout in the form keeps it
+    if (HasCharacterPetOut(player) == true && player->ApplyClassPetPlaceRule() != 0 && identity.Homunculus != nullptr)
     {
-        player->UnsummonPetTemporaryIfAny();
         // MW-DEV4 RO-QUEUE 21a (21a-PLAN 3.3 trigger 3): Player::RemovePet handed the pet frame back to the homunculus, then sent an empty bar; its poll
         // sends the bar again
-        if (identity.Homunculus != nullptr)
-            identity.Homunculus->IsBarDirty = true;
+        identity.Homunculus->IsBarDirty = true;
     }
+    if (Player::IsClassPetsEnabled() == true)
+        return; // The core's entries keep the numbers, and RestoreCharacterPet finds none here
+    // Class pets off: the number is kept by the identity rather than the character, so nothing summons the pet until the form comes off
     if (player->GetTemporaryUnsummonedPetNumber() != 0)
     {
         identity.StowedPetNumber = player->GetTemporaryUnsummonedPetNumber();
