@@ -3139,6 +3139,9 @@ public:
     uint32 GetMidgardLookKey(ItemTemplate const* proto, uint8 slot) const; // 66g-1's look key (E4), one rule for the handler and the snapshot; 0 for none
     static uint16 GetMidgardLookViewKey(uint32 lookKey, uint8 slot); // The snapshot's u16 view of a look key
     bool BuildLookSnapshot(Player* player, std::vector<uint8>& bytes, std::string& reason); // False (with the reason) when there is no body to draw
+    // MW-DEV4 T1316 B2: the v1 bytes of a character just created with a Ragnarok class (a Novice with this head and the start weapon), before any login
+    bool BuildCreationLookSnapshot(uint8 sex, uint8 hairStyle, uint8 hairColor, std::vector<uint8>& bytes, std::string& reason) const;
+    void AppendCreationLookSnapshot(ObjectGuid::LowType guid, uint8 sex, uint8 hairStyle, uint8 hairColor, CharacterDatabaseTransaction trans) const; // ... in the creation's transaction
     static bool IsLookSnapshotValid(std::vector<uint8> const& bytes); // 62 bytes, version 1, 6 slots of 8
     bool IsLookSnapshotReady = false; // The table exists (CheckLookSnapshotTable at startup); off, nothing is written or read
     void CheckLookSnapshotTable(); // At startup: one error line and the feature off without mod_rowow_look_snapshot
@@ -3511,6 +3514,9 @@ public:
     bool IsKeptLookSubject(uint64 rawGUID) const;
     std::atomic<uint32> KeptLookSubjectCount{ 0 };
     uint32 GetWorldIdentityRagnarokLookSpellID(Player* player); // The Ragnarok identity's body: the RO illusion spell of the job sprite shown (or of the outfit on)
+    // MW-DEV4 T1316 B3: on an RO map out of the form with the form still to come (the core's arrival repair seats the Ragnarok class seconds after a
+    // login by world): the body on foot of the identity that repair will put in use.  0 when no Ragnarok class can be seated.  Memory only
+    uint32 GetComingFormLookSpellID(Player* player);
     uint32 GetOutfitOption(Player* player); // The outfit options (ROWOW_OPTION_COSTUME's) of the statuses of the save slot in use: on now in the form, kept while out of it
     std::string GetOutfitIllusionJobKey(Player* player); // The mod_rowow_illusion JobKey of the outfit shown (wedding, xmas, summer), "" with none or no body for it
     uint32 GetOutfitIllusionSpellID(Player* player); // Its illusion spell in the character's gender, 0 with none

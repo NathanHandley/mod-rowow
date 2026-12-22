@@ -689,6 +689,48 @@ uint32 ROWOWMod::GetWorldIdentityRagnarokLookSpellID(Player* player)
     return 0;
 }
 
+uint32 ROWOWMod::GetComingFormLookSpellID(Player* player)
+{
+    // MW-DEV4 T1316 B3 (Nathan 2026-12-22: "I would expect the sprite immediately show on login").  A login by world identity (18.19) arrives in Midgard
+    // with the saved world's class set; the core seats the Ragnarok class once the client has set its player up, and 3 seconds more (_UpdateBorderArrival),
+    // and only then the form comes on.  Until then the character stood there in its race's body.  The core's own resolver (memory only) says which class
+    // that will be, and its link and the summaries which job; the head is the character's shared one, on the identity in use whichever that is
+    // (RefreshIllusionHead).  The answer is the same at the arrival and at each check after it.  The loads below were done by the login already
+    if (player == nullptr || IsROMap(player->GetMapId()) == false || player->IsGameFormHeld() == true || IsLoginRefused(player) == true)
+        return 0;
+    ROWOWIdentity* identity = GetIdentity(player);
+    if (identity->IsInForm == true || identity->IsLeavingForReset == true)
+        return 0;
+    uint32 const mapID = player->GetMapId();
+    MWBorderResolution resolution;
+    player->ResolveBorderSet(MapWorlds::GetWorldOfMap(mapID), MapWorlds::GetPlaneOfMap(mapID), mapID, resolution);
+    if (resolution.primary.IsSet() == false || resolution.primary.world != MW_WORLD_MIDGARD)
+        return 0;
+
+    // The job picked to be shown (as GetIdentityLookJob), else the class's identity's; one not made yet is made a Novice (InitNewIdentity)
+    ROWOWJob const* job = nullptr;
+    if (identity->SpriteJobID >= 0 && identity->JobHistoryJobIDs.find(uint16(identity->SpriteJobID)) != identity->JobHistoryJobIDs.end())
+    {
+        ROWOWJob const* spriteJob = GetJob(uint16(identity->SpriteJobID));
+        if (HasJobIllusion(spriteJob, ROWOWGetOwnGender(player) == GENDER_MALE) == true)
+            job = spriteJob;
+    }
+    if (job == nullptr)
+    {
+        uint16 jobID = ROWOW_JOB_NOVICE;
+        ROWOWClassLinks const* links = GetClassLinks(player);
+        auto linkIter = links->LinksByClassID.find(resolution.primary.id);
+        ObjectGuid::LowType const linkID = linkIter != links->LinksByClassID.end() ? linkIter->second.IdentityID : 0;
+        ROWOWIdentitySummaries const* summaries = GetIdentitySummaries(player);
+        if (linkID != 0 && linkID == identity->IdentityID && identity->Exists == true)
+            jobID = identity->JobID;
+        else if (auto summaryIter = summaries->ByID.find(linkID); linkID != 0 && summaryIter != summaries->ByID.end())
+            jobID = summaryIter->second.Facts.JobID;
+        job = GetJob(jobID);
+    }
+    return GetIdentityLookIllusionSpellID(player, job, false);
+}
+
 uint32 ROWOWMod::GetOutfitOption(Player* player)
 {
     // The outfits of pre-renewal's statuses (status.yml's Options: Wedding, Xmas, Summer).  In the RO world the statuses on the character; out of it
@@ -885,10 +927,11 @@ void ROWOWMod::RefreshWorldIdentityLook(Player* player, bool isArriving /*= fals
     shownState->ShownWorld = world;
     shownState->ShownIdentity = worldIdentity; // The fields are sent again below, once the looks on are known
 
-    // On an RO map out of the form (an identity reset is leaving it) there is no Ragnarok look to show
+    // On an RO map out of the form there is no Ragnarok look to show (an identity reset is leaving it), but the one the form about to come will have
+    // (MW-DEV4 T1316 B3: GetComingFormLookSpellID, 0 in a reset): the form then finds its own illusion on and keeps it, so the body never changes
     uint32 wantedIllusionSpellID = 0;
-    if (worldIdentity == ROWOW_WORLD_IDENTITY_RAGNAROK && (isInForm == true || world != ROWOW_WORLD_MIDGARD))
-        wantedIllusionSpellID = GetWorldIdentityRagnarokLookSpellID(player);
+    if (worldIdentity == ROWOW_WORLD_IDENTITY_RAGNAROK)
+        wantedIllusionSpellID = isInForm == true || world != ROWOW_WORLD_MIDGARD ? GetWorldIdentityRagnarokLookSpellID(player) : GetComingFormLookSpellID(player);
     uint32 wantedEverQuestSpellID = worldIdentity == ROWOW_WORLD_IDENTITY_EVERQUEST ? GetEverQuestIdentityLookSpellID(player) : 0;
     // The City of Heroes look out of Primal Earth (in it the CoH form's own look is shown, whatever this says), which mod-cityofheroes puts on as the
     // character's native display: any transform below still shows over it, and the body under them is the hero's
