@@ -686,6 +686,11 @@ public:
         ROWOW->AppendCharacterServiceState(holder, guid, sections);
     }
 
+    void OnMWCharacterServiceOldClasses(MWCharacterServiceStateHolder const& holder, ObjectGuid /*guid*/, std::vector<MWOldWorldClasses>& oldClasses) override
+    {
+        ROWOW->AppendCharacterServiceOldClasses(holder, oldClasses);
+    }
+
     void OnPlayerSendInitialPacketsBeforeAddToMap(Player* player, WorldPacket& /*data*/) override
     {
         // Arriving on a map (by the world travel spell, any other teleport, or logging in), just after the client was sent the
