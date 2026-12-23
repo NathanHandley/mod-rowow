@@ -1875,10 +1875,30 @@ void ROWOWMod::PCUseItem(Player* player, ObjectGuid itemGUID)
     identity->IsFamousPotion = false;
 }
 
-void ROWOWMod::PCItemHeal(Player* player, uint32 /*itemID*/, int32 hp, int32 sp)
+int32 ROWOWMod::PCItemGroupHealRate(Player const* player, std::string const& groupName, uint32 itemID) const
 {
-    // pc_itemheal: VIT (and Increase HP Recovery, Potion Research) adds to HP potions, INT (Increase SP Recovery) to SP ones, and the
-    // statuses that lower or block healing.  The item heal rate bonuses come with the bonus engine (R5)
+    // pc_get_itemgroup_bonus_group (a name) and pc_get_itemgroup_bonus (an item)
+    ROWOWStatus const* status = GetROStatus(player);
+    if (status == nullptr)
+        return 0;
+    int64 rate = 0;
+    for (ROWOWDeferredBonus const& bonus : status->Bonus.Deferred)
+    {
+        if (bonus.LRFlag == ROWOW_LR_FLAG_ARROW || bonus.Values.size() != 2 || bonus.Type != "bAddItemGroupHealRate")
+            continue;
+        ROWOWScriptValue group;
+        group.Number = bonus.Values[0];
+        std::string bonusGroupName = GetScriptItemGroupName(group);
+        if (groupName.empty() == false ? bonusGroupName == groupName : IsItemInGroup(bonusGroupName, itemID))
+            rate += bonus.Values[1];
+    }
+    return int32(rate);
+}
+
+void ROWOWMod::PCItemHeal(Player* player, uint32 itemID, int32 hp, int32 sp)
+{
+    // pc_itemheal: VIT (and Increase HP Recovery, Potion Research) adds to HP potions, INT (Increase SP Recovery) to SP ones, the item heal rates
+    // of the gear (T1328 point 4; only HP has any in pre-renewal's items), and the statuses that lower or block healing
     ROWOWIdentity* identity = GetIdentity(player);
     ROWOWStatusChange const* sc = GetStatusChange(static_cast<Unit const*>(player));
     if (hp != 0)
@@ -1891,6 +1911,21 @@ void ROWOWMod::PCItemHeal(Player* player, uint32 /*itemID*/, int32 hp, int32 sp)
             if (ROWOWStatusChangeEntry const* spirit = sc != nullptr ? sc->GetSCE(ROWOW_SC_SPIRIT) : nullptr; spirit != nullptr && spirit->Val2 == ROWOW_SKILL_SL_ROGUE)
                 bonus += bonus; // Receive an additional +100% effect from ranked potions to HP only
         }
+        // All item bonuses (bonus bAddItemHealRate), then the item groups', then the item's own (bonus2 bAddItemHealRate)
+        int64 allRate = 0, itemRate = 0;
+        for (ROWOWDeferredBonus const& deferredBonus : identity->Status.Bonus.Deferred)
+        {
+            if (deferredBonus.LRFlag == ROWOW_LR_FLAG_ARROW || deferredBonus.Type != "bAddItemHealRate")
+                continue;
+            if (deferredBonus.Values.size() == 1)
+                allRate += deferredBonus.Values[0];
+            else if (deferredBonus.Values.size() == 2 && itemID != 0 && deferredBonus.Values[0] == int64(itemID))
+                itemRate += deferredBonus.Values[1];
+        }
+        bonus += int32(allRate);
+        if (itemID != 0)
+            bonus += bonus * PCItemGroupHealRate(player, std::string(), itemID) / 100;
+        bonus += int32(bonus * itemRate / 100);
         // Recovery Potion
         if (ROWOWStatusChangeEntry const* sce = sc != nullptr ? sc->GetSCE(ROWOW_SC_INCHEALRATE) : nullptr)
             bonus += bonus * sce->Val1 / 100;

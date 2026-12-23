@@ -3039,6 +3039,27 @@ void ROWOWMod::StatusCalcState(Unit* bl, ROWOWStatusChange& sc, ROWOWStatusChang
     UpdateStatusChangeOptions(bl, sc);
 }
 
+void ROWOWMod::UpdateIntravision(Player* player, ROWOWIdentity& identity) const
+{
+    // special_state.intravision (bIntravision: Maya Purple): the client is sent hidden and cloaked ones.  Here the stealth Hiding and Cloaking put on
+    // Warcraft's side is seen through, as detectors do, only in the form.  The core lets a player detect in front of them, up to 30 yards (T1328 point 4)
+    bool isIntravision = false;
+    if (identity.IsInForm == true)
+        for (ROWOWDeferredBonus const& bonus : identity.Status.Bonus.Deferred)
+            if (bonus.LRFlag != ROWOW_LR_FLAG_ARROW && bonus.Type == "bIntravision")
+                isIntravision = true;
+    if (isIntravision == identity.IsIntravisionSet)
+        return;
+    identity.IsIntravisionSet = isIntravision;
+    player->m_stealthDetect.AddValue(STEALTH_GENERAL, isIntravision == true ? ROWOW_HIDING_STEALTH_VALUE : -ROWOW_HIDING_STEALTH_VALUE);
+    if (isIntravision == true)
+        player->m_stealthDetect.AddFlag(STEALTH_GENERAL);
+    else if (player->m_stealthDetect.GetValue(STEALTH_GENERAL) <= 0)
+        player->m_stealthDetect.DelFlag(STEALTH_GENERAL);
+    if (player->IsInWorld() == true)
+        player->UpdateVisibilityForPlayer();
+}
+
 void ROWOWMod::UpdateStatusChangeOptions(Unit* bl, ROWOWStatusChange& sc)
 {
     // What the client is told of the statuses' states (clif_changeoption's part): a unit that can't move is rooted, one that can't use skills

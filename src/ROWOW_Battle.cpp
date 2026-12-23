@@ -923,7 +923,36 @@ ROWOWDamage ROWOWMod::BattleCalcAttack(int32 attackType, Unit* src, Unit* target
     }
     else // Some skills like Weaponry Research will cause damage even if attack is dodged
         d.DmgLv = ROWOW_ATK_DEF;
+    if (Player* sd = src->ToPlayer(); sd != nullptr && d.Damage + d.Damage2 > 1)
+        BattleVanishDamage(sd, target, d.Flag);
     return d;
+}
+
+void ROWOWMod::BattleVanishDamage(Player* sd, Unit* target, int32 flag)
+{
+    // battle_vanish_damage: a chance (x/10 %) on a normal weapon attack that n% of the target's maximum HP or SP is gone (Dark Priest,
+    // Immaterial Sword).  bonus2 has BF_NORMAL, so skills don't roll; pc_bonus_addvanish adds the rates and the percents of all the gear to one
+    // roll (T1328 point 4)
+    ROWOWStatus const* sstatus = GetROStatus(sd);
+    if (sstatus == nullptr || (flag & ROWOW_BF_WEAPON) == 0 || (flag & ROWOW_BF_NORMAL) == 0)
+        return;
+    auto rollVanish = [sstatus](char const* type)
+    {
+        int64 rate = 0, per = 0;
+        for (ROWOWDeferredBonus const& bonus : sstatus->Bonus.Deferred)
+        {
+            if (bonus.LRFlag != ROWOW_LR_FLAG_ARROW && bonus.Values.size() == 2 && bonus.Type == type)
+            {
+                rate += bonus.Values[0];
+                per += bonus.Values[1];
+            }
+        }
+        return rate > 0 && (rate >= 1000 || int64(urand(0, 999)) < rate) ? int32(std::clamp<int64>(per, 0, 100)) : 0;
+    };
+    int32 vanishHP = rollVanish("bHPVanishRate");
+    int32 vanishSP = rollVanish("bSPVanishRate");
+    if (vanishHP > 0 || vanishSP > 0)
+        StatusPercentChange(sd, target, int8(-vanishHP), int8(-vanishSP), 2); // status_percent_damage, not killing
 }
 
 ROWOWDamage ROWOWMod::InitializeWeaponData(Unit const* src, Unit const* target, uint16 skillID, uint16 skillLevel, int32 wflag) const
@@ -3212,7 +3241,8 @@ void ROWOWMod::BattleCalcWeaponFinalAtkModifiers(ROWOWDamage& wd, Unit* src, Uni
 void ROWOWMod::BattleDrain(Player* sd, Unit* /*tbl*/, int64 rdamage, int64 ldamage, int32 race, int32 class_)
 {
     // battle_drain: the attacker's HP and SP from its hands' drain bonuses on a hit it dealt (each hand's damage, rdamage twice with
-    // left_cardfix_to_right): the class and race values always, the rates by chance.  Healed quietly (show_hp_sp_drain: no)
+    // left_cardfix_to_right): the class and race values always, the rates by chance.  rAthena heals quietly (show_hp_sp_drain: no); MergedWorlds
+    // shows the HP as a green number, else the player can't see the card work (Nathan 2026-12-22, T1328 point 4)
     if (race < 0 || race >= ROWOW_RACE_MAX || class_ < 0 || class_ >= ROWOW_CLASS_MAX)
         return;
     ROWOWStatus const* sstatus = GetROStatus(sd);
@@ -3254,7 +3284,23 @@ void ROWOWMod::BattleDrain(Player* sd, Unit* /*tbl*/, int64 rdamage, int64 ldama
         return;
     // status_heal with flag 1 (shown only with show_hp_sp_drain): a negative part is taken (status_damage), as Zipper Bear's SP per hit
     if (thp > 0 && sd->IsAlive() == true && IsMetaKeysOwnHealBlocked(sd, sd) == false) // (MW-DEV T1314, 74)
-        sd->ModifyHealth(int32(std::min<int64>(MWAstralVeils::Healing(sd, uint32(thp)), int64(sd->GetMaxHealth() - sd->GetHealth()))));
+    {
+        int32 healed = sd->ModifyHealth(int32(std::min<int64>(MWAstralVeils::Healing(sd, uint32(thp)), int64(sd->GetMaxHealth() - sd->GetHealth()))));
+        if (healed > 0)
+        {
+            // Only shown (as ro-recovery-numbers, to the player alone): no heal of a spell, so nothing else reacts to it
+            WorldPacket data(SMSG_SPELLHEALLOG, (8 + 8 + 4 + 4 + 4 + 4 + 1 + 1));
+            data << sd->GetPackGUID();
+            data << sd->GetPackGUID();
+            data << uint32(ROWOW_SPELL_LIFE_STEAL);
+            data << uint32(healed);
+            data << uint32(0); // Overheal
+            data << uint32(0); // Absorb
+            data << uint8(0); // Critical
+            data << uint8(0);
+            sd->SendDirectMessage(&data);
+        }
+    }
     if (tsp > 0)
         StatusHeal(sd, 0, tsp, 1, sd, 0);
     if (thp < 0 || tsp < 0)

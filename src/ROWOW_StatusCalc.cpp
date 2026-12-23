@@ -1255,6 +1255,7 @@ void ROWOWMod::StatusCalcBL(Unit* unit, std::bitset<ROWOW_SCB_MAX> flag)
             CalculateIdentityStatus(player, *identity); // status_calc_pc_ then status_calc_bl_main
         else
             StatusCalcBLMain(player, identity->BaseStatus, GetStatusChange(unit), identity->Status);
+        UpdateIntravision(player, *identity);
         player->UpdateMaxHealth();
         player->UpdateMaxPower(POWER_RO_SP);
         RefreshFormRegenForMaxSP(player, *identity); // MW-DEV4 30-M5: the regen amounts from the unit's (Meta 35/36) SP maximum

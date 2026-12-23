@@ -401,6 +401,7 @@ struct ROWOWDataTable
 #define ROWOW_SPELL_BASE_LEVEL_UP                   200001  // RO's base level up effect (the angel and levelup.wav)
 #define ROWOW_SPELL_JOB_LEVEL_UP                    200002  // RO's job level up effect
 #define ROWOW_SPELL_WEAPON_HIT_SOUND_START          200003  // RO's weapon hit sounds, 200003-200010 (see GetWeaponHitSoundSpellID)
+#define ROWOW_SPELL_LIFE_STEAL                      20004   // Warcraft's "Life Steal": the name of the drain cards' heal in the combat log (T1328 point 4)
 #define ROWOW_SPELL_USE_ITEM                        200011  // What every usable RO item casts when used, which runs the item's RO script
 #define ROWOW_SPELL_TAME                            200012  // What a taming item casts: the use item spell with a target (RO's capture cursor)
 #define ROWOW_SPELL_FOLLOWER_ORDER                  200013  // A spot on the ground for a homunculus or mercenary (RO's Alt and click)
@@ -2629,6 +2630,7 @@ struct ROWOWIdentity : public DataMap::Base
     // power type are the core's (MW-DEV stage 10 chunk 10.2: Player::BeginGameForm takes them, Player::GetGameFormOwnValues gives them back, and
     // the character's saves write them)
     bool IsInForm = false;
+    bool IsIntravisionSet = false; // The stealth detection of bIntravision (Maya Purple) is on the player
     uint32 WoWAttackTimes[ROWOW_ATTACK_TYPE_COUNT] = { };
     uint32 WoWShapeshiftSpellID = 0; // The stance or form the character came in with (the arrival takes it off), 0 for none or not known
     std::vector<uint32> HiddenSpellIDs; // The character's spells the client was told to forget for the form
@@ -4216,6 +4218,7 @@ public:
     bool PCIsUseItem(Player* player, Item const* item, bool isReporting); // pc_isUseitem
     void PCUseItem(Player* player, ObjectGuid itemGUID); // pc_useitem, after the use item spell
     void PCItemHeal(Player* player, uint32 itemID, int32 hp, int32 sp); // pc_itemheal
+    int32 PCItemGroupHealRate(Player const* player, std::string const& groupName, uint32 itemID) const; // bAddItemGroupHealRate: a group's rate, or with no name the sum of the item's groups
     void PCPercentHeal(Player* player, int32 hp, int32 sp); // pc_percentheal
     void StatusHeal(Player* player, int64 hp, int64 sp); // status_heal on a player
     bool PCGetItemGroup(Player* player, std::string const& groupName); // ItemGroupDatabase::pc_get_itemgroup
@@ -5438,6 +5441,8 @@ private:
     bool BattleStatusBlockDamage(Unit* src, Unit* target, ROWOWStatusChange* sc, ROWOWDamage& d, int64& damage, uint16 skillID, uint16 skillLevel); // battle_status_block_damage
     void BattleCalcWeaponFinalAtkModifiers(ROWOWDamage& wd, Unit* src, Unit* target, uint16 skillID, uint16 skillLevel); // battle_calc_weapon_final_atk_modifiers
     int64 BattleCalcReturnDamage(Unit* tbl, Unit* src, int64 damage, int32 flag, uint16 skillID, bool isStatusReflect) const; // battle_calc_return_damage
+    void BattleVanishDamage(Player* sd, Unit* target, int32 flag); // battle_vanish_damage (bHPVanishRate, bSPVanishRate)
+    void UpdateIntravision(Player* player, ROWOWIdentity& identity) const; // bIntravision: hidden and cloaked ones are seen while it's worn
     void BattleDrain(Player* sd, Unit* tbl, int64 rdamage, int64 ldamage, int32 race, int32 class_); // battle_drain
     void BattleDoReflect(int32 attackType, ROWOWDamage& wd, Unit* src, Unit* target, uint16 skillID, uint16 skillLevel); // battle_do_reflect
     int32 BattleGetAtkPercent(Unit const* bl, uint16 skillID, ROWOWStatusChange const& sc) const; // battle_get_atkpercent

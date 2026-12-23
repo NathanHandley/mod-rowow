@@ -335,7 +335,7 @@ namespace
                             sp = sp * (100 + ROWOW->PCCheckSkill(dstsd, ROWOW_SKILL_MG_SRECOVERY) * 10) / 100;
                     }
                 }
-                // (The potion item group heal rates, bAddItemGroupHealRate, come with the item heal rate bonuses)
+                hp += hp * ROWOW->PCItemGroupHealRate(sd, "POTION", 0) / 100; // The thrower's bAddItemGroupHealRate,IG_Potion
                 if (int32 j = ROWOW->PCSkillHealBonus(sd, SkillID))
                 {
                     hp += hp * j / 100;

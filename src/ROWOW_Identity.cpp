@@ -4553,6 +4553,7 @@ void ROWOWMod::RefreshROFormValues(Player* player, ROWOWIdentity& identity)
     player->SetUInt32Value(PLAYER_XP, identity.BaseExp);
     player->SetUInt32Value(PLAYER_NEXT_LEVEL_XP, uint32(std::min<uint64>(PCNextBaseExp(identity), std::numeric_limits<uint32>::max())));
     CalculateIdentityStatus(player, identity);
+    UpdateIntravision(player, identity);
     PCRefreshItemSkills(player, identity);
     player->UpdateMaxHealth();
     player->UpdateMaxPower(POWER_RO_SP);
@@ -4649,6 +4650,7 @@ void ROWOWMod::LeaveROForm(Player* player)
     SyncIdentitySP(player, *identity); // Before the form power mask comes off and the SP maximum with it
     player->InterruptNonMeleeSpells(false);
     identity->IsInForm = false;
+    UpdateIntravision(player, *identity);
     MarkROProgression(player); // MW-DEV chunk 35-R1b (M5): kind 5's flags go to 2 (read-only) out of the form
     ForgetWorldIdentityFight(player); // MW-DEV chunk 18.32 fix batch (1832-REVIEW N1): no RO fight stamp outlasts the form
     player->EndGameForm(MW_WORLD_MIDGARD); // MW-DEV stage 10 chunk 10.2: with the flag; the own values below are the core's
