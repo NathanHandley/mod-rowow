@@ -1256,6 +1256,16 @@ struct ROWOWDeferredBonus
     uint8 LRFlag = ROWOW_LR_FLAG_NONE;
 };
 
+// A gain or loss of HP or SP every so often from a worn item (bHPRegenRate, bSPRegenRate, bHPLossRate, bSPLossRate: rAthena's s_regen)
+struct ROWOWTimedBonus
+{
+    bool IsLoss = false;
+    bool IsSP = false;
+    int32 Value = 0;
+    uint32 Interval = 0; // ms
+    uint32 Timer = 0; // Time since the last one
+};
+
 // A player's bonuses from the worn items, their cards and the item combos (rAthena's bonus, indexed_bonus, special_state and the rates of
 // map_session_data), rebuilt by every status calculation.  Monsters have none
 struct ROWOWBonus
@@ -2539,6 +2549,7 @@ struct ROWOWIdentity : public DataMap::Base
     std::vector<ROWOWSavedStatusChange> SavedStatusChanges; // The statuses kept while out of the form (sc_data), and as last saved
     bool AreStatusChangesChanged = false;
     uint32 RegenHPTimer = 0; // Time since the last natural HP and SP regen tick
+    std::vector<ROWOWTimedBonus> TimedBonuses; // The worn items' HP and SP gains and losses every so often (UpdateTimedBonuses)
     uint32 DruidFormPowerTimer = 0; // Time since a Cat or Bear Form's energy or rage last changed (UpdateDruidForm)
     bool WasInDruidForm = false; // A Druid form was on at the last update (UpdateDruidForm puts the attack delay back when it goes)
     uint32 RegenSPTimer = 0;
@@ -3688,6 +3699,8 @@ public:
 
     // RO natural HP and SP regen (status_natural_heal), in place of WoW's while in the form
     void UpdateNaturalRegen(Player* player, uint32 diff);
+    static std::vector<ROWOWTimedBonus> GetTimedBonuses(ROWOWStatus const& status); // What the worn items give now, the timers at 0
+    void UpdateTimedBonuses(Player* player, ROWOWIdentity& identity, uint32 diff); // pc_bleeding and pc_regen
     // Druid forms in the RO form (Midgard Worldwalker's; unreachable since 18.24c, kept for A8b's audit): which spells are one (no flight form), and what each update keeps right for one (the
     // RO attack delay, and the energy and rage of Cat and Bear Form)
     static bool IsDruidFormSpell(SpellInfo const* spellInfo);

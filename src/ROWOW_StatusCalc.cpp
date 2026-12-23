@@ -955,6 +955,16 @@ void ROWOWMod::StatusCalcRegenRate(Player const* sd, ROWOWStatusChange const* sc
         status.RegenFlag |= ROWOW_RGN_SHP;
     if (status.SkillRegenSP != 0 || status.SitSkillRegenSP != 0)
         status.RegenFlag |= ROWOW_RGN_SSP;
+    // bNoRegen (regen.state.block: 1 HP, 2 SP; Recuperative Armor): no natural regen and none of the regen skills while it's worn
+    for (ROWOWDeferredBonus const& bonus : status.Bonus.Deferred)
+    {
+        if (bonus.LRFlag == ROWOW_LR_FLAG_ARROW || bonus.Values.size() != 1 || bonus.Type != "bNoRegen")
+            continue;
+        if ((bonus.Values[0] & 1) != 0)
+            status.RegenFlag &= ~(ROWOW_RGN_HP | ROWOW_RGN_SHP);
+        if ((bonus.Values[0] & 2) != 0)
+            status.RegenFlag &= ~(ROWOW_RGN_SP | ROWOW_RGN_SSP);
+    }
     status.RegenRateHP = 100;
     status.RegenRateSP = 100;
     if (sc == nullptr || sc->IsEmpty() == true)

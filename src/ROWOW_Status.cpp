@@ -1800,6 +1800,64 @@ void ROWOWMod::MobDeadExp(Creature* creature, Unit* killer)
         PartyExpShare(share.PartyGroup, creature, share.BaseExp, share.JobExp);
 }
 
+std::vector<ROWOWTimedBonus> ROWOWMod::GetTimedBonuses(ROWOWStatus const& status)
+{
+    std::vector<ROWOWTimedBonus> timedBonuses;
+    for (ROWOWDeferredBonus const& bonus : status.Bonus.Deferred)
+    {
+        // bonus2 <type>,n,t: n every t ms (pc_bonus_regen, which takes no time under 1)
+        if (bonus.LRFlag == ROWOW_LR_FLAG_ARROW || bonus.Values.size() != 2 || bonus.Values[1] < 1)
+            continue;
+        bool isHPLoss = bonus.Type == "bHPLossRate", isSPLoss = bonus.Type == "bSPLossRate";
+        bool isHPRegen = bonus.Type == "bHPRegenRate", isSPRegen = bonus.Type == "bSPRegenRate";
+        if (isHPLoss == false && isSPLoss == false && isHPRegen == false && isSPRegen == false)
+            continue;
+        ROWOWTimedBonus timedBonus;
+        timedBonus.IsLoss = isHPLoss == true || isSPLoss == true;
+        timedBonus.IsSP = isSPLoss == true || isSPRegen == true;
+        timedBonus.Value = int32(bonus.Values[0]);
+        timedBonus.Interval = uint32(bonus.Values[1]);
+        timedBonuses.push_back(timedBonus);
+    }
+    return timedBonuses;
+}
+
+void ROWOWMod::UpdateTimedBonuses(Player* player, ROWOWIdentity& identity, uint32 diff)
+{
+    // pc_bleeding and pc_regen: what the worn items give or take every so often, also at full HP, in a fight, walking and hidden.  A loss leaves 1 HP
+    // ("Script drains cannot kill you").  The list is the status's, so an item taken off stops at the status it's worked out by; the others keep their
+    // timers (rAthena starts all of them over with each status calculation, which comes much more often here)
+    std::vector<ROWOWTimedBonus> timedBonuses = GetTimedBonuses(identity.Status);
+    for (ROWOWTimedBonus& timedBonus : timedBonuses)
+    {
+        for (ROWOWTimedBonus& old : identity.TimedBonuses)
+        {
+            if (old.Interval == timedBonus.Interval && old.Value == timedBonus.Value && old.IsLoss == timedBonus.IsLoss && old.IsSP == timedBonus.IsSP)
+            {
+                timedBonus.Timer = old.Timer;
+                old.Interval = 0; // Taken: two of the same item have a timer each
+                break;
+            }
+        }
+    }
+    identity.TimedBonuses = std::move(timedBonuses);
+    if (identity.TimedBonuses.empty() == true)
+        return;
+    int64 gainHP = 0, gainSP = 0, lossHP = 0, lossSP = 0;
+    for (ROWOWTimedBonus& timedBonus : identity.TimedBonuses)
+    {
+        timedBonus.Timer += diff;
+        int64 amount = int64(timedBonus.Timer / timedBonus.Interval) * timedBonus.Value;
+        timedBonus.Timer %= timedBonus.Interval;
+        (timedBonus.IsLoss == true ? (timedBonus.IsSP == true ? lossSP : lossHP) : (timedBonus.IsSP == true ? gainSP : gainHP)) += amount;
+    }
+    lossHP = std::min<int64>(lossHP, int64(player->GetHealth()) - 1);
+    if (lossHP > 0 || lossSP > 0)
+        StatusZap(player, uint32(std::max<int64>(0, lossHP)), uint32(std::max<int64>(0, lossSP)));
+    if ((gainHP > 0 || gainSP > 0) && player->IsAlive() == true)
+        StatusHeal(player, gainHP, gainSP, 0, player, 0);
+}
+
 void ROWOWMod::UpdateNaturalRegen(Player* player, uint32 diff)
 {
     // status_natural_heal for a player with no regen skills: HP every natural_healhp_interval and SP every natural_healsp_interval, twice as
@@ -1832,12 +1890,14 @@ void ROWOWMod::UpdateNaturalRegen(Player* player, uint32 diff)
         identity->SitSkillRegenHPTimer = 0;
         identity->SitSkillRegenSPTimer = 0;
         identity->MergedSPRegenRemainder = 0.f;
+        identity->TimedBonuses.clear();
         identity->MetaRegenTimer = 0; // MW-DEV4 30-M5: the Meta regen tick too
         identity->MetaRegenHPCarry = 0.0;
         identity->MetaRegenSPCarry = 0.0;
         ClearClientManaRegen(player);
         return;
     }
+    UpdateTimedBonuses(player, *identity, diff);
     // pc_setstand: standing up starts the sitting regen's ticks over
     if (player->IsSitState() == false)
     {
@@ -2220,6 +2280,8 @@ std::string ROWOWMod::GetRegenStatusText(Player* player, ROWOWIdentity const& id
     }
     if ((status.RegenFlag & ROWOW_RGN_SSP) != 0)
         spAll += perSecond(status.SkillRegenSP, BattleConfig.NaturalHealSkillInterval);
+    for (ROWOWTimedBonus const& timedBonus : GetTimedBonuses(status)) // T1328 point 4: the items' gains, less their losses
+        (timedBonus.IsSP == true ? spAll : hpAll) += perSecond(timedBonus.IsLoss == true ? -timedBonus.Value : timedBonus.Value, timedBonus.Interval);
     return fmt::format("{},{},{},{}", std::lround(hpBase * 1000.), std::lround((hpAll - hpBase) * 1000.), std::lround(spBase * 1000.), std::lround((spAll - spBase) * 1000.));
 }
 
