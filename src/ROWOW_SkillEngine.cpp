@@ -3799,6 +3799,32 @@ void ROWOWMod::BattleDelayDamage(uint64 tick, int32 amotion, Unit* src, Unit* ta
     }, Milliseconds(std::max<int64>(1, int64(amotion) - int64(GetTick() - tick))));
 }
 
+namespace
+{
+    // T1328 point 14 (Nathan 2026-12-22): the damage message of a skill whose damage is several hits, with their number in the byte Warcraft's client doesn't
+    // read (SpellNonMeleeDamage's "unused" is a bool).  It stays one hit for everything on the server (one cast, one damage, one proc) and one combat log
+    // line; the client shows the numbers and the flinches one after another (UnitCombatLog_C.cpp, ro-split-hits).  Else as Unit::SendSpellNonMeleeDamageLog
+    void SendSplitDamageLog(SpellNonMeleeDamage const& log, uint8 hits)
+    {
+        int64 const overkill = int64(log.damage) - int64(log.target->GetHealth());
+        WorldPacket data(SMSG_SPELLNONMELEEDAMAGELOG, (16 + 4 + 4 + 4 + 1 + 4 + 4 + 1 + 1 + 4 + 4 + 1));
+        data << log.target->GetPackGUID();
+        data << log.attacker->GetPackGUID();
+        data << uint32(log.spellInfo->Id);
+        data << uint32(log.damage);
+        data << uint32(overkill > 0 ? overkill : 0);
+        data << uint8(log.schoolMask);
+        data << uint32(log.absorb);
+        data << uint32(log.resist);
+        data << uint8(log.physicalLog);
+        data << uint8(hits);
+        data << uint32(log.blocked);
+        data << uint32(log.HitInfo);
+        data << uint8(0); // No debug values
+        log.attacker->SendMessageToSet(&data, true);
+    }
+}
+
 void ROWOWMod::BattleDamage(Unit* src, Unit* target, int64 damage, int16 div, uint16 skillLevel, uint16 skillID, uint8 dmgLv, int32 attackType, bool additionalEffects,
     uint64 tick, bool isCritical)
 {
@@ -3824,7 +3850,13 @@ void ROWOWMod::BattleDamage(Unit* src, Unit* target, int64 damage, int16 div, ui
             log.damage = dealt;
             if (isCritical == true)
                 log.HitInfo |= SPELL_HIT_TYPE_CRIT;
-            src->SendSpellNonMeleeDamageLog(&log);
+            // A target in god mode has the whole damage as absorbed (the core's message)
+            if (div > 1 && target->IsPlayer() == true && target->ToPlayer()->GetCommandStatus(CHEAT_GOD) == true)
+                src->SendSpellNonMeleeDamageLog(&log);
+            else if (div > 1)
+                SendSplitDamageLog(log, uint8(std::min<int16>(div, 255)));
+            else
+                src->SendSpellNonMeleeDamageLog(&log);
             if (isComa == true)
             {
                 // Coma: the damage is logged as it was, but HP and SP are set to 1
