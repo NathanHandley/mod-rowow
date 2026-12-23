@@ -3488,8 +3488,10 @@ int32 ROWOWMod::SkillAdditionalEffect(Unit* src, Unit* bl, uint16 skillID, uint1
     SkillAutoSpellAdditionalEffect(src, bl, skillID, attackType, tick);
 
     // Polymorph (bClassChange: Hylozoist, T1328 point 4): a chance (n/10000, the last item's) on a weapon hit that the monster becomes one of the Dead
-    // Branch's.  In the attacker's next update, as the callers still use the monster's status, which the change makes anew
-    if (Player* attacker = src->ToPlayer(); attacker != nullptr && bl->IsCreature() == true && (attackType & ROWOW_BF_WEAPON) != 0 && sstatus->IsPlayer == true)
+    // Branch's.  In the attacker's next update, as the callers still use the monster's status, which the change makes anew.  Only a Ragnarok monster:
+    // another game's creature stays what it is, whatever status it was given
+    if (Player* attacker = src->ToPlayer(); attacker != nullptr && bl->IsCreature() == true && GetROMobID(bl->ToCreature()) != 0 && GetROStatus(bl) != nullptr &&
+        (attackType & ROWOW_BF_WEAPON) != 0 && sstatus->IsPlayer == true)
     {
         int64 classChange = 0;
         for (ROWOWDeferredBonus const& bonus : sstatus->Bonus.Deferred)
@@ -3500,7 +3502,7 @@ int32 ROWOWMod::SkillAdditionalEffect(Unit* src, Unit* bl, uint16 skillID, uint1
             attacker->m_Events.AddEventAtOffset([this, attacker, targetGUID = bl->GetGUID()]()
             {
                 Creature* md = ObjectAccessor::GetCreature(*attacker, targetGUID);
-                if (md == nullptr || md->IsAlive() == false || IsROFollower(md) == true)
+                if (md == nullptr || md->IsAlive() == false || GetROMobID(md) == 0 || IsROFollower(md) == true)
                     return;
                 if (uint32 mobID = MobGetRandomID("Branch_Of_Dead_Tree", true); mobID != 0)
                     MobClassChange(md, mobID);
