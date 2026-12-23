@@ -3312,7 +3312,8 @@ void ROWOWMod::MailStartItem(Player* player, uint32 itemTemplateID, uint32 amoun
         mailItem->SaveToDB(mailTrans);
         draft.AddItem(mailItem);
     }
-    draft.SendMailTo(mailTrans, MailReceiver(player), MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM));
+    // T1369: a start item is given once, so its letter lasts as long as the core's letter with a class's start items, in place of the 30 days of a system mail
+    draft.SendMailTo(mailTrans, MailReceiver(player), MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_NONE, 0, MW_KEPT_MAIL_LIFE_DAYS);
     CharacterDatabase.CommitTransaction(mailTrans);
 }
 
