@@ -428,7 +428,8 @@ InventoryResult ROWOWMod::TakeWornItemOffFromClass(Player* player, Item* item, b
     item->SaveToDB(trans);
     MailDraft draft("Ragnarok Online", "Your bags had no room for this when it came off, so it was sent to you here.");
     draft.AddItem(item);
-    draft.SendMailTo(trans, MailReceiver(player), MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM));
+    // T1369 (the owner, 2026-12-23: "10 years"): the core's life of a letter with the character's own gear, in place of the 30 days of a system mail
+    draft.SendMailTo(trans, MailReceiver(player), MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_NONE, 0, MW_KEPT_MAIL_LIFE_DAYS);
     CharacterDatabase.CommitTransaction(trans);
     ChatHandler(player->GetSession()).SendSysMessage(fmt::format("Your {} came off and was sent to you by mail: there was no room in your bags.", itemName));
     return EQUIP_ERR_OK;
@@ -556,7 +557,8 @@ void ROWOWMod::MailWornItem(Player* player, uint8 slot)
         item->GetGUID().GetCounter(), item->GetEntry());
     MailDraft draft("Ragnarok Online", "Your bags had no room for this when it came off, so it was sent to you here.");
     draft.AddItem(item);
-    draft.SendMailTo(trans, MailReceiver(player), MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM));
+    // T1369 (the owner, 2026-12-23: "10 years"): the core's life of a letter with the character's own gear, in place of the 30 days of a system mail
+    draft.SendMailTo(trans, MailReceiver(player), MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_NONE, 0, MW_KEPT_MAIL_LIFE_DAYS);
     CharacterDatabase.CommitTransaction(trans);
     ChatHandler(player->GetSession()).SendSysMessage(fmt::format("Your {} came off and was sent to you by mail: there was no room in your bags.", itemName));
 }
