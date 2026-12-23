@@ -228,7 +228,9 @@ uint32 ROWOWMod::MailRebirthBelongings(Player* player)
         MailDraft draft("Valhalla", "You couldn't take these into your new life, so the Valkyrie sent them to you here.");
         for (size_t i = first; i < std::min(mailItems.size(), first + MAX_MAIL_ITEMS); i++)
             draft.AddItem(mailItems[i]);
-        draft.SendMailTo(trans, MailReceiver(player), MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM));
+        // T1369: ten years, as the letters with worn gear that found no room (ROWOW_WorldEquipment.cpp), in place of the 30 days of a system mail: they hold
+        // the character's own worn gear and cart
+        draft.SendMailTo(trans, MailReceiver(player), MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM), MAIL_CHECK_MASK_NONE, 0, MW_KEPT_MAIL_LIFE_DAYS);
     }
     player->SaveInventoryAndGoldToDB(trans);
     CharacterDatabase.CommitTransaction(trans);
