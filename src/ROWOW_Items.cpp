@@ -1157,6 +1157,26 @@ void ROWOWMod::UpdateWornIndexFromClass(Player* player, ROWOWIdentity& identity)
         if ((BattleConfig.SwitchRemoveEdp & 1) != 0 && GetIndexGUIDAt(oldIndex, ROWOW_EQUIP_POSITION_HAND_R) != 0 &&
             GetIndexGUIDAt(oldIndex, ROWOW_EQUIP_POSITION_HAND_R) != GetIndexGUIDAt(identity.ItemGUIDsByEquipPosition, ROWOW_EQUIP_POSITION_HAND_R))
             StatusChangeEnd(player, ROWOW_SC_EDP);
+        // T1328 point 15: every place that lost its item, also one that has another now or whose item went to the other hand.  Not ammunition: it runs out
+        // and is changed in a fight.  An item no longer found counts as a weapon in the right hand only (the left may have held a shield)
+        bool isAnyTakenOff = false;
+        bool isWeaponTakenOff = false;
+        bool isArmorTakenOff = false;
+        for (auto const& itemGUIDByEquipPosition : oldIndex)
+        {
+            uint32 const position = itemGUIDByEquipPosition.first;
+            auto const newItemIter = identity.ItemGUIDsByEquipPosition.find(position);
+            if (position == ROWOW_EQUIP_POSITION_AMMO || (newItemIter != identity.ItemGUIDsByEquipPosition.end() && newItemIter->second == itemGUIDByEquipPosition.second))
+                continue;
+            isAnyTakenOff = true;
+            ROWOWItem const* takenOffItem = GetROItem(GetWornOrCarriedItem(player, itemGUIDByEquipPosition.second));
+            if ((position & ROWOW_EQUIP_POSITION_ARMS) != 0 && (takenOffItem != nullptr ? takenOffItem->IsWeapon == true : (position & ROWOW_EQUIP_POSITION_HAND_R) != 0))
+                isWeaponTakenOff = true;
+            if ((position & ROWOW_EQUIP_POSITION_ARMOR) != 0)
+                isArmorTakenOff = true;
+        }
+        if (isAnyTakenOff == true)
+            StatusChangeClearOnUnequip(player, isWeaponTakenOff, isArmorTakenOff);
         for (ObjectGuid::LowType itemGUID : newGUIDs)
             if (oldGUIDs.count(itemGUID) == 0)
                 if (Item* item = GetWornItem(player, itemGUID))
@@ -1498,6 +1518,10 @@ bool ROWOWMod::PCUnequipItem(Player* player, uint32 equipPosition, int32 flag, u
     // Taking off the weapon ends Enchant Deadly Poison (switch_remove_edp&1, pre-renewal's bit)
     if ((pos & ROWOW_EQUIP_POSITION_HAND_R) != 0 && (BattleConfig.SwitchRemoveEdp & 1) != 0 && identity->IsInForm == true)
         StatusChangeEnd(player, ROWOW_SC_EDP);
+    // T1328 point 15 (an item no longer found: UpdateWornIndexFromClass has the rule)
+    if (pos != ROWOW_EQUIP_POSITION_AMMO && identity->IsInForm == true)
+        StatusChangeClearOnUnequip(player, (pos & ROWOW_EQUIP_POSITION_ARMS) != 0 && (roItem != nullptr ? roItem->IsWeapon == true : (pos & ROWOW_EQUIP_POSITION_HAND_R) != 0),
+            (pos & ROWOW_EQUIP_POSITION_ARMOR) != 0);
     if (identity->IsInForm == false)
     {
         if ((flag & 2) == 0)

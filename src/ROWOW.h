@@ -4565,6 +4565,7 @@ public:
     void ClifMercenaryInfo(Player* sd); // clif_mercenary_info and the rest of its window, for the RO_Identity addon
     bool PCCheckWeaponType(Unit const* unit, uint32 weapons) const; // pc_check_weapontype: whether the player holds one of the weapon types
     void PCCheckAllowSkill(Player* player); // pc_checkallowskill: ends the statuses the equipment worn no longer allows
+    void StatusChangeClearOnUnequip(Player* player, bool isWeapon, bool isArmor); // Something came off: the statuses that end with it
     ROWOWSkillCondition SkillGetRequirement(Player* sd, uint16 skillID, uint16 skillLevel) const; // skill_get_requirement
     bool SkillCheckConditionCastBegin(Player* sd, uint16 skillID, uint16 skillLevel); // skill_check_condition_castbegin
     bool SkillCheckConditionCastEnd(Player* sd, uint16 skillID, uint16 skillLevel); // skill_check_condition_castend

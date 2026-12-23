@@ -3340,6 +3340,25 @@ void ROWOWMod::StatusChangeClearOnChangeMap(Unit* bl)
         StatusChangeEnd(bl, type);
 }
 
+void ROWOWMod::StatusChangeClearOnUnequip(Player* player, bool isWeapon, bool isArmor)
+{
+    // T1328 point 15: pc_unequipitem's three removeByStatusFlag calls.  Anything taken off ends the REMOVEONUNEQUIP statuses (Concentration), a weapon from
+    // either hand the REMOVEONUNEQUIPWEAPON ones (Enchant Poison, Aspersio, the elemental endows, Aura Blade), the armor the REMOVEONUNEQUIPARMOR ones
+    ROWOWStatusChange* sc = GetStatusChange(player);
+    if (sc == nullptr || sc->IsEmpty() == true)
+        return;
+    std::vector<int32> types;
+    for (auto const& entryByType : sc->EntriesByType)
+    {
+        ROWOWStatusChangeDB const* scdb = GetStatusChangeDB(entryByType.first);
+        if (scdb != nullptr && (scdb->Flag[ROWOW_SCF_REMOVEONUNEQUIP] == true || (isWeapon == true && scdb->Flag[ROWOW_SCF_REMOVEONUNEQUIPWEAPON] == true) ||
+            (isArmor == true && scdb->Flag[ROWOW_SCF_REMOVEONUNEQUIPARMOR] == true)))
+            types.push_back(entryByType.first);
+    }
+    for (int32 type : types)
+        StatusChangeEnd(player, type);
+}
+
 void ROWOWMod::StatusZap(Unit* bl, uint32 hp, uint32 sp)
 {
     // status_zap: HP and SP lost without an attacker and without a number shown (the damage of poison, bleeding, stone).  It can kill
