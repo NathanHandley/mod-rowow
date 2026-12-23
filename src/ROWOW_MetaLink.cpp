@@ -154,7 +154,10 @@ namespace
         auto entry = fromSC->EntriesByType.find(int32(harm));
         if (entry == fromSC->EntriesByType.end())
             return false;
-        ROWOWStatusChangeEntry const copy = entry->second;
+        // A harm's ticks and the Keystone's steps run from the same moment, and a map updates its players before its creatures: at a step the tick
+        // is often due and not yet done.  That harm is not over: the copy ticks at once, as the first one is about to
+        ROWOWStatusChangeEntry copy = entry->second;
+        copy.TimerTime = std::max<uint64>(copy.TimerTime, ROWOWMod::GetTick() + 1);
         return StartStatusAsItWas(player, to, int32(harm), copy) == true && HasHarm(player, to, harm) == true;
     }
 
