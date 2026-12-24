@@ -642,6 +642,17 @@ namespace
 
 class ROWOW_IdentityPlayerScript : public PlayerScript
 {
+    // The character service's name in this module's lines.  T1362: setting up Midgard alone is checked and written as a Full reset's Midgard part
+    static char const* GetServiceName(uint8 type)
+    {
+        switch (type)
+        {
+            case MW_CHARACTER_SERVICE_RACE_CHANGE:  return "Race change";
+            case MW_CHARACTER_SERVICE_SET_UP_WORLD: return "world set up";
+            default:                                return "Full reset";
+        }
+    }
+
 public:
     ROWOW_IdentityPlayerScript() : PlayerScript("ROWOW_IdentityPlayerScript") {}
 
@@ -664,12 +675,12 @@ public:
     // gender change the gendered jobs remapped (32-K5); section 17 of the state answer
     bool CanMWCharacterService(uint32 /*accountId*/, ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, std::string& reason) override
     {
-        return ROWOW->CheckCharacterServiceSections(guid, info.GetMWCreate(), type == MW_CHARACTER_SERVICE_RACE_CHANGE ? "Race change" : "Full reset", reason);
+        return ROWOW->CheckCharacterServiceSections(guid, info.GetMWCreate(), GetServiceName(type), reason);
     }
 
     void OnMWCharacterService(ObjectGuid guid, uint8 type, CharacterCreateInfo const& info, CharacterDatabaseTransaction trans) override
     {
-        ROWOW->AppendCharacterServiceRows(guid, info.GetMWCreate(), type == MW_CHARACTER_SERVICE_RACE_CHANGE ? "Race change" : "Full reset", trans);
+        ROWOW->AppendCharacterServiceRows(guid, info.GetMWCreate(), GetServiceName(type), trans);
     }
 
     void OnMWCharacterServiceWithState(ObjectGuid guid, uint8 /*type*/, CharacterCreateInfo const& info, MWCharacterServiceStateHolder const& holder,
