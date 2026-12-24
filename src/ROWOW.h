@@ -2579,7 +2579,8 @@ struct ROWOWIdentity : public DataMap::Base
     int64 MetaLastPetDamagePost = 0;
     int32 MetaLastPetFollowerType = 0;
     uint32 MetaPetAttacks = 0;
-    // MW-DEV4 30-M5, memory only: the last SP-restoring skill this player cast (Meta 40, MetaSPRestore): its SP before and after the factor, and how many
+    // MW-DEV4 30-M5, memory only: the last SP-restoring skill this player cast or item it used (Meta 40, MetaSPRestore): its SP before
+    // and after the factor, and how many
     int32 MetaLastSPRestorePre = 0;
     int32 MetaLastSPRestorePost = 0;
     uint32 MetaSPRestores = 0;
@@ -4230,9 +4231,11 @@ public:
     bool PCCheckItem(Player* player, ROWOWIdentity& identity); // pc_checkitem: takes off what can no longer be worn, true when anything was
     bool PCIsUseItem(Player* player, Item const* item, bool isReporting); // pc_isUseitem
     void PCUseItem(Player* player, ObjectGuid itemGUID); // pc_useitem, after the use item spell
-    void PCItemHeal(Player* player, uint32 itemID, int32 hp, int32 sp); // pc_itemheal
+    // pc_itemheal and pc_percentheal.  isItemUse (T1446): the player uses the item itself (PCUseItem), so its SP takes Meta 40; never an NPC script's
+    // heal, its consumeitem, or areapercentheal
+    void PCItemHeal(Player* player, uint32 itemID, int32 hp, int32 sp, bool isItemUse);
     int32 PCItemGroupHealRate(Player const* player, std::string const& groupName, uint32 itemID) const; // bAddItemGroupHealRate: a group's rate, or with no name the sum of the item's groups
-    void PCPercentHeal(Player* player, int32 hp, int32 sp); // pc_percentheal
+    void PCPercentHeal(Player* player, int32 hp, int32 sp, bool isItemUse = false);
     void StatusHeal(Player* player, int64 hp, int64 sp); // status_heal on a player
     bool PCGetItemGroup(Player* player, std::string const& groupName); // ItemGroupDatabase::pc_get_itemgroup
     bool GiveROItem(Player* player, uint32 itemID, uint32 amount, bool isIdentified, Item** itemOut = nullptr); // pc_additem, what doesn't fit landing at the player's feet

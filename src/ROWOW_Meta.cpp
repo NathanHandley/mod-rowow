@@ -127,8 +127,9 @@ int32 ROWOWMod::MetaHeal(Unit const* src, int32 hp) const
 
 int32 ROWOWMod::MetaSPRestore(Unit* src, int32 sp)
 {
-    // 40 RestorationPowerPct: an SP-restoring skill's SP, the caster's factor (Potion Pitcher's SP, Q8; never natural regen, items or kill gains).  The
-    // caster's last one is remembered (GM .ro meta)
+    // 40 RestorationPowerPct: the SP an SP-restoring skill gives (Potion Pitcher's, the caster's factor: Q8), and since T1446 (Nathan 2026-12-23: "make SP
+    // items in Midgard get the bonus too") the SP an item gives the player who uses it (PCItemHeal, PCPercentHeal).  Never natural regen, kill gains or an
+    // NPC's healing.  The caster's last one is remembered (GM .ro meta)
     if (sp <= 0)
         return sp;
     int32 const restored = int32(MetaScale(double(sp), MetaTotal(src, MW_META_STAT_RESTORATION_POWER_PCT)));

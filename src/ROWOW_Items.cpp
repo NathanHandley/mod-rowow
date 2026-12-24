@@ -372,7 +372,8 @@ void ROWOWMod::LoadItemScriptData()
         else if (context.AttachedPlayer != nullptr)
         {
             auto itemIter = ItemsByItemTemplateID.find(context.UsedItemTemplateID);
-            PCItemHeal(context.AttachedPlayer, itemIter != ItemsByItemTemplateID.end() ? itemIter->second.ItemID : 0, GetArgumentNumber(arguments, 0, 0), GetArgumentNumber(arguments, 1, 0));
+            PCItemHeal(context.AttachedPlayer, itemIter != ItemsByItemTemplateID.end() ? itemIter->second.ItemID : 0, GetArgumentNumber(arguments, 0, 0), GetArgumentNumber(arguments, 1, 0),
+                context.UsedItemGUID.IsEmpty() == false);
         }
         return ROWOWScriptValue::FromNumber(0);
     });
@@ -388,7 +389,7 @@ void ROWOWMod::LoadItemScriptData()
             context.Potion->PerSP = GetArgumentNumber(arguments, 1, 0);
         }
         else if (context.AttachedPlayer != nullptr)
-            PCPercentHeal(context.AttachedPlayer, GetArgumentNumber(arguments, 0, 0), GetArgumentNumber(arguments, 1, 0));
+            PCPercentHeal(context.AttachedPlayer, GetArgumentNumber(arguments, 0, 0), GetArgumentNumber(arguments, 1, 0), context.UsedItemGUID.IsEmpty() == false);
         return ROWOWScriptValue::FromNumber(0);
     });
     ROWOWSCRIPT->RegisterCommand("heal", [this](ROWOWScriptContext& context, std::vector<ROWOWScriptValue> const& arguments)
@@ -1895,7 +1896,7 @@ int32 ROWOWMod::PCItemGroupHealRate(Player const* player, std::string const& gro
     return int32(rate);
 }
 
-void ROWOWMod::PCItemHeal(Player* player, uint32 itemID, int32 hp, int32 sp)
+void ROWOWMod::PCItemHeal(Player* player, uint32 itemID, int32 hp, int32 sp, bool isItemUse)
 {
     // pc_itemheal: VIT (and Increase HP Recovery, Potion Research) adds to HP potions, INT (Increase SP Recovery) to SP ones, the item heal rates
     // of the gear (T1328 point 4; only HP has any in pre-renewal's items), and the statuses that lower or block healing
@@ -1942,6 +1943,10 @@ void ROWOWMod::PCItemHeal(Player* player, uint32 itemID, int32 hp, int32 sp)
         int32 boostedSP = sp * bonus / 100;
         if (bonus != 100 && boostedSP > sp)
             sp = boostedSP;
+        // T1446 (Nathan 2026-12-23): Meta 40 RestorationPowerPct on the SP of an item the player uses, after the item's own bonuses and before what lowers
+        // healing, as Potion Pitcher has it
+        if (isItemUse == true)
+            sp = MetaSPRestore(player, sp);
     }
     if (sc != nullptr && sc->IsEmpty() == false)
     {
@@ -1962,7 +1967,7 @@ void ROWOWMod::PCItemHeal(Player* player, uint32 itemID, int32 hp, int32 sp)
     StatusHeal(player, hp, sp);
 }
 
-void ROWOWMod::PCPercentHeal(Player* player, int32 hp, int32 sp)
+void ROWOWMod::PCPercentHeal(Player* player, int32 hp, int32 sp, bool isItemUse)
 {
     // pc_percentheal: percents of the maximum (status_percent_change), at least 1 when there's any; negative ones hurt, and only -100 kills
     hp = std::clamp(hp, -100, 100);
@@ -1976,6 +1981,8 @@ void ROWOWMod::PCPercentHeal(Player* player, int32 hp, int32 sp)
     };
     int64 hpAmount = getPercentAmount(player->GetMaxHealth(), hp);
     int64 spAmount = getPercentAmount(player->GetMaxPower(POWER_RO_SP), sp);
+    if (isItemUse == true && sp > 0)
+        spAmount = MetaSPRestore(player, int32(spAmount)); // T1446: Meta 40 on what an item the player uses gives, never on what one takes
     StatusHeal(player, hp >= 0 ? hpAmount : 0, sp >= 0 ? spAmount : 0);
     if (hp < 0)
     {
